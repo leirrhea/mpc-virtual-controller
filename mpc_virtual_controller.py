@@ -79,7 +79,7 @@ SSH_OPTS = [
 ]
 
 APP_NAME = "MPC Virtual Controller"
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.0.0"
 
 BG = "#101010"
 TOOLBAR_BG = "#0b0b0b"
