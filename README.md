@@ -22,12 +22,9 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
 
 ## Teaser
 
-<video controls preload="metadata" width="100%" poster="https://raw.githubusercontent.com/leirrhea/mpc-virtual-controller/main/screenshots/teaser-poster.png">
-  <source src="https://raw.githubusercontent.com/leirrhea/mpc-virtual-controller/main/media/teaser.mp4" type="video/mp4">
-  Your browser does not support embedded video.
-</video>
+[![MPC Virtual Controller teaser - silent animated preview; click for the 30 s MP4 with sound](media/teaser.gif)](media/teaser.mp4)
 
-[Watch the teaser (MP4, 30 s, with sound)](media/teaser.mp4) | [Poster](screenshots/teaser-poster.png) | [Animated GIF (silent, ~13 s)](media/teaser.gif) | [Sources & licences](media/SOURCES.md)
+[Watch the teaser with sound (MP4, 30 s)](media/teaser.mp4) | [Poster](screenshots/teaser-poster.png) | [Sources & licences](media/SOURCES.md)
 
 ## Features
 
