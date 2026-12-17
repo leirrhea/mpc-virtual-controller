@@ -1127,8 +1127,11 @@ class App:
         self.trail_enabled = bool(_cfg.get("trail", False))
         self.trail_screen = bool(_cfg.get("trail_screen", True))
         self.trail_controls = bool(_cfg.get("trail_controls", True))
+        self.trail_hardware = bool(_cfg.get("trail_hardware", True))
         self._trail_seq = 0
         self._trail_last = None
+        self._local_action_times = {}
+        self._hw_trail_last = {}
         self.pad_colors = {}
         self._knob_angles = [0.0, 0.0, 0.0, 0.0]
         self._dial_angle = 0.0
@@ -1185,6 +1188,7 @@ class App:
         threading.Thread(target=self._qlink_worker, daemon=True).start()
         threading.Thread(target=self._screen_loop, daemon=True).start()
         threading.Thread(target=self._led_monitor_loop, daemon=True).start()
+        threading.Thread(target=self._hardware_listen_loop, daemon=True).start()
         self.root.after(2000, self._keepalive)
 
     # ------------------------------------------------------------- model
@@ -2043,6 +2047,104 @@ class App:
             self._save_button_leds()
             self._layout_button_leds()
 
+    # ------------------------------------------------- hardware trail
+    def _mark_local_action(self, *names):
+        now = time.monotonic()
+        for n in names:
+            if n:
+                self._local_action_times[n] = now
+
+    def _is_recent_local_action(self, name):
+        t = self._local_action_times.get(name)
+        if t is None:
+            return False
+        # button_listen batches a 1 s window before replying, so allow for that delay
+        if time.monotonic() - t > 1.6:
+            self._local_action_times.pop(name, None)
+            return False
+        return True
+
+    def _trail_point_for_control(self, name):
+        """Canvas coordinates for a panel control named like buttons.conf / button_listen output."""
+        if not self._scale:
+            return None
+        rect = self.button_rects.get(name)
+        if rect:
+            x, y, w, h = rect
+            return self._px(x + w / 2.0, y + h / 2.0)
+        if name.startswith("PAD-"):
+            try:
+                num = int(name[4:])
+            except ValueError:
+                return None
+            for p in self.pads:
+                if p["num"] == num:
+                    x, y, w, h = p["rect"]
+                    return self._px(x + w / 2.0, y + h / 2.0)
+            return None
+        base = name[:-6] if name.endswith("-TOUCH") else name
+        for idx, kn in KNOB_NAMES.items():
+            if base == kn:
+                cx, cy = self.knob_centers[idx]
+                return self._px(cx, cy)
+        if base in ("DIAL", "CURSOR-CENTRE", "CURSOR-CENTRE-2"):
+            cx, cy = self.dial_center
+            return self._px(cx, cy)
+        return None
+
+    @staticmethod
+    def _parse_button_listen(text):
+        """Parse mpc-addin-remote button_listen text into (kind, number, action, value, name) tuples."""
+        out = []
+        for line in (text or "").splitlines():
+            s = line.strip()
+            m = re.match(r'^ch(\d+)\s+(note|cc)\s+(\d+)\s+(down|up|value)\s+(?:vel\s+)?(\d+)'
+                         r'(?:\s+=\s+(.+?))?\s*$', s)
+            if not m:
+                continue
+            out.append((m.group(2), int(m.group(3)), m.group(4), int(m.group(5)),
+                        (m.group(6) or "").strip()))
+        return out
+
+    def _handle_hardware_events(self, events):
+        now = time.monotonic()
+        for kind, number, action, value, name in events:
+            if not name:
+                continue
+            if kind == "note" and (action != "down" or value <= 0):
+                continue
+            if kind == "cc" and action != "value":
+                continue
+            if self._is_recent_local_action(name):
+                continue
+            if kind == "cc":
+                base = name[:-6] if name.endswith("-TOUCH") else name
+                if self._is_recent_local_action(base):
+                    continue
+            last = self._hw_trail_last.get(name, 0.0)
+            if now - last < 0.06:
+                continue
+            pt = self._trail_point_for_control(name)
+            if not pt:
+                continue
+            self._hw_trail_last[name] = now
+            self._add_trail(pt[0], pt[1], "hardware")
+
+    def _hardware_listen_loop(self):
+        """Listen for real hardware presses/knob turns through mpc-addin-remote's button_listen."""
+        while not self._closing:
+            if not (self.trail_enabled and self.trail_hardware):
+                time.sleep(0.4)
+                continue
+            try:
+                text = self.conn.mcp_call("button_listen", {"duration_ms": 1000}, timeout=8.0)
+            except Exception:
+                time.sleep(1.5)
+                continue
+            evs = self._parse_button_listen(text)
+            if evs and not self._closing:
+                self.post(lambda e=evs: self._handle_hardware_events(e))
+
     def _led_monitor_loop(self):
         """Read MPC front-panel LED/pad USB-MIDI writes: Q-Link bank and pad RGB colours.
 
@@ -2392,15 +2494,58 @@ class App:
                 return ("button", b)
         return None
 
+    def _schedule_delete(self, items, ms):
+        def gone():
+            for it in items:
+                self._safe_delete(it)
+        try:
+            self.root.after(ms, gone)
+        except Exception:
+            pass
+
     def _flash_rect(self, rect):
+        """Layered, vivid press cue: translucent orange wash + bright orange halo + white inner edge."""
         if not self._scale:
             return
         x, y, w, h = rect
-        x0, y0 = self._px(x - 2, y - 2)
-        x1, y1 = self._px(x + w + 2, y + h + 2)
-        item = self.canvas.create_rectangle(x0, y0, x1, y1, outline="#ffd28a",
-                                            width=max(2, int(round(2.5 * self._scale))), tags=("press",))
-        self.root.after(120, lambda it=item: self._safe_delete(it))
+        sc = self._scale
+        x0, y0 = self._px(x - 1, y - 1)
+        x1, y1 = self._px(x + w + 1, y + h + 1)
+        items = []
+        try:
+            items.append(self.canvas.create_rectangle(
+                x0, y0, x1, y1, fill="#ff8a00", outline="", stipple="gray25", tags=("press",)))
+            items.append(self.canvas.create_rectangle(
+                x0 - 2, y0 - 2, x1 + 2, y1 + 2, outline="#ff8a00",
+                width=max(4, int(round(5.0 * sc))), tags=("press",)))
+            items.append(self.canvas.create_rectangle(
+                x0, y0, x1, y1, outline="#fff4d6",
+                width=max(2, int(round(2.2 * sc))), tags=("press",)))
+            self.canvas.tag_raise("press")
+            self.canvas.tag_raise("trail")
+        except Exception:
+            pass
+        self._schedule_delete(items, 210)
+
+    def _flash_circle(self, center, radius, inner=0.0):
+        """Layered press cue for a knob / dial."""
+        if not self._scale:
+            return
+        cx, cy = self._px(center[0], center[1])
+        r = radius * self._scale
+        items = []
+        try:
+            items.append(self.canvas.create_oval(
+                cx - r - 4, cy - r - 4, cx + r + 4, cy + r + 4, outline="#ff8a00",
+                width=max(4, int(round(5.0 * self._scale))), tags=("press",)))
+            items.append(self.canvas.create_oval(
+                cx - r, cy - r, cx + r, cy + r, outline="#fff4d6",
+                width=max(2, int(round(2.2 * self._scale))), tags=("press",)))
+            self.canvas.tag_raise("press")
+            self.canvas.tag_raise("trail")
+        except Exception:
+            pass
+        self._schedule_delete(items, 210)
 
     def _safe_delete(self, item):
         try:
@@ -2416,6 +2561,10 @@ class App:
             if not self.trail_screen:
                 return
             color = "#2fd8ff"
+        elif kind == "hardware":
+            if not self.trail_hardware:
+                return
+            color = "#7dff6a"
         else:
             if not self.trail_controls:
                 return
@@ -2460,11 +2609,13 @@ class App:
             i = data
             self._drag = "knob"
             self._knob_drag = {"i": i, "last_y": by, "accum": 0.0}
+            self._flash_circle(self.knob_centers[i], self.knob_r)
             self.qlink_down(i)
             self.set_status("Q-Link %d (%s)" % (i + 1, KNOB_NAMES[i]))
         elif kind == "dial":
             self._drag = "dial"
             self._dial_drag = {"last_y": by, "accum": 0.0, "moved": 0}
+            self._flash_circle(self.dial_center, self.dial_r)
             self.set_status("Data dial")
         elif kind == "pad":
             name = data["name"]
@@ -2617,12 +2768,14 @@ class App:
         if name not in self.available:
             self.set_status("%s is not in the MPC profile" % name, error=True)
             return
+        self._mark_local_action(name)
         if name == "QLINK-BANK":
             self._set_qlink_bank(self.qlink_bank % 4 + 1)
         self.submit(lambda n=name, h=hold: self.conn.button(n, hold=h),
                     lambda r, err: None if err is None else self.set_status("%s failed: %s" % (name, err), error=True))
 
     def toggle_latch(self, name, widget=None):
+        self._mark_local_action(name)
         if name in self.latched:
             self.latched.pop(name, None)
             if widget is not None:
@@ -2670,15 +2823,18 @@ class App:
             self._ql_cond.notify()
 
     def qlink_down(self, idx):
+        self._mark_local_action(KNOB_NAMES[idx], TOUCH_NAMES[idx])
         self._qlink_active.add(idx)
         self.qlink_op(("down", idx))
 
     def qlink_turn(self, idx, delta):
         if not delta:
             return
+        self._mark_local_action(KNOB_NAMES[idx], TOUCH_NAMES[idx])
         self.qlink_op(("turn", idx, int(delta)))
 
     def qlink_up(self, idx):
+        self._mark_local_action(KNOB_NAMES[idx], TOUCH_NAMES[idx])
         self._qlink_active.discard(idx)
         self.qlink_op(("up", idx))
 
@@ -2721,6 +2877,7 @@ class App:
     def do_dial(self, delta):
         if not delta:
             return
+        self._mark_local_action("DIAL", "CURSOR-CENTRE", "CURSOR-CENTRE-2")
         self.submit(lambda d=delta: self.conn.dial(d),
                     lambda r, err: None if err is None else self.set_status("Dial failed: %s" % err, error=True))
 
@@ -2981,26 +3138,30 @@ class App:
         trail_var = tk.BooleanVar(value=self.trail_enabled)
         trail_screen_var = tk.BooleanVar(value=self.trail_screen)
         trail_controls_var = tk.BooleanVar(value=self.trail_controls)
+        trail_hardware_var = tk.BooleanVar(value=self.trail_hardware)
 
         def trail_changed():
             self.trail_enabled = bool(trail_var.get())
             self.trail_screen = bool(trail_screen_var.get())
             self.trail_controls = bool(trail_controls_var.get())
+            self.trail_hardware = bool(trail_hardware_var.get())
             c = load_config()
             c["trail"] = self.trail_enabled
             c["trail_screen"] = self.trail_screen
             c["trail_controls"] = self.trail_controls
+            c["trail_hardware"] = self.trail_hardware
             save_config(c)
             self.set_status("Click trail: %s" % ("on" if self.trail_enabled else "off"))
 
         for text, var in (("Enable trail", trail_var),
                           ("Computer touch trail (MPC touchscreen)", trail_screen_var),
-                          ("Human touch trail (buttons, pads, knobs, dial)", trail_controls_var)):
+                          ("Human touch trail (buttons, pads, knobs, dial)", trail_controls_var),
+                          ("MPC direct touch trail (real hardware controls)", trail_hardware_var)):
             tk.Checkbutton(tf, text=text, variable=var, command=trail_changed,
                            bg=BG, fg=FG, selectcolor="#333333", activebackground=BG,
                            activeforeground=FG, anchor="w", font=("Segoe UI", 9)).pack(
                 anchor="w", padx=8, pady=1)
-        tk.Label(tf, text="Cyan = screen touches; amber = panel controls. Each press/move fades after ~1 s.",
+        tk.Label(tf, text="Cyan = screen; amber = panel clicks; green = physical MPC controls (read via the add-in).",
                  bg=BG, fg=DIM, font=("Segoe UI", 8)).pack(anchor="w", padx=8, pady=(2, 6))
 
         def save():
@@ -3012,6 +3173,7 @@ class App:
             c["trail"] = self.trail_enabled
             c["trail_screen"] = self.trail_screen
             c["trail_controls"] = self.trail_controls
+            c["trail_hardware"] = self.trail_hardware
             save_config(c)
             if new_host and new_host != self.conn.host:
                 self.set_status("Settings saved - new MPC address applies on next start")

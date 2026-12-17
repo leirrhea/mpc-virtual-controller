@@ -206,6 +206,17 @@ class DiscoveryAndAddinTests(unittest.TestCase):
              mock.patch.object(m, "_probe_mpc_host", side_effect=lambda h: (h, "mpc-one") if h == "10.9.8.7" else None):
             self.assertEqual(m.discover_mpcs(), [("10.9.8.7", "mpc-one")])
 
+    def test_parse_button_listen(self):
+        text = ("3 message(s) from the device's controls in 1000 ms:\n"
+                "ch1 note  52 down vel 127  = MAIN\n"
+                "ch1 cc  19 value   1  = QLINK1\n"
+                "ch1 note  53 up   vel   0  = QLINK-BANK\n")
+        self.assertEqual(m.App._parse_button_listen(text), [
+            ("note", 52, "down", 127, "MAIN"),
+            ("cc", 19, "value", 1, "QLINK1"),
+            ("note", 53, "up", 0, "QLINK-BANK"),
+        ])
+
     def test_obs_server_page_and_stream(self):
         try:
             from PIL import Image

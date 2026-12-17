@@ -64,11 +64,15 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   If port 6721 is busy the dialog shows the next free port. `--obs` opens the same
   dialog/server at launch.
 - **Click trail for demos/OBS:** Settings → *Click trail* adds an `Enable trail`
-  switch with two independent layers: **Computer touch trail** (MPC touchscreen
-  clicks/drags, cyan) and **Human touch trail** (buttons, pads, knobs and data dial,
-  amber). Marks fade after about a second and are visible both in the app window and
-  in the OBS full-controller view. The app cannot tell a human mouse click from an
-  automated click at OS level; the split is by zone (screen vs panel controls).
+  switch with three independent layers: **Computer touch trail** (MPC touchscreen
+  clicks/drags, cyan), **Human touch trail** (buttons, pads, knobs and data dial
+  clicked in the app, amber), and **MPC direct touch trail** (real hardware buttons,
+  pads, knobs and data dial used on the MPC, green, read passively through the
+  add-in's `button_listen`). Marks fade after about a second and are visible both in
+  the app window and in the OBS full-controller view. The hardware layer only covers
+  the control surface; direct touches on the MPC's own touchscreen are not reported
+  by the add-in. The app cannot tell a human mouse click from an automated click at
+  OS level; the screen/panel split is by zone.
 - Settings (host address, skin, click trail options), Diagnostics (health report,
   button capture, profile upload), full button list and Q-Link modes windows.
 - Standalone Windows exe (bundles Python/Tkinter/Pillow); no console window.
@@ -133,8 +137,8 @@ python -m unittest discover -s tests -v
 Covers the usbmon binary/hex USB-MIDI parser (multi-pad 64-byte URBs, split SysEx,
 bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the button
 profile map, both layout geometries, the cached state loader and config round-trip,
-plus the new MPC discovery, add-in loader and OBS HTTP output helpers.
-23 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
+button-listener parsing. 24 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).
