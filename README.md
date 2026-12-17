@@ -10,9 +10,19 @@ inMusic.
 
 ## Screenshots
 
-![Widescreen (Expander) layout](previews/preview_wide.png)
+Real app screenshots (MPC One+ running Baglama+ in the embedded live screen):
 
-![Square panel layout](previews/preview_square.png)
+![MPC Virtual Controller - wide Expander layout](screenshots/controller-wide.png)
+
+![MPC Virtual Controller - square hardware panel layout](screenshots/controller-square.png)
+
+![MPC Virtual Controller - blue Gen2 skin](screenshots/controller-wide-blue.png)
+
+## Teaser
+
+[![MPC Virtual Controller teaser](screenshots/teaser-poster.png)](media/teaser.mp4)
+
+[Watch the teaser (MP4, ~16 s)](media/teaser.mp4) ? [Animated GIF](media/teaser.gif)
 
 ## Features
 
@@ -89,6 +99,20 @@ zig cc -target arm-linux-gnueabihf.2.31 -O2 -o usbmon_reader usbmon_reader.c
 ```
 
 On Windows run `build_usbmon_reader.cmd`; see the header of `usbmon_reader.c` for details.
+
+## Tests
+
+Automated tests run offline (no MPC or display required):
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+Covers the usbmon binary/hex USB-MIDI parser (multi-pad 64-byte URBs, split SysEx,
+bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the button
+profile map, both layout geometries, the cached state loader and config round-trip.
+18 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+the MPC One+ against live usbmon traffic.
 
 ## Credits
 
