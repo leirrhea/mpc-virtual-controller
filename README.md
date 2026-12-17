@@ -8,6 +8,8 @@ and LEDs, while the MPC keeps running standalone.
 Unofficial companion tool; not affiliated with or endorsed by Akai Professional /
 inMusic.
 
+Current release: **1.0.0** ([v1.0.0](https://github.com/leirrhea/mpc-virtual-controller/releases/tag/v1.0.0), first public stable version).
+
 ## Screenshots
 
 Real app screenshots (MPC One+ running Baglama+ in the embedded live screen):
@@ -22,7 +24,7 @@ Real app screenshots (MPC One+ running Baglama+ in the embedded live screen):
 
 [![MPC Virtual Controller teaser](screenshots/teaser-poster.png)](media/teaser.mp4)
 
-[Watch the teaser (MP4, ~16 s)](media/teaser.mp4) ? [Animated GIF](media/teaser.gif)
+[Watch the teaser (MP4, ~16 s)](media/teaser.mp4) | [Animated GIF](media/teaser.gif)
 
 ## Features
 
