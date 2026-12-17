@@ -12,7 +12,7 @@ Current release: **1.0.0** ([v1.0.0](https://github.com/leirrhea/mpc-virtual-con
 
 ## Screenshots
 
-Real app screenshots (MPC One+ running Baglama+ in the embedded live screen):
+Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
 
 ![MPC Virtual Controller - wide Expander layout](screenshots/controller-wide.png)
 
@@ -24,7 +24,7 @@ Real app screenshots (MPC One+ running Baglama+ in the embedded live screen):
 
 [![MPC Virtual Controller teaser](screenshots/teaser-poster.png)](media/teaser.mp4)
 
-[Watch the teaser (MP4, ~16 s)](media/teaser.mp4) | [Animated GIF](media/teaser.gif)
+[Watch the teaser (MP4, 30 s, with sound)](media/teaser.mp4) | [Animated GIF (silent, ~13 s)](media/teaser.gif) | [Sources & licences](media/SOURCES.md)
 
 ## Features
 
