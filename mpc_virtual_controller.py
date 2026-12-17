@@ -15,11 +15,14 @@ import argparse
 import base64
 import collections
 import datetime
+import http.server
 import io
 import json
 import math
+import ipaddress
 import os
 import queue
+import re
 import socket
 import struct
 import subprocess
@@ -30,6 +33,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import tkinter as tk
+from concurrent.futures import ThreadPoolExecutor
 from tkinter import messagebox
 
 try:
@@ -67,6 +71,8 @@ USBMON_REMOTE_PATH = "/data/mpc-addins/remote/usbmon_reader"
 CAPTURE_DIR = os.path.join(HERE, "captures")
 CONFIG_PATH = os.path.join(HERE, "config.json")
 REMOTE_PORT = 6720
+OBS_PORT = 6721
+ADDIN_FRESH_SECONDS = 240
 
 SSH_OPTS = [
     "-o", "BatchMode=yes",
@@ -78,8 +84,16 @@ SSH_OPTS = [
     "-o", "LogLevel=ERROR",
 ]
 
+SSH_PROBE_OPTS = [
+    "-o", "BatchMode=yes",
+    "-o", "StrictHostKeyChecking=no",
+    "-o", "UserKnownHostsFile=NUL",
+    "-o", "ConnectTimeout=3",
+    "-o", "LogLevel=ERROR",
+]
+
 APP_NAME = "MPC Virtual Controller"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 
 BG = "#101010"
 TOOLBAR_BG = "#0b0b0b"
@@ -167,8 +181,94 @@ def save_config(cfg):
         pass
 
 
+def _local_ipv4_prefixes():
+    """Local /24 prefixes from this PC's IPv4 addresses (for the first-run MPC scan)."""
+    ips = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    except Exception:
+        pass
+    for target in ("10.255.255.255", "8.8.8.8"):
+        s = None
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.settimeout(0.2)
+            s.connect((target, 80))
+            ips.add(s.getsockname()[0])
+        except Exception:
+            pass
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
+    prefixes = set()
+    for ip in ips:
+        try:
+            a = ipaddress.IPv4Address(ip)
+        except Exception:
+            continue
+        if a.is_loopback or a.is_link_local or a.is_unspecified or a.is_multicast:
+            continue
+        prefixes.add(".".join(ip.split(".")[:3]))
+    return sorted(prefixes)
+
+
+def _probe_mpc_host(host, user="root"):
+    """Return (host, hostname) if host answers SSH as root and has the MPC app, else None."""
+    try:
+        r = subprocess.run(
+            ["ssh", *SSH_PROBE_OPTS, "%s@%s" % (user, host), "test -x /usr/bin/MPC && hostname"],
+            capture_output=True, text=True, timeout=7, creationflags=_no_window())
+        if r.returncode == 0:
+            lines = (r.stdout or "").strip().splitlines()
+            return (host, lines[0].strip() if lines else host)
+    except Exception:
+        pass
+    return None
+
+
+def discover_mpcs(progress=None):
+    """Find MPCs on local /24 networks: SSH port open, root key login works, /usr/bin/MPC exists.
+
+    Scans like MPC TOOLS' discover package: TCP-22 sweep first, then a short SSH probe.
+    """
+    prefixes = _local_ipv4_prefixes()
+    hosts = ["%s.%d" % (p, i) for p in prefixes for i in range(1, 255)]
+    if not hosts:
+        return []
+
+    def open22(host):
+        try:
+            with socket.create_connection((host, 22), timeout=0.25):
+                return host
+        except OSError:
+            return None
+
+    candidates = []
+    with ThreadPoolExecutor(max_workers=64) as ex:
+        for h in ex.map(open22, hosts):
+            if h:
+                candidates.append(h)
+    if not candidates:
+        return []
+    if progress:
+        try:
+            progress("Checking %d SSH host%s..." % (len(candidates), "" if len(candidates) == 1 else "s"))
+        except Exception:
+            pass
+    found = []
+    with ThreadPoolExecutor(max_workers=min(16, len(candidates))) as ex:
+        for r in ex.map(_probe_mpc_host, candidates):
+            if r:
+                found.append(r)
+    found.sort(key=lambda x: (x[0], x[1]))
+    return found
+
+
 def ask_host(root, current=""):
-    """First-run dialog: ask for the MPC address (IP or hostname); returns host or None."""
+    """First-run dialog: find MPCs on the network, or type an address; returns host or None."""
     dlg = tk.Toplevel(root)
     dlg.title(APP_NAME)
     dlg.configure(bg=BG)
@@ -185,30 +285,97 @@ def ask_host(root, current=""):
     tk.Label(dlg, text="The PC must be able to reach the MPC over SSH (see README).\n"
                        "Saved in config.json next to the application.",
              bg=BG, fg=DIM, font=("Segoe UI", 8), justify="left").grid(
-        row=2, column=0, columnspan=2, padx=16, pady=(0, 10), sticky="w")
-    result = {"host": None}
+        row=2, column=0, columnspan=2, padx=16, pady=(0, 6), sticky="w")
+    status_var = tk.StringVar(value="Looking for MPCs on your network...")
+    tk.Label(dlg, textvariable=status_var, bg=BG, fg=ACCENT,
+             font=("Segoe UI", 8), justify="left").grid(
+        row=3, column=0, columnspan=2, padx=16, pady=(0, 4), sticky="w")
+    lb = tk.Listbox(dlg, height=3, bg="#1b1b1b", fg=FG, selectbackground=ACCENT,
+                    selectforeground="#ffffff", relief=tk.FLAT, font=("Consolas", 9),
+                    highlightthickness=1, highlightbackground="#333333", activestyle="none")
+    lb.grid(row=4, column=0, columnspan=2, sticky="we", padx=16, pady=(0, 8))
+    result = {"host": None, "found": []}
+    q = queue.Queue()
+    state = {"closed": False, "scanning": False}
+
+    def pick(event=None):
+        sel = lb.curselection()
+        if sel and sel[0] < len(result["found"]):
+            var.set(result["found"][sel[0]][0])
+
+    def start_scan():
+        if state["scanning"] or state["closed"]:
+            return
+        state["scanning"] = True
+        scan_btn.configure(state=tk.DISABLED, text="Looking...")
+        status_var.set("Scanning your network for MPCs...")
+
+        def work():
+            try:
+                res = discover_mpcs()
+            except Exception:
+                res = []
+            q.put(res)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def poll():
+        if state["closed"]:
+            return
+        try:
+            while True:
+                res = q.get_nowait()
+                state["scanning"] = False
+                result["found"] = res
+                scan_btn.configure(state=tk.NORMAL, text="Find my MPC")
+                lb.delete(0, tk.END)
+                for h, n in res:
+                    lb.insert(tk.END, "%s  \u2014  %s" % (n or "MPC", h))
+                if res:
+                    status_var.set("Found %d MPC%s \u2014 select one or type an address." %
+                                   (len(res), "" if len(res) == 1 else "s"))
+                    if not var.get().strip():
+                        lb.selection_set(0)
+                        pick()
+                else:
+                    status_var.set("No MPC found. Check it is on, on the same network, with SSH enabled \u2014 or type its address.")
+        except queue.Empty:
+            pass
+        try:
+            dlg.after(120, poll)
+        except Exception:
+            pass
 
     def ok(event=None):
         h = var.get().strip()
         if h:
             result["host"] = h
+            state["closed"] = True
             dlg.destroy()
 
     def cancel(event=None):
+        state["closed"] = True
         dlg.destroy()
 
+    lb.bind("<<ListboxSelect>>", pick)
+    lb.bind("<Double-Button-1>", lambda e: (pick(), ok()))
     bf = tk.Frame(dlg, bg=BG)
-    bf.grid(row=3, column=0, columnspan=2, padx=16, pady=(0, 14), sticky="e")
+    bf.grid(row=5, column=0, columnspan=2, padx=16, pady=(0, 14), sticky="e")
+    scan_btn = tk.Button(bf, text="Find my MPC", command=start_scan, font=("Segoe UI", 9))
+    scan_btn.pack(side=tk.LEFT, padx=4)
     tk.Button(bf, text="Connect", command=ok, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=4)
     tk.Button(bf, text="Cancel", command=cancel, font=("Segoe UI", 9)).pack(side=tk.LEFT)
     ent.bind("<Return>", ok)
     dlg.bind("<Escape>", cancel)
+    dlg.protocol("WM_DELETE_WINDOW", cancel)
     try:
         dlg.update_idletasks()
         dlg.grab_set()
     except Exception:
         pass
     ent.focus_set()
+    dlg.after(120, poll)
+    dlg.after(250, start_scan)
     root.wait_window(dlg)
     return result["host"]
 
@@ -225,6 +392,76 @@ def _free_port():
     return port
 
 
+class AddinNeedsRestart(RuntimeError):
+    """The remote add-in is installed on the MPC but not loaded; loading it restarts the MPC app."""
+
+
+def addin_load_script(force=False):
+    """Shell script run on the MPC to check/load the add-in.
+
+    Adapted from PotentialBreakfast/mpc-tools addins.go (MIT): on stock firmware a temporary
+    /run drop-in adds the add-ins to LD_PRELOAD and restarts the MPC app; on hakai firmware it
+    keeps the hakai preload. Without force it only restarts the app when it started < 240 s ago.
+    """
+    age_check = ""
+    if not force:
+        age_check = (
+            'T=$(systemctl show acvs -p ActiveEnterTimestampMonotonic --value 2>/dev/null); '
+            'G=$(awk -v t="${T:-0}" \'{printf "%%d", $1 - t/1000000}\' /proc/uptime); '
+            'if [ "$G" -gt %d ]; then echo busy $G; exit 0; fi; ' % ADDIN_FRESH_SECONDS
+        )
+    return (
+        'up() { cat /proc/net/tcp 2>/dev/null | grep -q \':1A40 00000000:0000 0A\'; }; '
+        'if up; then echo running; exit 0; fi; '
+        'A=/data/mpc-addins; [ -f $A/remote/mpc_remote_addin.so ] || { echo noaddin; exit 0; }; '
+        + age_check +
+        'L=$(grep -h \'^Environment=LD_PRELOAD=\' /etc/systemd/system/acvs.service.d/90-mpc-addins.conf 2>/dev/null | tail -n 1 | cut -d= -f3-); '
+        'if [ -z "$L" ]; then for f in filebrowser/mpc_filebrowser_addin.so remote/mpc_remote_addin.so skipback/libmpc_skipback.so; do '
+        '[ -f $A/$f ] && L="$L${L:+:}$A/$f"; done; fi; '
+        'D=/run/systemd/system/acvs.service.d; mkdir -p $D; '
+        'if [ -e /run/hakai-gen1/lib/hakai_driver.so ] || ls /run/systemd/system/acvs.service.d/zz-hakai*.conf >/dev/null 2>&1; then '
+        'H=$(ls /run/systemd/system/acvs.service.d/zz-hakai*.conf 2>/dev/null | head -n 1); HK=""; '
+        'if [ -n "$H" ] && [ -f "$H" ]; then HK=$(grep -h \'^Environment=LD_PRELOAD=\' "$H" 2>/dev/null | tail -n 1 | cut -d= -f3-); fi; '
+        'if [ -n "$HK" ]; then CL="$HK:$L"; else CL="$L"; fi; '
+        'rm -f $D/99-mpc-virtual-controller-addins.conf; '
+        'printf \'[Service]\\nEnvironment=LD_PRELOAD=%s\\n\' "$CL" > $D/zzz-mpc-virtual-controller-addins.conf; '
+        'else E=$(grep \'^ExecStart=\' $(systemctl show acvs -p FragmentPath --value) | tail -n 1); '
+        'printf \'[Service]\\nExecStart=\\n%s\\nEnvironment=LD_PRELOAD=%s\\n\' "$E" "$L" > $D/99-mpc-virtual-controller-addins.conf; fi; '
+        'systemctl daemon-reload; systemctl restart acvs; '
+        'i=0; while [ $i -lt 45 ]; do up && break; sleep 2; i=$((i+1)); done; '
+        'if up; then echo loaded; else echo failed; journalctl -u acvs -b --no-pager 2>/dev/null | tail -n 15; fi'
+    )
+
+
+def parse_addin_result(stdout, stderr="", returncode=0):
+    """Parse addin_load_script output -> (running|loaded|busy|noaddin|failed|sshfail, detail)."""
+    out = (stdout or "").strip()
+    if not out:
+        return "sshfail", (stderr or "").strip() or ("ssh failed (%s)" % returncode)
+    first, _, rest = out.partition("\n")
+    word, _, detail = first.strip().partition(" ")
+    if word in ("running", "loaded"):
+        return word, ""
+    if word == "busy":
+        return "busy", detail.strip()
+    if word == "noaddin":
+        return "noaddin", ""
+    if word == "failed":
+        return "failed", rest.strip()
+    return "sshfail", out
+
+
+def check_or_load_addin(host, user="root", force=False, timeout=150.0):
+    """Check the remote add-in on the MPC; auto-loads it if the MPC app just started (or force=True)."""
+    argv = ["ssh", *SSH_OPTS, "%s@%s" % (user, host), addin_load_script(force)]
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                           creationflags=_no_window())
+    except Exception as e:
+        return "sshfail", str(e)
+    return parse_addin_result(r.stdout, r.stderr, r.returncode)
+
+
 class MPCConnection:
     """SSH tunnel + HTTP client for mpc-addin-remote."""
 
@@ -235,8 +472,24 @@ class MPCConnection:
         self._ssh = None
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-    def connect(self):
+    def connect(self, force_addin=False):
         self.close()
+        state, detail = check_or_load_addin(self.host, self.user, force=force_addin)
+        if state == "busy":
+            raise AddinNeedsRestart(
+                "MPC Remote add-in isn't loaded on the MPC.\n\n"
+                "Since the recent MPC firmware the MPC app may not load add-ins by itself. "
+                "Load it now? This restarts the MPC app and drops any unsaved project \u2014 save your project first.")
+        if state == "noaddin":
+            raise RuntimeError("The mpc-addin-remote add-in isn't installed on the MPC.\n\n"
+                               "Install it first (see README / mpc-addin-remote), then try again.")
+        if state == "failed":
+            raise RuntimeError("The MPC app restarted, but MPC Remote still didn't start.\n\n" + (detail or ""))
+        if state == "sshfail":
+            raise RuntimeError("Could not reach %s over SSH: %s" % (self.host, detail or "no reply"))
+        return self._connect_tunnel()
+
+    def _connect_tunnel(self):
         port = _free_port()
         argv = [
             "ssh", "-N", "-L", "127.0.0.1:%d:127.0.0.1:%d" % (port, REMOTE_PORT),
@@ -394,6 +647,71 @@ def _load_meta():
 
 def _pretty(name):
     return name.replace("-", " ").title()
+
+
+def make_obs_server(app, port=OBS_PORT):
+    """Local HTTP server for OBS Browser Source: /obs page + /stream MJPEG from the live MPC screen."""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            path = urllib.parse.urlparse(self.path).path
+            if path in ("/", "/obs", "/obs/"):
+                body = ("<!doctype html><html><head><meta charset='utf-8'>"
+                        "<title>MPC Virtual Controller - OBS</title>"
+                        "<style>html,body{margin:0;background:#000;width:100%;height:100%;overflow:hidden}"
+                        "img{display:block;width:100vw;height:100vh;object-fit:contain}</style>"
+                        "</head><body><img src='/stream' alt='MPC screen'></body></html>").encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if path == "/stream":
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=mpcframe")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                try:
+                    self.wfile.write(b"--mpcframe\r\n")
+                    self.wfile.flush()
+                    last = 0
+                    while not app._closing:
+                        seq, png = app._obs_wait(last, 1.0)
+                        if png is None or seq == last:
+                            continue
+                        last = seq
+                        try:
+                            if HAVE_PIL:
+                                im = Image.open(io.BytesIO(png)).convert("RGB")
+                                buf = io.BytesIO()
+                                im.save(buf, "JPEG", quality=85)
+                                data = buf.getvalue()
+                            else:
+                                data = png
+                                ctype = "image/png"
+                            if HAVE_PIL:
+                                ctype = "image/jpeg"
+                        except Exception:
+                            continue
+                        part = ("Content-Type: %s\r\nContent-Length: %d\r\n\r\n" %
+                                (ctype, len(data))).encode("ascii")
+                        self.wfile.write(part + data + b"\r\n--mpcframe\r\n")
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                return
+            self.send_error(404)
+
+    class Server(http.server.ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    return Server(("127.0.0.1", port), Handler)
 
 
 class Worker:
@@ -702,6 +1020,11 @@ class App:
         except Exception:
             pass
         self._led_proc = None
+        self._obs_cond = threading.Condition()
+        self._obs_seq = 0
+        self._obs_png = None
+        self._obs_server = None
+        self._obs_url = None
 
         root.title(APP_NAME)
         try:
@@ -978,11 +1301,12 @@ class App:
                           ("All buttons", self.open_all_buttons),
                           ("Big screen", self.open_big_screen),
                           ("Expander", self.toggle_expander),
-                          ("Full screen", self.toggle_fullscreen)):
+                          ("Full screen", self.toggle_fullscreen),
+                          ("OBS", self.open_obs)):
             tk.Button(bar, text=text, bg="#272727", fg="#e8e8e8", activebackground="#444444",
                       activeforeground="#ffffff", relief=tk.FLAT, font=("Segoe UI", 9),
                       command=cmd).pack(side=tk.RIGHT, padx=3, pady=5)
-        tk.Label(bar, text="click / drag controls · right-click holds · F11 fullscreen",
+        tk.Label(bar, text="right-click holds · F11 fullscreen",
                  bg=TOOLBAR_BG, fg=DIM, font=("Segoe UI", 8)).pack(side=tk.RIGHT, padx=10)
 
     def _build_canvas(self):
@@ -1715,7 +2039,20 @@ class App:
         if (w, h) not in ((1280, 800), (640, 400)):
             return
         self._latest_frame_data = data
+        with self._obs_cond:
+            self._obs_seq += 1
+            self._obs_png = data
+            self._obs_cond.notify_all()
         self.post(self._apply_latest_frame)
+
+    def _obs_wait(self, last_seq, timeout=1.0):
+        """Wait for a newer screen frame for an OBS stream client; returns (seq, png or None)."""
+        with self._obs_cond:
+            if self._obs_seq == last_seq and not self._closing:
+                self._obs_cond.wait(timeout)
+            if self._closing:
+                return last_seq, None
+            return self._obs_seq, self._obs_png
 
     def _apply_latest_frame(self):
         if self._closing:
@@ -2305,6 +2642,53 @@ class App:
         if HAVE_PIL and self._last_frame_pil is not None:
             self._update_big_screen(self._last_frame_pil)
 
+    def open_obs(self):
+        if self._obs_server is None:
+            server = None
+            for port in (OBS_PORT, 0):
+                try:
+                    server = make_obs_server(self, port)
+                    break
+                except OSError:
+                    server = None
+            if server is None:
+                messagebox.showerror(APP_NAME, "Could not start the local OBS output server.", parent=self.root)
+                return
+            self._obs_server = server
+            actual = server.server_address[1]
+            self._obs_url = "http://localhost:%d/obs" % actual
+            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2},
+                             daemon=True).start()
+        w, new = self._toplevel("obs", "OBS output", "620x310")
+        if not new:
+            return
+        tk.Label(w, text="MPC screen in OBS", bg=BG, fg=ACCENT,
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
+        tk.Label(w, text="In OBS: Sources \u2192 + \u2192 Browser, paste this URL, set Width 1280 and Height 800.\n"
+                         "Keep MPC Virtual Controller open while the Browser source is live. Picture only (no audio).",
+                 bg=BG, fg=DIM, justify=tk.LEFT, font=("Segoe UI", 9)).pack(anchor="w", padx=12, pady=(0, 10))
+        row = tk.Frame(w, bg=BG)
+        row.pack(fill=tk.X, padx=12, pady=4)
+        url_var = tk.StringVar(value=self._obs_url or "")
+        ent = tk.Entry(row, textvariable=url_var, width=39, font=("Consolas", 10),
+                       bg="#1b1b1b", fg=FG, insertbackground=FG, relief=tk.FLAT)
+        ent.pack(side=tk.LEFT, padx=(0, 8))
+
+        def copy_url():
+            try:
+                self.root.clipboard_clear()
+                self.root.clipboard_append(url_var.get())
+                self.set_status("OBS URL copied: %s" % url_var.get())
+            except Exception as e:
+                self.set_status("Clipboard failed: %s" % e, error=True)
+
+        tk.Button(row, text="Copy URL", command=copy_url, bg="#333333", fg="#ededed",
+                  activebackground="#4b4b4b", activeforeground="#ffffff", relief=tk.FLAT,
+                  font=("Segoe UI", 9)).pack(side=tk.LEFT)
+        bf = tk.Frame(w, bg=BG)
+        bf.pack(anchor="e", padx=12, pady=(14, 10))
+        tk.Button(bf, text="Close", command=lambda: self._close_popup("obs", w), font=("Segoe UI", 9)).pack()
+
     def toggle_expander(self):
         self.set_layout("square" if self.layout_mode == "wide" else "wide")
 
@@ -2566,6 +2950,18 @@ class App:
         except Exception:
             pass
         try:
+            with self._obs_cond:
+                self._obs_cond.notify_all()
+        except Exception:
+            pass
+        try:
+            if self._obs_server is not None:
+                self._obs_server.shutdown()
+                self._obs_server.server_close()
+                self._obs_server = None
+        except Exception:
+            pass
+        try:
             self.conn.close()
         except Exception:
             pass
@@ -2575,12 +2971,45 @@ class App:
             pass
 
 
+def connect_mpc(root, conn):
+    """Connect; if the add-in needs loading on new firmware, ask before restarting the MPC app."""
+    try:
+        return conn.connect()
+    except AddinNeedsRestart as e:
+        if not messagebox.askyesno(APP_NAME, str(e)):
+            return None
+        note = tk.Toplevel(root)
+        note.title(APP_NAME)
+        note.configure(bg=BG)
+        note.resizable(False, False)
+        try:
+            note.attributes("-topmost", True)
+        except Exception:
+            pass
+        tk.Label(note, text="Loading MPC add-ins...\nThe MPC app is restarting; this can take up to a minute.",
+                 bg=BG, fg=FG, font=("Segoe UI", 10), padx=22, pady=18).pack()
+        try:
+            note.update_idletasks()
+            note.update()
+        except Exception:
+            pass
+        try:
+            return conn.connect(force_addin=True)
+        finally:
+            try:
+                note.destroy()
+            except Exception:
+                pass
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="%s %s: remote screen, hardware buttons and Q-Links for MPC One / One+"
                                  % (APP_NAME, APP_VERSION))
     ap.add_argument("--host", default=None,
                     help="MPC address (IP or hostname); defaults to $MPC_HOST or the saved config.json")
     ap.add_argument("--user", default=os.environ.get("MPC_SSH_USER", "root"), help="SSH user (default root)")
+    ap.add_argument("--obs", action="store_true",
+                    help="open the OBS output dialog/server at launch (same as the OBS toolbar button)")
     ap.add_argument("--version", action="version", version="%s %s" % (APP_NAME, APP_VERSION))
     args = ap.parse_args(argv)
 
@@ -2603,7 +3032,14 @@ def main(argv=None):
     meta = _load_meta()
     conn = MPCConnection(host, args.user)
     try:
-        info = conn.connect()
+        info = connect_mpc(root, conn)
+        if info is None:
+            conn.close()
+            try:
+                root.destroy()
+            except Exception:
+                pass
+            return 0
         buttons = conn.list_buttons()
         knobs = conn.list_knobs()
     except Exception as e:
@@ -2624,6 +3060,8 @@ def main(argv=None):
         return 1
     root.deiconify()
     app = App(root, conn, info, buttons, knobs, meta)
+    if args.obs:
+        root.after(250, app.open_obs)
     try:
         root.mainloop()
     finally:

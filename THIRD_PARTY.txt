@@ -12,6 +12,9 @@ Not bundled - required on the MPC or used as reference:
 - mpc-addin-remote by jacob-sabella (MIT) - the on-device HTTP control API and
   screen stream the app connects to through an SSH tunnel:
   https://github.com/jacob-sabella/mpc-addin-remote
+- MPC TOOLS by PotentialBreakfast (MIT) - reference for the first-run MPC network
+  discovery and the temporary add-in loader used on newer firmware:
+  https://github.com/PotentialBreakfast/mpc-tools
 - inmusic-software/mpc-sdk controller-mode MIDI maps/docs - source of the
   MPC One+ button notes and LED CC numbers in buttons.conf:
   https://github.com/inmusic-software/mpc-sdk

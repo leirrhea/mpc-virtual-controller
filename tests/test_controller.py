@@ -2,10 +2,15 @@
 
 Run:  python -m unittest discover -s tests -v
 """
+import io
 import os
 import sys
 import tempfile
+import threading
+import types
 import unittest
+import urllib.request
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -157,6 +162,89 @@ class ColourAndNameTests(unittest.TestCase):
         # relative-encoder cc entries must not be treated as LED note CCs
         self.assertNotIn(19, app.led_names)
         self.assertNotIn(16, app.led_names)
+
+
+class DiscoveryAndAddinTests(unittest.TestCase):
+    def test_parse_addin_result(self):
+        self.assertEqual(m.parse_addin_result("running\n"), ("running", ""))
+        self.assertEqual(m.parse_addin_result("loaded\n"), ("loaded", ""))
+        self.assertEqual(m.parse_addin_result("busy 600\n"), ("busy", "600"))
+        self.assertEqual(m.parse_addin_result("noaddin\n"), ("noaddin", ""))
+        self.assertEqual(m.parse_addin_result("failed\njournal line\n"), ("failed", "journal line"))
+        self.assertEqual(m.parse_addin_result("", "permission denied", 255), ("sshfail", "permission denied"))
+
+    def test_addin_script_has_forced_and_fresh_modes(self):
+        fresh = m.addin_load_script(False)
+        forced = m.addin_load_script(True)
+        self.assertIn("busy $G", fresh)
+        self.assertNotIn("busy $G", forced)
+        self.assertIn("$A/remote/mpc_remote_addin.so", forced)
+        self.assertIn(":1A40 00000000:0000 0A", forced)
+        self.assertIn("systemctl restart acvs", forced)
+        self.assertIn("99-mpc-virtual-controller-addins.conf", forced)
+
+    def test_check_or_load_addin_uses_ssh(self):
+        fake = types.SimpleNamespace(stdout="running\n", stderr="", returncode=0)
+        with mock.patch.object(m.subprocess, "run", return_value=fake) as run:
+            self.assertEqual(m.check_or_load_addin("mpc.local", "root", force=False), ("running", ""))
+            argv = run.call_args[0][0]
+            self.assertEqual(argv[0], "ssh")
+            self.assertIn("root@mpc.local", argv)
+
+    def test_discover_mpcs_scans_and_probes(self):
+        class Closable:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def fake_connect(addr, timeout=0.25):
+            if addr[0] == "10.9.8.7":
+                return Closable()
+            raise OSError("closed")
+
+        with mock.patch.object(m, "_local_ipv4_prefixes", return_value=["10.9.8"]), \
+             mock.patch.object(m.socket, "create_connection", side_effect=fake_connect), \
+             mock.patch.object(m, "_probe_mpc_host", side_effect=lambda h: (h, "mpc-one") if h == "10.9.8.7" else None):
+            self.assertEqual(m.discover_mpcs(), [("10.9.8.7", "mpc-one")])
+
+    def test_obs_server_page_and_stream(self):
+        try:
+            from PIL import Image
+        except Exception:
+            self.skipTest("Pillow not installed")
+        buf = io.BytesIO()
+        Image.new("RGB", (32, 20), (200, 20, 20)).save(buf, "PNG")
+        png = buf.getvalue()
+
+        class Source:
+            _closing = False
+            def __init__(self):
+                self._cond = threading.Condition()
+                self._seq = 1
+                self._png = png
+            def _obs_wait(self, last, timeout=1.0):
+                with self._cond:
+                    if self._seq == last:
+                        self._cond.wait(timeout)
+                    return self._seq, self._png
+
+        src = Source()
+        srv = m.make_obs_server(src, 0)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        try:
+            html = urllib.request.urlopen("http://127.0.0.1:%d/obs" % port, timeout=5).read().decode()
+            self.assertIn("/stream", html)
+            resp = urllib.request.urlopen("http://127.0.0.1:%d/stream" % port, timeout=5)
+            self.assertEqual(resp.headers.get_content_type(), "multipart/x-mixed-replace")
+            self.assertIn("mpcframe", resp.headers.get("Content-Type", ""))
+            head = resp.read(200)
+            self.assertTrue(head.startswith(b"--mpcframe"))
+            self.assertIn(b"Content-Type: image/jpeg", head)
+            resp.close()
+        finally:
+            src._closing = True
+            srv.shutdown()
+            srv.server_close()
 
 
 class LayoutAndStateTests(unittest.TestCase):

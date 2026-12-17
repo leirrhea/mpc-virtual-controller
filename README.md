@@ -49,6 +49,17 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   brightness regardless of the MPC's LED brightness setting.
 - Q-Link bank LEDs follow hardware Q-LINK presses (usbmon) and the plugin page's
   orange Q-Link highlight.
+- **First-run MPC discovery:** the first-run dialog scans the local /24 network(s)
+  for MPCs (SSH open, root key login works, MPC app present) and lists what it finds;
+  you can still type an address by hand.
+- **Auto-loads the add-in on new firmware:** if MPC Remote is installed but not loaded
+  after a power-on, the app loads it through a temporary `/run` service drop-in and
+  restarts the MPC app. It does this automatically only when the MPC app has just
+  started (< 240 s); otherwise it asks first, because restarting drops unsaved work.
+- **OBS output:** the `OBS` toolbar button starts a local browser-source page at
+  `http://localhost:6721/obs` (or the next free port) showing the live 1280x800 MPC
+  screen, picture only. Put that URL in an OBS Browser source at 1280×800.
+  `--obs` opens the same dialog/server at launch.
 - Settings (host address, skin), Diagnostics (health report, button capture,
   profile upload), full button list and Q-Link modes windows.
 - Standalone Windows exe (bundles Python/Tkinter/Pillow); no console window.
@@ -74,12 +85,12 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
 
 1. Download the release zip/exe (or build from source below).
 2. Double-click `MPC Virtual Controller.exe`.
-3. On first run enter the MPC address (IP or hostname); it is stored in
-   `config.json` next to the exe and reused.
-   Command line: `MPC Virtual Controller.exe --host <mpc-ip> [--user root]`;
+3. On first run the dialog scans your network for MPCs; pick one or type the MPC
+   address (IP or hostname). It is stored in `config.json` next to the exe and reused.
+   Command line: `MPC Virtual Controller.exe --host <mpc-ip> [--user root] [--obs]`;
    `--version` prints the version; `MPC_HOST` / `MPC_SSH_USER` env vars also work.
 4. Toolbar: `Settings` (MPC address, panel skins), `Diagnostics`, `Q-Link modes`,
-   `All buttons`, `Big screen`, `Expander`, `Full screen`.
+   `All buttons`, `Big screen`, `Expander`, `Full screen`, `OBS`.
 
 State files created next to the exe (delete to reset): `config.json`,
 `qlink_bank.txt`, `pad_colors.json`, `button_leds.json`, `captures/`.
@@ -112,14 +123,31 @@ python -m unittest discover -s tests -v
 
 Covers the usbmon binary/hex USB-MIDI parser (multi-pad 64-byte URBs, split SysEx,
 bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the button
-profile map, both layout geometries, the cached state loader and config round-trip.
-18 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
-the MPC One+ against live usbmon traffic.
+profile map, both layout geometries, the cached state loader and config round-trip,
+plus the new MPC discovery, add-in loader and OBS HTTP output helpers.
+23 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+the MPC One+ against live usbmon traffic; the add-in check returned `running` on
+the MPC, the OBS output stream was fetched live, and discovery was verified with a
+mock network (the build VM is behind NAT, not on the MPC's LAN).
+
+## Related projects
+
+- **[MPC TOOLS](https://github.com/PotentialBreakfast/mpc-tools)** by PotentialBreakfast
+  (MIT): a broader second-screen dashboard for the MPC (Remote tab, OBS output, Link
+  Audio monitor, file browser, PC folders, Save last 60 s, plugin manager, drum
+  sorting). MPC Virtual Controller deliberately stays focused on being a full virtual
+  MPC panel. The first-run network scan and the temporary add-in loader are adapted
+  from MPC TOOLS; many thanks.
+- **[mpc-addin-remote](https://github.com/jacob-sabella/mpc-addin-remote)** by
+  Jacob Sabella (MIT): the on-device add-in that provides the HTTP control API, screen
+  stream and hardware button presses this app drives. Both projects build on it.
 
 ## Credits
 
 - **mpc-addin-remote** by jacob-sabella (MIT): the on-device add-in providing the
   HTTP control API and live screen stream this app drives. Not bundled here.
+- **MPC TOOLS** by PotentialBreakfast (MIT): its `addins.go` and network discovery
+  approach inspired/are adapted for the add-in auto-loader and MPC scan here.
 - **inmusic-software/mpc-sdk** controller-mode MIDI docs/maps: used to build
   `buttons.conf` (MPC One+ button notes and LED CC numbers; see `buttons.conf`).
 - Linux **usbmon** binary API for pad-colour/LED state reading.
@@ -135,6 +163,12 @@ See `THIRD_PARTY.txt` and `LICENSE` (MIT).
 - Requires root SSH + the remote add-in on the MPC; stock units without SSH/add-in
   access cannot use it.
 - LED/pad state is known only for messages the MPC sends while the collector/app
-  runs; pads start dark until reported. Unknown button LEDs stay unlit.
+  runs; pads start dark until reported. Unknown button LEDs stay unlit. The MPC
+  only lights pads used by the current sequence/program; very short pad flashes
+  are mirrored as they arrive.
+- OBS output carries the MPC screen picture only (no audio); no Link Audio receiver
+  is bundled.
+- First-run discovery scans the PC's local /24 networks; if the MPC is routed through
+  another subnet/VPN, type its address manually (or pass `--host`).
 - The screen stream costs about 2.5% of one MPC CPU core while the window is open
   (the collector daemon idles near 0%).
