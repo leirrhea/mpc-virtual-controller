@@ -2525,7 +2525,7 @@ class App:
             self.canvas.tag_raise("trail")
         except Exception:
             pass
-        self._schedule_delete(items, 210)
+        self._schedule_delete(items, 150)
 
     def _flash_circle(self, center, radius, inner=0.0):
         """Layered press cue for a knob / dial."""
@@ -2545,7 +2545,7 @@ class App:
             self.canvas.tag_raise("trail")
         except Exception:
             pass
-        self._schedule_delete(items, 210)
+        self._schedule_delete(items, 150)
 
     def _safe_delete(self, item):
         try:
@@ -2620,17 +2620,17 @@ class App:
         elif kind == "pad":
             name = data["name"]
             self._drag = "pad"
-            self.tap_button(name, hold=90)
             self._flash_rect(data["rect"])
+            self.tap_button(name, hold=60)
             self.set_status("Pad %d" % data["num"])
         else:
             b = data
             self._drag = "button"
+            self._flash_rect((b["x"], b["y"], b["w"], b["h"]))
             if b["latch_default"]:
                 self.toggle_latch(b["name"])
             else:
                 self.tap_button(b["name"])
-            self._flash_rect((b["x"], b["y"], b["w"], b["h"]))
             if not b["latch_default"]:
                 self.set_status("Button: %s" % b["name"])
 
@@ -2764,7 +2764,7 @@ class App:
     def submit(self, fn, done=None):
         self.worker.submit(fn, done)
 
-    def tap_button(self, name, hold=120):
+    def tap_button(self, name, hold=60):
         if name not in self.available:
             self.set_status("%s is not in the MPC profile" % name, error=True)
             return
