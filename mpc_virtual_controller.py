@@ -1,0 +1,2635 @@
+#!/usr/bin/env python3
+"""MPC Virtual Controller - a desktop remote for the MPC One / MPC One+ control surface.
+
+Unofficial companion tool; not affiliated with or endorsed by Akai Professional / inMusic.
+
+The panel is drawn with Pillow (crisp at any size / maximised / fullscreen), the MPC screen is
+streamed live at full 1280x800 resolution and downscaled with Lanczos, and all controls are clickable:
+hardware buttons, pads, Q-Link knobs with touch-note handling, the data dial, button LEDs, pad
+colours, and the 4 Q-Link bank LEDs above the Q-LINK button.
+
+Run: MPC Virtual Controller.exe [--host <mpc-address>] [--user root]
+Standard library + Pillow (Tkinter).
+"""
+import argparse
+import base64
+import collections
+import datetime
+import io
+import json
+import math
+import os
+import queue
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import tkinter as tk
+from tkinter import messagebox
+
+try:
+    from PIL import Image, ImageDraw, ImageFont, ImageTk
+    HAVE_PIL = True
+    _LANCZOS = getattr(Image, "Resampling", Image).LANCZOS
+except Exception:
+    HAVE_PIL = False
+    _LANCZOS = None
+
+if getattr(sys, "frozen", False):
+    HERE = os.path.dirname(os.path.abspath(sys.executable))       # folder of the .exe
+    _BUNDLE = getattr(sys, "_MEIPASS", HERE)                      # read-only resources inside the exe
+else:
+    HERE = os.path.dirname(os.path.abspath(__file__))
+    _BUNDLE = HERE
+
+
+def _res(name):
+    """Read-only resource path: bundled copy when frozen, otherwise next to the script."""
+    p = os.path.join(_BUNDLE, name)
+    if os.path.exists(p):
+        return p
+    return os.path.join(HERE, name)
+
+
+PROFILE_PATH = _res("buttons.conf")
+META_PATH = _res("profile_meta.json")
+ICON_PATH = _res("mpc_icon.ico")
+USBMON_BIN_PATH = _res("usbmon_reader")
+BANK_STATE_PATH = os.path.join(HERE, "qlink_bank.txt")
+PAD_STATE_PATH = os.path.join(HERE, "pad_colors.json")
+LED_STATE_PATH = os.path.join(HERE, "button_leds.json")
+USBMON_REMOTE_PATH = "/data/mpc-addins/remote/usbmon_reader"
+CAPTURE_DIR = os.path.join(HERE, "captures")
+CONFIG_PATH = os.path.join(HERE, "config.json")
+REMOTE_PORT = 6720
+
+SSH_OPTS = [
+    "-o", "BatchMode=yes",
+    "-o", "StrictHostKeyChecking=no",
+    "-o", "UserKnownHostsFile=NUL",
+    "-o", "ConnectTimeout=8",
+    "-o", "ExitOnForwardFailure=yes",
+    "-o", "ServerAliveInterval=15",
+    "-o", "LogLevel=ERROR",
+]
+
+APP_NAME = "MPC Virtual Controller"
+APP_VERSION = "1.3.1"
+
+BG = "#101010"
+TOOLBAR_BG = "#0b0b0b"
+PANEL_BG = "#a51e25"
+PANEL_EDGE = "#5e0e13"
+BUTTON_LABEL_FG = "#fff3e9"
+FG = "#e9e9e9"
+DIM = "#b8b8b8"
+ERR = "#ff7b7b"
+GREEN = "#54d46a"
+ACCENT = "#e07a00"
+
+# Panel skins (faceplate gradient top/bottom, outer outline, inner highlight, knob shadow,
+# dial ring + ring outline). "red" = MPC One+ red, "blue" = MPC One Gen2 blue, "gold" = MPC gold.
+SKINS = {
+    "red": {
+        "name": "MPC Red (One+)",
+        "top": (181, 39, 47), "bottom": (133, 19, 26), "outline": (76, 10, 14),
+        "inner": (210, 62, 70), "shadow": (82, 13, 17),
+        "ring": (125, 19, 26), "ring_outline": (75, 10, 14),
+        "label": (255, 243, 233),
+    },
+    "blue": {
+        "name": "MPC One Gen2 Blue",
+        "top": (43, 96, 190), "bottom": (22, 58, 128), "outline": (10, 28, 74),
+        "inner": (100, 156, 235), "shadow": (16, 42, 96),
+        "ring": (26, 66, 146), "ring_outline": (12, 32, 78),
+        "label": (255, 243, 233),
+    },
+    "gold": {
+        "name": "MPC Gold",
+        "top": (206, 170, 86), "bottom": (150, 112, 42), "outline": (72, 50, 14),
+        "inner": (245, 222, 152), "shadow": (104, 76, 26),
+        "ring": (168, 126, 48), "ring_outline": (86, 60, 18),
+        "label": (255, 243, 233),
+    },
+    "black": {
+        "name": "MPC Black (One)",
+        "top": (54, 56, 60), "bottom": (26, 27, 30), "outline": (8, 8, 10),
+        "inner": (96, 100, 108), "shadow": (14, 14, 16),
+        "ring": (50, 52, 56), "ring_outline": (14, 15, 17),
+        "label": (243, 243, 240),
+    },
+    "renaissance": {
+        "name": "MPC Renaissance",
+        "top": (226, 224, 216), "bottom": (194, 191, 182), "outline": (108, 106, 98),
+        "inner": (250, 249, 244), "shadow": (150, 148, 140),
+        "ring": (168, 166, 158), "ring_outline": (92, 91, 86),
+        "label": (52, 54, 58),
+        "housing": ((96, 114, 130), (72, 88, 102), (44, 56, 66)),
+    },
+}
+SKIN_ORDER = ("red", "blue", "gold", "black", "renaissance")
+
+DESIGN_W, DESIGN_H = 1000, 968            # default square faceplate design size (layouts set self.design_w/h)
+SCREEN_RECT = (33.4, 80.4, 616.5, 385.3)   # square-layout screen area (defaults; runtime uses self.screen_rect)
+# Q-Link bounds of the Baglama+ plugin page (order = bank 1..4); MPC draws the active bank in #ff7f00.
+QLINK_BOUNDS = [
+    (531, 109, 190, 318),
+    (771, 109, 430, 318),
+    (44, 456, 454, 140),
+    (511, 456, 439, 140),
+]
+
+# Shared state names in buttons.conf: visual top-to-bottom hardware knob 1..4 maps to the MPC's
+# reverse software numbering (top = software Q-Link 4 = CC 0x10 + touch note 0x54).
+KNOB_NAMES = {0: "QLINK4", 1: "QLINK3", 2: "QLINK2", 3: "QLINK1"}
+TOUCH_NAMES = {0: "QLINK4-TOUCH", 1: "QLINK3-TOUCH", 2: "QLINK2-TOUCH", 3: "QLINK1-TOUCH"}
+
+
+def load_config():
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            cfg = json.load(f)
+        return cfg if isinstance(cfg, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_config(cfg):
+    try:
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=1)
+    except Exception:
+        pass
+
+
+def ask_host(root, current=""):
+    """First-run dialog: ask for the MPC address (IP or hostname); returns host or None."""
+    dlg = tk.Toplevel(root)
+    dlg.title(APP_NAME)
+    dlg.configure(bg=BG)
+    dlg.resizable(False, False)
+    try:
+        dlg.attributes("-topmost", True)
+    except Exception:
+        pass
+    tk.Label(dlg, text="MPC address (IP or hostname):", bg=BG, fg=FG,
+             font=("Segoe UI", 10)).grid(row=0, column=0, columnspan=2, padx=16, pady=(16, 6), sticky="w")
+    var = tk.StringVar(value=current)
+    ent = tk.Entry(dlg, textvariable=var, width=28, font=("Segoe UI", 10))
+    ent.grid(row=1, column=0, columnspan=2, padx=16, pady=4, sticky="we")
+    tk.Label(dlg, text="The PC must be able to reach the MPC over SSH (see README).\n"
+                       "Saved in config.json next to the application.",
+             bg=BG, fg=DIM, font=("Segoe UI", 8), justify="left").grid(
+        row=2, column=0, columnspan=2, padx=16, pady=(0, 10), sticky="w")
+    result = {"host": None}
+
+    def ok(event=None):
+        h = var.get().strip()
+        if h:
+            result["host"] = h
+            dlg.destroy()
+
+    def cancel(event=None):
+        dlg.destroy()
+
+    bf = tk.Frame(dlg, bg=BG)
+    bf.grid(row=3, column=0, columnspan=2, padx=16, pady=(0, 14), sticky="e")
+    tk.Button(bf, text="Connect", command=ok, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=4)
+    tk.Button(bf, text="Cancel", command=cancel, font=("Segoe UI", 9)).pack(side=tk.LEFT)
+    ent.bind("<Return>", ok)
+    dlg.bind("<Escape>", cancel)
+    try:
+        dlg.update_idletasks()
+        dlg.grab_set()
+    except Exception:
+        pass
+    ent.focus_set()
+    root.wait_window(dlg)
+    return result["host"]
+
+
+def _no_window():
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+class MPCConnection:
+    """SSH tunnel + HTTP client for mpc-addin-remote."""
+
+    def __init__(self, host, user="root"):
+        self.host = host
+        self.user = user
+        self.local_port = None
+        self._ssh = None
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def connect(self):
+        self.close()
+        port = _free_port()
+        argv = [
+            "ssh", "-N", "-L", "127.0.0.1:%d:127.0.0.1:%d" % (port, REMOTE_PORT),
+            *SSH_OPTS, "%s@%s" % (self.user, self.host),
+        ]
+        self._ssh = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE, creationflags=_no_window())
+        self.local_port = port
+        deadline = time.monotonic() + 12.0
+        last = "no reply"
+        while time.monotonic() < deadline:
+            if self._ssh.poll() is not None:
+                err = self._ssh.stderr.read().decode("utf-8", "replace") if self._ssh.stderr else ""
+                code = self._ssh.returncode
+                self.close()
+                raise RuntimeError("SSH tunnel closed (%s). %s" % (code, err.strip()))
+            try:
+                info = json.loads(self.get("/info", timeout=1.5))
+                return info
+            except Exception as e:
+                last = str(e)
+                time.sleep(0.15)
+        self.close()
+        raise RuntimeError("Could not reach the MPC addin through SSH: %s" % last)
+
+    def close(self):
+        p = self._ssh
+        self._ssh = None
+        if p is not None:
+            try:
+                if p.poll() is None:
+                    p.terminate()
+                    try:
+                        p.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        p.kill()
+            except Exception:
+                pass
+            if p.stderr:
+                try:
+                    p.stderr.close()
+                except Exception:
+                    pass
+        self.local_port = None
+
+    def alive(self):
+        return self._ssh is not None and self._ssh.poll() is None
+
+    def _request(self, path, data=None, headers=None, timeout=5.0):
+        if not self.local_port:
+            raise RuntimeError("not connected")
+        url = "http://127.0.0.1:%d%s" % (self.local_port, path)
+        req = urllib.request.Request(url, data=data, headers=headers or {})
+        try:
+            with self._opener.open(req, timeout=timeout) as r:
+                return r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "replace").strip()
+            raise RuntimeError("HTTP %s: %s" % (e.code, body or e.reason))
+        except urllib.error.URLError as e:
+            raise RuntimeError(str(e.reason))
+
+    def get(self, path, timeout=5.0):
+        return self._request(path, timeout=timeout)
+
+    def post_json(self, path, obj, timeout=10.0):
+        data = json.dumps(obj).encode("utf-8")
+        out = self._request(path, data=data, headers={"Content-Type": "application/json"}, timeout=timeout)
+        return json.loads(out)
+
+    def list_buttons(self):
+        return json.loads(self.get("/buttons"))
+
+    def list_knobs(self):
+        return json.loads(self.get("/knobs"))
+
+    def button(self, name, hold=None, action=None):
+        q = {"name": name}
+        if action:
+            q["action"] = action
+        elif hold:
+            q["hold"] = int(hold)
+        return self.get("/button?" + urllib.parse.urlencode(q))
+
+    def turn(self, name, steps):
+        steps = int(steps)
+        if not steps:
+            return "ok"
+        steps = max(-64, min(64, steps))
+        return self.get("/turn?" + urllib.parse.urlencode({"name": name, "steps": steps}))
+
+    def dial(self, delta):
+        delta = max(-63, min(63, int(delta)))
+        if not delta:
+            return "ok"
+        return self.get("/dial?" + urllib.parse.urlencode({"delta": delta}))
+
+    def touch_down(self, x, y):
+        return self.get("/down?" + urllib.parse.urlencode({"x": int(x), "y": int(y)}))
+
+    def touch_move(self, x, y):
+        return self.get("/move?" + urllib.parse.urlencode({"x": int(x), "y": int(y)}))
+
+    def touch_up(self):
+        return self.get("/up")
+
+    def mcp_call(self, tool, args, timeout=15.0):
+        body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": tool, "arguments": args}}
+        res = self.post_json("/mcp", body, timeout=timeout)
+        if "error" in res:
+            raise RuntimeError(res["error"].get("message", str(res["error"])))
+        result = res.get("result", {})
+        texts = [c.get("text", "") for c in result.get("content", []) if c.get("type") == "text"]
+        text = "\n".join(texts).strip()
+        if result.get("isError"):
+            raise RuntimeError(text or "MCP tool failed")
+        return text
+
+    def listen_controls(self, duration_ms):
+        return self.mcp_call("button_listen", {"duration_ms": int(duration_ms)},
+                             timeout=(duration_ms / 1000.0) + 15.0)
+
+    def ssh_run(self, command, timeout=30.0):
+        argv = ["ssh", *SSH_OPTS, "%s@%s" % (self.user, self.host), command]
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                           creationflags=_no_window())
+        return (r.stdout or "") + (("\n[stderr]\n" + r.stderr) if r.stderr.strip() else "")
+
+    def upload_profile(self):
+        if not os.path.exists(PROFILE_PATH):
+            raise RuntimeError("buttons.conf is missing beside the script")
+        remote = "/data/mpc-addins/remote/buttons.conf"
+        base = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
+                "-o", "UserKnownHostsFile=NUL", "-o", "ConnectTimeout=8", "-o", "LogLevel=ERROR"]
+        r = subprocess.run(["scp", *base, PROFILE_PATH, "%s@%s:%s.new" % (self.user, self.host, remote)],
+                           capture_output=True, text=True, timeout=25, creationflags=_no_window())
+        if r.returncode:
+            raise RuntimeError("scp failed: " + (r.stderr or r.stdout).strip())
+        r = subprocess.run(["ssh", *base, "%s@%s" % (self.user, self.host), "mv %s.new %s" % (remote, remote)],
+                           capture_output=True, text=True, timeout=20, creationflags=_no_window())
+        if r.returncode:
+            raise RuntimeError("ssh mv failed: " + (r.stderr or r.stdout).strip())
+        return "Uploaded buttons.conf (%d lines)." % sum(1 for _ in open(PROFILE_PATH, encoding="ascii"))
+
+
+def _load_meta():
+    try:
+        with open(META_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {"buttons": {}, "curated": {}}
+
+
+def _pretty(name):
+    return name.replace("-", " ").title()
+
+
+class Worker:
+    """One background thread for HTTP/SSH work; results come back on the Tk thread."""
+
+    def __init__(self, post):
+        self.post = post
+        self.q = queue.Queue()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def submit(self, fn, done=None):
+        self.q.put((fn, done))
+
+    def _run(self):
+        while True:
+            fn, done = self.q.get()
+            try:
+                res = fn()
+                err = None
+            except Exception as e:
+                res, err = None, e
+            if done:
+                self.post(lambda res=res, err=err, done=done: done(res, err))
+
+
+class ScrollFrame(tk.Frame):
+    def __init__(self, parent, bg=BG, **kw):
+        super().__init__(parent, bg=bg, **kw)
+        self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
+        self.vs = tk.Scrollbar(self, orient=tk.VERTICAL, command=self.canvas.yview)
+        self.inner = tk.Frame(self.canvas, bg=bg)
+        self._win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.canvas.configure(yscrollcommand=self.vs.set)
+        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.vs.pack(side=tk.RIGHT, fill=tk.Y)
+        self.inner.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._win, width=e.width))
+
+
+# ---------------------------------------------------------------------------
+# Pillow panel renderer helpers (coordinates in actual rendered pixels)
+# ---------------------------------------------------------------------------
+_FONT_CACHE = {}
+
+
+def _panel_font(size, bold=True):
+    if not HAVE_PIL:
+        return None
+    key = (size, bold)
+    if key in _FONT_CACHE:
+        return _FONT_CACHE[key]
+    candidates = []
+    if bold:
+        candidates += ["C:/Windows/Fonts/segoeuib.ttf", "C:/Windows/Fonts/seguisb.ttf", "C:/Windows/Fonts/arialbd.ttf"]
+    else:
+        candidates += ["C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf"]
+    font = None
+    for path in candidates:
+        if os.path.exists(path):
+            try:
+                font = ImageFont.truetype(path, int(round(size)))
+                break
+            except Exception:
+                pass
+    if font is None:
+        try:
+            font = ImageFont.load_default()
+        except Exception:
+            font = None
+    _FONT_CACHE[key] = font
+    return font
+
+
+def _draw_round_gradient(img, box, radius, top, bottom, outline, outline_w, shadow=True):
+    """Draw a rounded vertical-gradient rectangle onto an RGBA image (local tile, fast)."""
+    x0, y0, x1, y1 = (int(round(v)) for v in box)
+    w, h = x1 - x0, y1 - y0
+    if w <= 1 or h <= 1:
+        return
+    radius = max(1, min(int(round(radius)), w // 2, h // 2))
+    d = ImageDraw.Draw(img)
+    if shadow:
+        off = max(2, int(round(h * 0.055)))
+        d.rounded_rectangle((x0, y0 + off, x1, y1 + off), radius=radius, fill=(74, 11, 15, 255))
+    tile = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    td = ImageDraw.Draw(tile)
+    for yy in range(h):
+        t = yy / max(1, h - 1)
+        col = tuple(int(round(top[i] * (1 - t) + bottom[i] * t)) for i in range(3)) + (255,)
+        td.line((0, yy, w, yy), fill=col)
+    mask = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), radius=radius, fill=255)
+    tile.putalpha(mask)
+    img.alpha_composite(tile, (x0, y0))
+    if outline is not None:
+        d.rounded_rectangle((x0, y0, x1 - 1, y1 - 1), radius=radius, outline=outline + (255,),
+                            width=max(1, int(round(outline_w))))
+
+
+def _ellipse(d, cx, cy, r, fill=None, outline=None, width=1):
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill, outline=outline, width=max(1, int(round(width))))
+
+
+_PAD_TILE_CACHE = {}
+
+
+def pad_rgb_bright(rgb):
+    """The MPC sends pad LED colours at the user's LED-brightness level (e.g. 38,38,0 = dim yellow).
+    The app shows LEDs at full brightness: scale the colour so its largest channel is 255,
+    keeping the hue; an all-zero colour stays off."""
+    r, g, b = (max(0, min(255, int(c))) for c in rgb)
+    m = max(r, g, b)
+    if m <= 0:
+        return (0, 0, 0)
+    scale = 255.0 / m
+    return (min(255, int(round(r * scale))), min(255, int(round(g * scale))),
+            min(255, int(round(b * scale))))
+
+
+def pad_tile_photo(rgb, w_px, h_px):
+    """Render one pad tile (rounded coloured LED outline + dark cap) at the requested display size."""
+    if not HAVE_PIL:
+        return None
+    col = pad_rgb_bright(rgb)
+    key = (col, int(w_px), int(h_px))
+    if key in _PAD_TILE_CACHE:
+        return _PAD_TILE_CACHE[key]
+    S = 3
+    W, H = max(9, int(round(w_px)) * S), max(9, int(round(h_px)) * S)
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    m = min(W, H)
+    margin = max(1, int(round(0.03 * m)))
+    radius = max(2, int(round(0.14 * m)))
+    outer = (margin, margin, W - margin, H - margin)
+    _draw_round_gradient(img, outer, radius, col, tuple(int(c * 0.55) for c in col),
+                         (15, 15, 15), max(1, int(round(0.018 * m))), shadow=False)
+    inset = margin + max(2, int(round(0.055 * m)))
+    inner = (inset, inset, W - inset, H - inset)
+    inner_r = max(2, int(round(0.09 * m)))
+    _draw_round_gradient(img, inner, inner_r, (44, 44, 44), (18, 18, 18),
+                         (10, 10, 10), max(1, int(round(0.012 * m))), shadow=False)
+    ImageDraw.Draw(img).rounded_rectangle(inner, radius=inner_r,
+                                          outline=tuple(int(c * 0.62) for c in col) + (255,),
+                                          width=max(1, int(round(0.014 * m))))
+    out = img.resize((max(1, int(w_px)), max(1, int(h_px))), _LANCZOS)
+    photo = ImageTk.PhotoImage(out)
+    if len(_PAD_TILE_CACHE) > 300:
+        _PAD_TILE_CACHE.clear()
+    _PAD_TILE_CACHE[key] = photo
+    return photo
+
+
+_LED_TILE_CACHE = {}
+
+
+def led_colour(value, name=None):
+    """Map the MPC's button-LED CC value to an overlay colour; None = unlit/default cap.
+
+    Per the MPC SDK controller-mode-midi docs (buttons-and-leds.md), MPC One+ button LEDs are
+    single/two-colour with a dim state:
+        0x00 off, 0x01 first colour dim, 0x02 second colour dim,
+        0x03 first colour full, 0x04 second colour full.
+    On the MPC One+ the first colour is white and the second is red (16 LEVELS turns red while
+    the Notes page is open = value 4; SHIFT-held UNDO/REDO is dim red = value 2)."""
+    v = int(value)
+    # Value 2 = second colour dim, 4 = second colour full. On the MPC One+ the pad-bank
+    # buttons (A/B/C/D - i.e. their E/F/G/H Shift labels) are red LEDs: all four glow dim red
+    # and the selected bank is bright red.
+    return {
+        2: (156, 42, 38),          # second colour dim: dim red (REDO during Shift, unselected banks)
+        3: (255, 252, 242),        # first colour full: bright white (with glow)
+        4: (255, 72, 58),          # second colour full: red (16 LEVELS in Notes, TC, selected bank)
+    }.get(v)
+
+
+def button_led_photo(rgb, w_px, h_px, radius_px):
+    """Lit button cap: a full-size glossy rounded tile with a soft glow halo behind it."""
+    if not HAVE_PIL:
+        return None
+    glow_px = max(2, int(round(min(w_px, h_px) * 0.16)))
+    key = (tuple(rgb), int(w_px), int(h_px), int(round(radius_px)), glow_px)
+    if key in _LED_TILE_CACHE:
+        return _LED_TILE_CACHE[key]
+    S = 3
+    cw, ch = max(9, int(round(w_px)) * S), max(9, int(round(h_px)) * S)
+    pad = glow_px * S
+    W, H = cw + 2 * pad, ch + 2 * pad
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    r = max(2, min(int(round(radius_px * S)), cw // 2, ch // 2))
+
+    # soft glow halo behind the cap
+    gl = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(gl)
+    for i in range(pad, 0, -1):
+        a = int(10 + 55 * (1.0 - i / float(pad)) ** 2)
+        gd.rounded_rectangle((pad - i, pad - i, pad + cw + i - 1, pad + ch + i - 1),
+                             radius=r + i, fill=tuple(rgb) + (a,))
+    img.alpha_composite(gl)
+
+    def mix(c, f, add=0):
+        return tuple(max(0, min(255, int(round(c * f + add)))) for c in rgb)
+
+    # glossy 3-stop vertical gradient (bright top, saturated middle, slightly darker bottom)
+    tile = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    td = ImageDraw.Draw(tile)
+    top, mid, bot = mix(rgb, 0.80, 48), rgb, mix(rgb, 0.78, 0)
+    for yy in range(ch):
+        t = yy / max(1, ch - 1)
+        if t < 0.45:
+            k = t / 0.45
+            col = tuple(int(round(top[i] * (1 - k) + mid[i] * k)) for i in range(3))
+        else:
+            k = (t - 0.45) / 0.55
+            col = tuple(int(round(mid[i] * (1 - k) + bot[i] * k)) for i in range(3))
+        td.line((0, yy, cw, yy), fill=col + (255,))
+    mask = Image.new("L", (cw, ch), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, cw - 1, ch - 1), radius=r, fill=255)
+    tile.putalpha(mask)
+    img.alpha_composite(tile, (pad, pad))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((pad, pad, pad + cw - 1, pad + ch - 1), radius=r,
+                        outline=mix(rgb, 0.55, 0) + (255,),
+                        width=max(1, int(round(0.02 * min(cw, ch)))))
+    inset = max(2, int(round(0.10 * min(cw, ch))))
+    if cw - 2 * inset > 4 and ch - 2 * inset > 4:
+        hl = mix(rgb, 0.9, 30) + (170,)
+        d.rounded_rectangle((pad + inset, pad + inset,
+                             pad + cw - 1 - inset, pad + max(inset + 2, int(ch * 0.62))),
+                            radius=max(2, r - inset), outline=hl,
+                            width=max(1, int(round(0.018 * min(cw, ch)))))
+    out = img.resize((cw // S + 2 * glow_px, ch // S + 2 * glow_px), _LANCZOS)
+    photo = ImageTk.PhotoImage(out)
+    if len(_LED_TILE_CACHE) > 300:
+        _LED_TILE_CACHE.clear()
+    _LED_TILE_CACHE[key] = photo
+    return photo
+
+
+# ---------------------------------------------------------------------------
+class App:
+    def __init__(self, root, conn, info, buttons, knobs, meta):
+        self.root = root
+        self.conn = conn
+        self.info = info
+        self.meta = meta
+        self.buttons = buttons
+        self.knobs = knobs
+        self.available = set(buttons)
+        self.latched = {}            # name -> popup widget (or None for canvas controls)
+        self._closing = False
+        self._fullscreen = False
+        self.ui_calls = queue.Queue()
+        self.worker = Worker(self.post)
+        self._ql_ops = collections.deque()
+        self._ql_cond = threading.Condition()
+        self._ql_sent_touch = set()
+        self._qlink_active = set()
+        self._popups = {}
+        self._diag_text = None
+        self._diag_capture_btn = None
+        self._diag_dur_var = None
+
+        # screen / canvas state
+        self._scale = 0.0
+        self._ox = 0
+        self._oy = 0
+        self._panel_base_img = None
+        self._panel_photo = None
+        self._bg_item = None
+        self._screen_item = None
+        self._screen_photo = None
+        self._last_frame_pil = None
+        self._last_frame_png = None
+        self._resize_job = None
+        self._pending_canvas_size = None
+        self.big_label = None
+        self.big_photo = None
+        self._big_popup = None
+        self._drag = None
+        self._knob_drag = None
+        self._dial_drag = None
+        self._knob_lines = []
+        self._dial_line = None
+        self._led_items = []
+        self._knob_ticks = []
+        self._dial_ticks = []
+        self._dial_marker = None
+        self._btn_led_photos = []
+        self.button_leds = {}        # button name -> MPC LED CC value (channel 0, CC = note)
+        _cfg = load_config()
+        self.skin_key = _cfg.get("skin") if _cfg.get("skin") in SKINS else "red"
+        self.skin = SKINS[self.skin_key]
+        self.layout_mode = _cfg.get("layout") if _cfg.get("layout") in ("square", "wide") else "square"
+        self.pad_colors = {}
+        self._knob_angles = [0.0, 0.0, 0.0, 0.0]
+        self._dial_angle = 0.0
+        self._screen_touch_down = False
+        self._screen_last_xy = (0, 0)
+        self._screen_last_t = 0.0
+        self.qlink_bank = 1
+        try:
+            with open(BANK_STATE_PATH, encoding="ascii") as _f:
+                _b = int(_f.read().strip())
+                if 1 <= _b <= 4:
+                    self.qlink_bank = _b
+        except Exception:
+            pass
+        self._led_proc = None
+
+        root.title(APP_NAME)
+        try:
+            root.iconbitmap(default=ICON_PATH)
+        except Exception:
+            pass
+        root.configure(bg=BG)
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        if getattr(self, "layout_mode", "square") == "wide":
+            w = min(1900, sw - 40)
+            h = min(920, sh - 90)
+        else:
+            w = min(1120, sw - 40)
+            h = min(1040, sh - 70)
+        root.geometry("%dx%d+%d+%d" % (w, h, max(0, (sw - w) // 2), max(0, (sh - h) // 2)))
+        root.minsize(760, 720)
+        root.resizable(True, True)
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        root.bind("<F11>", lambda e: self.toggle_fullscreen())
+        root.bind("<Escape>", self._escape)
+
+        self._build_model()
+        self._build_led_names()
+        self._load_pad_colors()
+        self._load_button_leds()
+        self._build_toolbar()
+        self._build_canvas()
+        self._build_statusbar()
+        if HAVE_PIL:
+            self._panel_base_img = self._render_panel_base()
+        self._poll_ui()
+        threading.Thread(target=self._qlink_worker, daemon=True).start()
+        threading.Thread(target=self._screen_loop, daemon=True).start()
+        threading.Thread(target=self._led_monitor_loop, daemon=True).start()
+        self.root.after(2000, self._keepalive)
+
+    # ------------------------------------------------------------- model
+    def _build_led_names(self):
+        """Map the MPC's button-LED CC numbers (channel-0 CC = button note) to profile names."""
+        self.led_names = {}
+        try:
+            with open(PROFILE_PATH, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    name, rhs = line.split("=", 1)
+                    parts = rhs.split()
+                    if len(parts) != 2 or parts[1] != "1" or parts[0].startswith("cc"):
+                        continue
+                    try:
+                        note = int(parts[0])
+                    except ValueError:
+                        continue
+                    self.led_names[note] = name.strip()
+        except Exception:
+            pass
+
+    def _build_model(self):
+        self.button_defs = []
+        self.button_rects = {}
+
+        def add_btn(name, label, x, y, w, h, style="light", latch_default=False, cap_label=None, sub=None):
+            b = {"name": name, "label": label, "sub": sub, "x": x, "y": y, "w": w, "h": h,
+                 "style": style, "latch_default": latch_default, "cap_label": cap_label}
+            self.button_defs.append(b)
+            self.button_rects[name] = (x, y, w, h)
+
+        if getattr(self, "layout_mode", "square") == "wide":
+            self._build_model_wide(add_btn)
+            return
+
+        # Geometry follows the official MPC One / MPC One+ top-panel diagram (272 x 272 mm square
+        # body), mapped to a square 1000 x 990 design panel. Hardware body reference: x 8..1583,
+        # y 25..1584 in the diagram; design = (px - 8) * 1000/1575, (py - 25) * 990/1559.
+        cols = (615.0, 697.0, 778.5, 860.5, 942.0)      # 5-column button grid centres
+
+        # Q-LINK button (top) and the 4 pad-bank buttons (A/B, C/D) at the right edge
+        add_btn("QLINK-BANK", "Q-LINK", 874.9, 215.3, 52.1, 26.7, style="dark")
+        for name, label, sub, bx, by in (
+                ("PAD-BANK-A", "A", "E", 834.3, 367.0), ("PAD-BANK-B", "B", "F", 916.2, 367.0),
+                ("PAD-BANK-C", "C", "G", 834.3, 436.9), ("PAD-BANK-D", "D", "H", 916.2, 436.9)):
+            add_btn(name, label, bx, by, 51.4, 26.7, sub=sub)
+
+        # left column (FULL LEVEL .. NOTE REPEAT): FULL LEVEL starts at the top of pad 13,
+        # NOTE REPEAT ends at the bottom of pad 1 (cap bottom = pad bottom 934.7),
+        # ERASE sits near NOTE REPEAT with a gap after COPY.
+        left_y = (517.5, 600.5, 683.5, 820.0, 908.0)
+        for i, (name, label, sub) in enumerate((
+                ("FULL-LEVEL", "FULL LEVEL", "HALF LEVEL"),
+                ("SIXTEEN-LEVELS", "16 LEVELS", "NOTES"),
+                ("COPY", "COPY", "DELETE"),
+                ("ERASE", "ERASE", None),
+                ("NOTE-REPEAT", "NOTE REPEAT", "LATCH"))):
+            add_btn(name, label, 47.6, left_y[i], 44.4, 26.7, sub=sub)
+
+        # mode row (MAIN .. NEXT SEQ), 5 buttons right of the screen
+        for cx, (name, label, sub) in zip(cols, (
+                ("MAIN", "MAIN", "GRID"), ("BROWSE", "BROWSE", "SAVE"),
+                ("CHANNEL-MIXER", "TRACK\nMIX", "PAD MIX"), ("TRACK-MUTE", "TRACK\nMUTE", "PAD MUTE"),
+                ("NEXT-SEQ", "NEXT\nSEQ", "XYFX"))):
+            add_btn(name, label, cx - 24.8, 516.2, 49.5, 24.0, sub=sub)
+
+        # MENU / SHIFT under the mode row
+        add_btn("MENU", "MENU", 588.6, 598.2, 38.7, 26.7, sub="PREFS")
+        add_btn("SHIFT", "SHIFT", 588.6, 680.0, 38.7, 26.7, latch_default=True)
+
+        # TAP TEMPO with UNDO / REDO directly below it in the right-most column
+        add_btn("TAP-TEMPO", "TAP\nTEMPO", cols[4] - 24.8, 595.0, 49.5, 24.0, sub="GLOBAL")
+        add_btn("UNDO", "UNDO", cols[4] - 24.8, 676.0, 49.5, 24.0, sub="REDO")
+
+        # data - / + caps below the data dial
+        add_btn("DATA-MINUS", None, 716.1, 728.4, 30.5, 24.8, style="dark", cap_label="−")
+        add_btn("DATA-PLUS", None, 814.1, 728.4, 30.5, 24.8, style="dark", cap_label="+")
+
+        # step / mode row (square-ish caps, 2-line labels for the long names)
+        for cx, (name, label, sub) in zip(cols, (
+                ("STEP-SEQ", "STEP\nSEQ", "AUTOMATION"), ("TIMING-CORRECT", "TC", "ON/OFF"),
+                ("SAMPLER", "SAMPLER", "LOOPER"), ("SAMPLE-EDIT", "SAMPLE EDIT", "Q-LINK EDIT"),
+                ("PROGRAM-EDIT", "PROGRAM\nEDIT", "MIDI CTRL"))):
+            add_btn(name, label, cx - 24.5, 788.6, 49.0, 40.0, sub=sub)
+
+        # transport row (REC .. PLAY START) in the black housing at the bottom
+        for cx, (name, label, style) in zip(cols, (
+                ("RECORD", "REC", "red"), ("OVERDUB", "OVER DUB", "red"), ("STOP", "STOP", "dark"),
+                ("PLAY", "PLAY", "dark"), ("PLAY-START", "PLAY START", "dark"))):
+            add_btn(name, label, cx - 21.0, 898.0, 42.0, 33.0, style=style)
+
+        # pads (hardware 4 x 4 grid)
+        pad_colours = {
+            1: "#ee4040", 2: "#e2bd45", 3: "#f08b28", 4: "#f08b28",
+            5: "#ee4040", 6: "#e2bd45", 7: "#38c96a", 8: "#27b8cc",
+            9: "#9950e8", 10: "#e2bd45", 11: "#2d6ee8", 12: "#2d6ee8",
+            13: "#9950e8", 14: "#9950e8", 15: "#38c96a", 16: "#2d6ee8",
+        }
+        pad_x = (131.4, 240.7, 349.9, 458.5)
+        pad_y = (517.5, 625.5, 734.1, 841.4)
+        pad_w, pad_h = 94.0, 93.3
+        self.pads = []
+        for row, pads in enumerate(((13, 14, 15, 16), (9, 10, 11, 12), (5, 6, 7, 8), (1, 2, 3, 4))):
+            for col, num in enumerate(pads):
+                name = "PAD-%d" % num
+                rect = (pad_x[col], pad_y[row], pad_w, pad_h)
+                hx = pad_colours[num].lstrip("#")
+                rgb = tuple(int(hx[i:i + 2], 16) for i in (0, 2, 4))
+                self.pads.append({"name": name, "num": num, "colour": pad_colours[num], "rgb": rgb, "rect": rect})
+                self.button_rects[name] = rect
+        # Q-Link knobs (top-to-bottom hardware 1..4) on the right of the screen
+        self.knob_centers = [(740.8, 106.4), (740.8, 218.4), (740.8, 330.2), (740.8, 442.0)]
+        self.knob_r = 36.2
+        self.knob_hit_r = 42.0
+        self.dial_center = (780.0, 640.0)
+        self.dial_r = 49.5
+        self.dial_hit_r = 66.0
+        # Q-Link bank LEDs above the Q-LINK button (left to right = banks 1..4)
+        self.led_centers = [(868.6, 181.3), (890.2, 181.3), (911.8, 181.3), (934.1, 181.3)]
+        self.led_r = 4.6
+
+        # square layout geometry (screen enlarged into the bezel borders)
+        self.design_w, self.design_h = 1000, 968
+        self.screen_rect = (33.4, 80.4, 616.5, 385.3)
+        self.bezel = (21.0, 72.4, 641.3, 401.3)
+        self.caption_pos = (330.0, 38.0)
+        self.caption_size = 17
+        self.caption_text = "MPC CONTROLLER"
+        self.brand_pos = (895.0, 80.0)
+        self.brand_sub_pos = (895.0, 99.0)
+        self.brand_size = 21
+        self.bank_pos = (901.0, 326.0)
+        self.bank_rules = ((822.0, 868.0), (934.0, 980.0))
+        self.housing_rect = (581.0, 876.0, 403.0, 65.0)
+
+    def _build_model_wide(self, add_btn):
+        """Widescreen ("expander") layout: 2000 x 900 design px; big screen centred, controls at the sides."""
+        self.design_w, self.design_h = 2000, 840
+        # centred vertically with the side control columns (FULL LEVEL top .. STEP SEQ bottom)
+        self.screen_rect = (488.0, 112.0, 1024.0, 640.0)
+        self.bezel = (466.0, 90.0, 1068.0, 688.0)
+        self.caption_pos = (1000.0, 28.0)
+        self.caption_size = 20
+        self.caption_text = "MPC CONTROLLER"
+        self.brand_pos = (1895.0, 52.0)
+        self.brand_sub_pos = (1895.0, 71.0)
+        self.brand_size = 20
+        self.bank_pos = (1766.0, 300.0)
+        self.bank_rules = ((1694.0, 1742.0), (1790.0, 1838.0))
+        self.housing_rect = (54.0, 556.0, 402.0, 96.0)
+
+        # left column buttons to the left of the pads (nudged right so the long labels fit)
+        left_y = (120.0, 206.0, 292.0, 372.0, 472.0)
+        for i, (name, label, sub) in enumerate((
+                ("FULL-LEVEL", "FULL LEVEL", "HALF LEVEL"),
+                ("SIXTEEN-LEVELS", "16 LEVELS", "NOTES"),
+                ("COPY", "COPY", "DELETE"),
+                ("ERASE", "ERASE", None),
+                ("NOTE-REPEAT", "NOTE REPEAT", "LATCH"))):
+            add_btn(name, label, 26.0, left_y[i], 42.0, 26.0, sub=sub)
+
+        # pads 4 x 4 at the left of the screen (nudged right to leave room for the labels)
+        pad_x = (88.0, 184.0, 280.0, 376.0)
+        pad_y = (120.0, 218.0, 316.0, 414.0)
+        pad_w, pad_h = 84.0, 84.0
+        self.pads = []
+        for row, pads in enumerate(((13, 14, 15, 16), (9, 10, 11, 12), (5, 6, 7, 8), (1, 2, 3, 4))):
+            for col, num in enumerate(pads):
+                name = "PAD-%d" % num
+                rect = (pad_x[col], pad_y[row], pad_w, pad_h)
+                self.pads.append({"name": name, "num": num, "colour": "#000000",
+                                  "rgb": (0, 0, 0), "rect": rect})
+                self.button_rects[name] = rect
+
+        # transport row inside the dark housing under the pads
+        tcols = (105.0, 183.0, 261.0, 339.0, 417.0)
+        for cx, (name, label, style) in zip(tcols, (
+                ("RECORD", "REC", "red"), ("OVERDUB", "OVER DUB", "red"), ("STOP", "STOP", "dark"),
+                ("PLAY", "PLAY", "dark"), ("PLAY-START", "PLAY START", "dark"))):
+            add_btn(name, label, cx - 24.0, 592.0, 48.0, 34.0, style=style)
+
+        # step / mode row under the housing
+        for cx, (name, label, sub) in zip(tcols, (
+                ("STEP-SEQ", "STEP\nSEQ", "AUTOMATION"), ("TIMING-CORRECT", "TC", "ON/OFF"),
+                ("SAMPLER", "SAMPLER", "LOOPER"), ("SAMPLE-EDIT", "SAMPLE EDIT", "Q-LINK EDIT"),
+                ("PROGRAM-EDIT", "PROGRAM\nEDIT", "MIDI CTRL"))):
+            add_btn(name, label, cx - 24.5, 700.0, 49.0, 40.0, sub=sub)
+
+        # right zone: Q-Link knobs in a row at the top, then the Q-LINK button + LEDs centred,
+        # then the pad-bank A/B/C/D centred below them; the remaining buttons go around the dial.
+        rcols = (1602.0, 1684.0, 1766.0, 1848.0, 1930.0)
+
+        self.knob_centers = [(1634.0 + i * 88.0, 150.0) for i in range(4)]
+        self.knob_r = 30.0
+        self.knob_hit_r = 37.0
+
+        self.led_centers = [(1766.0 + (i - 1.5) * 22.0, 215.0) for i in range(4)]
+        self.led_r = 4.6
+        add_btn("QLINK-BANK", "Q-LINK", 1740.0, 240.0, 52.0, 26.0, style="dark")
+        add_btn("PAD-BANK-A", "A", 1694.3, 320.0, 51.4, 26.7, sub="E")
+        add_btn("PAD-BANK-B", "B", 1786.3, 320.0, 51.4, 26.7, sub="F")
+        add_btn("PAD-BANK-C", "C", 1694.3, 386.0, 51.4, 26.7, sub="G")
+        add_btn("PAD-BANK-D", "D", 1786.3, 386.0, 51.4, 26.7, sub="H")
+
+        # mode row across the 5 columns
+        for cx, (name, label, sub) in zip(rcols, (
+                ("MAIN", "MAIN", "GRID"), ("BROWSE", "BROWSE", "SAVE"),
+                ("CHANNEL-MIXER", "TRACK\nMIX", "PAD MIX"), ("TRACK-MUTE", "TRACK\nMUTE", "PAD MUTE"),
+                ("NEXT-SEQ", "NEXT\nSEQ", "XYFX"))):
+            add_btn(name, label, cx - 24.8, 470.0, 49.5, 24.0, sub=sub)
+
+        # MENU/SHIFT left of the dial, TAP TEMPO/UNDO right of it
+        add_btn("MENU", "MENU", rcols[0] - 19.35, 575.0, 38.7, 26.7, sub="PREFS")
+        add_btn("SHIFT", "SHIFT", rcols[0] - 19.35, 648.0, 38.7, 26.7, latch_default=True)
+        add_btn("TAP-TEMPO", "TAP\nTEMPO", rcols[4] - 24.75, 575.0, 49.5, 24.0, sub="GLOBAL")
+        add_btn("UNDO", "UNDO", rcols[4] - 24.75, 648.0, 49.5, 24.0, sub="REDO")
+
+        # data dial + +/- centred in the right zone
+        self.dial_center = (1766.0, 615.0)
+        self.dial_r = 48.0
+        self.dial_hit_r = 64.0
+        add_btn("DATA-MINUS", None, 1696.0, 730.0, 34.0, 24.0, style="dark", cap_label="\u2212")
+        add_btn("DATA-PLUS", None, 1802.0, 730.0, 34.0, 24.0, style="dark", cap_label="+")
+
+    # ------------------------------------------------------------- UI
+    def _build_toolbar(self):
+        bar = tk.Frame(self.root, bg=TOOLBAR_BG, height=34)
+        bar.pack(fill=tk.X, side=tk.TOP)
+        bar.pack_propagate(False)
+        tk.Label(bar, text="%s  v%s" % (APP_NAME.upper(), APP_VERSION), bg=TOOLBAR_BG, fg=ACCENT,
+                 font=("Segoe UI", 11, "bold")).pack(side=tk.LEFT, padx=10)
+        self.link_label = tk.Label(bar, text="●", bg=TOOLBAR_BG, fg=GREEN, font=("Segoe UI", 12))
+        self.link_label.pack(side=tk.RIGHT, padx=(4, 10))
+        for text, cmd in (("Diagnostics", self.open_diagnostics),
+                          ("Settings", self.open_settings),
+                          ("Q-Link modes", self.open_qlink_modes),
+                          ("All buttons", self.open_all_buttons),
+                          ("Big screen", self.open_big_screen),
+                          ("Expander", self.toggle_expander),
+                          ("Full screen", self.toggle_fullscreen)):
+            tk.Button(bar, text=text, bg="#272727", fg="#e8e8e8", activebackground="#444444",
+                      activeforeground="#ffffff", relief=tk.FLAT, font=("Segoe UI", 9),
+                      command=cmd).pack(side=tk.RIGHT, padx=3, pady=5)
+        tk.Label(bar, text="click / drag controls · right-click holds · F11 fullscreen",
+                 bg=TOOLBAR_BG, fg=DIM, font=("Segoe UI", 8)).pack(side=tk.RIGHT, padx=10)
+
+    def _build_canvas(self):
+        self.canvas = tk.Canvas(self.root, bg=BG, highlightthickness=0, bd=0)
+        self.canvas.pack(fill=tk.BOTH, expand=True)
+        self.canvas.bind("<Configure>", self._on_canvas_configure)
+        self.canvas.bind("<ButtonPress-1>", self._canvas_press)
+        self.canvas.bind("<B1-Motion>", self._canvas_drag)
+        self.canvas.bind("<ButtonRelease-1>", self._canvas_release)
+        self.canvas.bind("<Button-3>", self._canvas_right)
+        self.canvas.bind("<Motion>", self._canvas_hover)
+
+    def _build_statusbar(self):
+        bar = tk.Frame(self.root, bg="#0a0a0a", height=22)
+        bar.pack(fill=tk.X, side=tk.BOTTOM)
+        self.status_var = tk.StringVar(value="Connected to %s · addin %s" % (self.conn.host, self.info.get("version", "?")))
+        self.status_label = tk.Label(bar, textvariable=self.status_var, bg="#0a0a0a", fg=DIM,
+                                     font=("Segoe UI", 8), anchor="w", padx=8)
+        self.status_label.pack(fill=tk.X)
+
+    # ------------------------------------------------------- panel renderer
+    def _render_panel_base(self):
+        R = 3
+        W, H = self.design_w * R, self.design_h * R
+        img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+
+        def F(size, bold=True):
+            return _panel_font(size * R, bold)
+
+        def rect_px(x, y, w, h):
+            return (x * R, y * R, (x + w) * R, (y + h) * R)
+
+        LABEL_SIZE = 9.6       # primary labels and Shift pills (same size)
+        LINE_H = 10.2
+
+        # MPC faceplate (skin-dependent): near-rectangular plate ending below the transport row
+        sk = self.skin
+        lbl = sk.get("label", (255, 243, 233))
+        outer = (3 * R, 3 * R, W - 3 * R, H - 3 * R)
+        _draw_round_gradient(img, outer, 7 * R, sk["top"], sk["bottom"], sk["outline"], 3 * R, shadow=True)
+        d.rounded_rectangle((9 * R, 9 * R, W - 9 * R, H - 9 * R), radius=5 * R,
+                            outline=sk["inner"] + (255,), width=max(1, R // 2))
+
+        # screen bezel + inner display area (the live screen image is drawn dynamically)
+        bx, by, bw, bh = self.bezel
+        _draw_round_gradient(img, rect_px(bx, by, bw, bh), 12 * R, (26, 26, 26), (12, 12, 12),
+                             (65, 65, 65), 2 * R, shadow=False)
+        sx, sy, sw_, sh_ = self.screen_rect
+        d.rectangle(rect_px(sx, sy, sw_, sh_), fill=(0, 0, 0, 255))
+
+        # panel caption (no third-party brand wordmark)
+        d.text((self.caption_pos[0] * R, self.caption_pos[1] * R), self.caption_text,
+               font=F(self.caption_size), fill=lbl + (255,), anchor="mm")
+
+        # Q-Link knobs (the hardware mounts them directly on the panel, no backing plate)
+        kk = self.knob_r / 36.2
+        for i, (cx, cy) in enumerate(self.knob_centers):
+            CX, CY = cx * R, cy * R
+            r = self.knob_r * R
+            _ellipse(d, CX + 2 * R, CY + 3 * R, r + 4 * kk * R, fill=sk["shadow"] + (255,))
+            _ellipse(d, CX, CY, r, fill=(25, 25, 25, 255), outline=(108, 108, 108, 255), width=2 * R)
+            _ellipse(d, CX, CY, r - 4 * kk * R, fill=(37, 37, 37, 255), outline=(10, 10, 10, 255), width=2 * R)
+            _ellipse(d, CX, CY, r - 8 * kk * R, fill=(57, 57, 57, 255), outline=(14, 14, 14, 255), width=1.5 * R)
+            _ellipse(d, CX - 2 * R, CY - 3 * R, r - 13 * kk * R, fill=(86, 86, 86, 255))
+            _ellipse(d, CX + 1 * R, CY + 2 * R, r - 16 * kk * R, fill=(57, 57, 57, 255))
+            _ellipse(d, CX + 2 * R, CY + 3 * R, r - 21 * kk * R, fill=(43, 43, 43, 255))
+            _ellipse(d, CX, CY, 4.5 * kk * R, fill=(128, 128, 128, 255), outline=(42, 42, 42, 255), width=R)
+
+        # Q-Link bank LEDs (sockets; highlighted dynamically) and the BANK caption
+        for lx, ly in self.led_centers:
+            _ellipse(d, lx * R, ly * R, (self.led_r + 1.1) * R,
+                     fill=tuple(int(c * 0.8) for c in sk["outline"]) + (255,),
+                     outline=tuple(int(c * 0.75) for c in sk["top"]) + (255,), width=1.5 * R)
+        bpx, bpy = self.bank_pos
+        d.text((bpx * R, bpy * R), "BANK", font=F(9.0), fill=lbl + (255,), anchor="mm")
+        for xa, xb in self.bank_rules:
+            d.line((xa * R, bpy * R, xb * R, bpy * R), fill=lbl + (255,), width=max(1, int(1.4 * R)))
+
+        # housing behind the transport row (optional per layout)
+        _ht, _hb, _ho = sk.get("housing", ((20, 20, 20), (8, 8, 8), (52, 52, 52)))
+        if self.housing_rect is not None:
+            hx, hy, hw, hh = self.housing_rect
+            _draw_round_gradient(img, rect_px(hx, hy, hw, hh), 9 * R, _ht, _hb,
+                                 _ho, 1.5 * R, shadow=False)
+
+        # buttons: the cap sits at its measured rect; the primary label is above the cap and the
+        # Shift function (black pill with red text, same font size) below it
+        cap_styles = {
+            "light": ((244, 239, 233), (198, 191, 184), (112, 107, 101)),
+            "dark": ((86, 86, 86), (40, 40, 40), (12, 12, 12)),
+            "red": ((132, 42, 42), (78, 24, 24), (26, 8, 8)),
+        }
+        cap_text = {"light": (23, 23, 23, 255), "dark": (240, 240, 240, 255), "red": (255, 217, 217, 255)}
+        lfont = F(LABEL_SIZE)
+        for b in self.button_defs:
+            x, y, w, h = b["x"], b["y"], b["w"], b["h"]
+            style = b["style"]
+            top, bot, outl = cap_styles[style]
+            radius = min(7.0, h * 0.28) * R
+            _draw_round_gradient(img, rect_px(x, y, w, h), radius, top, bot, outl, 1.5 * R, shadow=True)
+            if b["label"] is not None:
+                lines = b["label"].split("\n")
+                for k, line in enumerate(lines):
+                    ly = y - 8.6 - (len(lines) - 1 - k) * LINE_H
+                    _lc = (255, 243, 233) if b["name"] in (
+                        "RECORD", "OVERDUB", "STOP", "PLAY", "PLAY-START") else lbl
+                    d.text(((x + w / 2) * R, ly * R), line, font=lfont,
+                           fill=_lc + (255,), anchor="mm")
+                sub = b.get("sub")
+                if sub:
+                    cx = (x + w / 2) * R
+                    cy = (y + h + 9.6) * R
+                    bbox = d.textbbox((0, 0), sub, font=lfont, anchor="mm")
+                    tw = bbox[2] - bbox[0]
+                    pill_w = min(80.0 * R, max(24.0 * R, tw + 9.0 * R))
+                    pill_h = 13.2 * R
+                    d.rounded_rectangle((cx - pill_w / 2, cy - pill_h / 2,
+                                         cx + pill_w / 2, cy + pill_h / 2),
+                                        radius=3.4 * R, fill=(8, 8, 8, 255))
+                    d.text((cx, cy - 0.4 * R), sub, font=lfont, fill=(255, 68, 68, 255), anchor="mm")
+            else:
+                d.text(((x + w / 2) * R, (y + h / 2) * R), b["cap_label"] or "", font=F(11.5),
+                       fill=cap_text[style], anchor="mm")
+
+        # pads: the coloured LED tiles are dynamic canvas images; the static base carries the labels
+        pfont = F(8.4)
+        for p in self.pads:
+            x, y, w, h = p["rect"]
+            d.text(((x + w / 2) * R, (y + h + 8.0) * R), "PAD %d" % p["num"], font=pfont,
+                   fill=lbl + (255,), anchor="mm")
+
+        # data dial (infinite encoder, no pointer)
+        dcx, dcy = self.dial_center[0] * R, self.dial_center[1] * R
+        dk = self.dial_r / 49.5
+        _ellipse(d, dcx + 2 * R, dcy + 4 * R, 69 * dk * R, fill=sk["shadow"] + (255,))
+        _ellipse(d, dcx, dcy, 67 * dk * R, fill=sk["ring"] + (255,), outline=sk["ring_outline"] + (255,),
+                 width=2.5 * R)
+        _ellipse(d, dcx, dcy, 60 * dk * R, fill=(44, 44, 44, 255), outline=(112, 112, 112, 255), width=2 * R)
+        _ellipse(d, dcx, dcy, 52 * dk * R, fill=(27, 27, 27, 255), outline=(9, 9, 9, 255), width=3 * R)
+        _ellipse(d, dcx - 3 * R, dcy - 4 * R, 43 * dk * R, fill=(58, 58, 58, 255))
+        _ellipse(d, dcx + 2 * R, dcy + 3 * R, 39 * dk * R, fill=(38, 38, 38, 255))
+        _ellipse(d, dcx + 3 * R, dcy + 4 * R, 31 * dk * R, fill=(32, 32, 32, 255))
+        _ellipse(d, dcx, dcy, 5.5 * dk * R, fill=(120, 120, 120, 255), outline=(35, 35, 35, 255),
+                 width=1.2 * R)
+        for i in range(16):
+            a = math.radians(i * 22.5)
+            d.line((dcx + 52 * dk * R * math.sin(a), dcy - 52 * dk * R * math.cos(a),
+                    dcx + 59 * dk * R * math.sin(a), dcy - 59 * dk * R * math.cos(a)),
+                   fill=(72, 72, 72, 255), width=max(1, int(1.4 * R)))
+        return img
+
+    # ------------------------------------------------------- canvas resize/layout
+    def _on_canvas_configure(self, event):
+        self._pending_canvas_size = (event.width, event.height)
+        if self._resize_job is None:
+            self._resize_job = self.root.after(40, self._do_resize)
+
+    def _do_resize(self):
+        self._resize_job = None
+        if not self._pending_canvas_size:
+            return
+        w, h = self._pending_canvas_size
+        if w < 20 or h < 20:
+            return
+        scale = min((w - 8) / self.design_w, (h - 8) / self.design_h)
+        if scale <= 0:
+            return
+        pw = max(1, int(round(self.design_w * scale)))
+        ph = max(1, int(round(self.design_h * scale)))
+        self._scale = scale
+        self._ox = (w - pw) // 2
+        self._oy = (h - ph) // 2
+        if self._panel_base_img is not None and HAVE_PIL:
+            resized = self._panel_base_img.resize((pw, ph), _LANCZOS)
+            self._panel_photo = ImageTk.PhotoImage(resized)
+            if self._bg_item is None:
+                self._bg_item = self.canvas.create_image(self._ox, self._oy, anchor="nw",
+                                                         image=self._panel_photo, tags=("bg",))
+            else:
+                self.canvas.itemconfigure(self._bg_item, image=self._panel_photo)
+                self.canvas.coords(self._bg_item, self._ox, self._oy)
+        self._layout_pads()
+        self._layout_button_leds()
+        self._layout_dynamic()
+        self._update_screen_photo()
+
+    def _px(self, x, y):
+        return (self._ox + x * self._scale, self._oy + y * self._scale)
+
+    def _load_pad_colors(self):
+        try:
+            with open(PAD_STATE_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+            for k, v in data.items():
+                pid = int(k)
+                if 1 <= pid <= 16 and isinstance(v, list) and len(v) == 3:
+                    self.pad_colors[pid] = tuple(max(0, min(255, int(c))) for c in v)
+        except Exception:
+            pass
+
+    def _load_button_leds(self):
+        try:
+            with open(LED_STATE_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+            for k, v in data.items():
+                if k in self.button_rects:
+                    self.button_leds[k] = int(v)
+        except Exception:
+            pass
+
+    def _save_button_leds(self):
+        try:
+            with open(LED_STATE_PATH, "w", encoding="utf-8") as f:
+                json.dump(dict(self.button_leds), f, indent=1)
+        except Exception:
+            pass
+
+    def _save_pad_colors(self):
+        try:
+            with open(PAD_STATE_PATH, "w", encoding="utf-8") as f:
+                json.dump({str(k): list(v) for k, v in self.pad_colors.items()}, f, indent=1)
+        except Exception:
+            pass
+
+    def _layout_pads(self):
+        if not HAVE_PIL or not self._scale:
+            return
+        self.canvas.delete("pads")
+        self._pad_items = []
+        self._pad_photos = []
+        sc = self._scale
+        outside = self._scale <= 0
+        for p in self.pads:
+            x, y, w, h = p["rect"]
+            w_px = max(8, int(round(w * sc)))
+            h_px = max(8, int(round(h * sc)))
+            rgb = self.pad_colors.get(p["num"], (0, 0, 0))
+            photo = pad_tile_photo(rgb, w_px, h_px)
+            if photo is None:
+                continue
+            self._pad_photos.append(photo)
+            cx, cy = self._px(x, y)
+            item = self.canvas.create_image(cx, cy, anchor="nw", image=photo, tags=("pads",))
+            self._pad_items.append(item)
+        try:
+            self.canvas.tag_raise("screen")
+            self.canvas.tag_raise("latched")
+            self.canvas.tag_raise("press")
+        except Exception:
+            pass
+
+    def _layout_button_leds(self):
+        """Draw the lit overlays for buttons whose MPC LED CC state is active (2..7)."""
+        if not HAVE_PIL or not self._scale:
+            return
+        self.canvas.delete("btleds")
+        self._btn_led_photos = []
+        sc = self._scale
+        for name, val in self.button_leds.items():
+            rgb = led_colour(val, name)
+            rect = self.button_rects.get(name)
+            if rgb is None or not rect:
+                continue
+            x, y, w, h = rect
+            w_px = max(8, int(round(w * sc)))
+            h_px = max(8, int(round(h * sc)))
+            radius_px = min(7.0, h * 0.28) * sc
+            photo = button_led_photo(rgb, w_px, h_px, radius_px)
+            if photo is None:
+                continue
+            self._btn_led_photos.append(photo)
+            cx, cy = self._px(x + w / 2.0, y + h / 2.0)
+            try:
+                self.canvas.create_image(cx, cy, anchor="center", image=photo, tags=("btleds",))
+            except Exception:
+                return
+        try:
+            self.canvas.tag_raise("screen")
+            self.canvas.tag_raise("latched")
+            self.canvas.tag_raise("press")
+        except Exception:
+            pass
+
+    def _layout_dynamic(self):
+        if not self._scale:
+            return
+        self.canvas.delete("dyn")
+        self.canvas.delete("latched")
+        self._knob_lines = []
+        self._dial_line = None
+        self._led_items = []
+        self._knob_ticks = []
+        self._dial_ticks = []
+        self._dial_marker = None
+        sc = self._scale
+        sk = self.skin
+        sock_fill = "#%02x%02x%02x" % tuple(int(c * 0.8) for c in sk["outline"])
+        sock_outl = "#%02x%02x%02x" % tuple(int(c * 0.75) for c in sk["top"])
+        for i in range(4):
+            lx, ly = self._px(*self.led_centers[i])
+            r = max(2.0, self.led_r * sc)
+            item = self.canvas.create_oval(lx - r, ly - r, lx + r, ly + r, fill=sock_fill,
+                                           outline=sock_outl, width=max(1, int(round(1.2 * sc))), tags=("dyn",))
+            self._led_items.append(item)
+        self._update_leds()
+
+        # Q-Link knobs: infinite encoders, so show motion instead of an absolute pointer:
+        # rotating knurl ridges + a bright marker tick that spins with the drag.
+        ridge_col = "#5a5a5a"
+        for i, (cx, cy) in enumerate(self.knob_centers):
+            X, Y = self._px(cx, cy)
+            n = 14
+            items = []
+            for k in range(n):
+                it = self.canvas.create_line(X, Y, X, Y, fill=ridge_col,
+                                             width=max(1, int(round(1.8 * sc))), capstyle=tk.ROUND, tags=("dyn",))
+                items.append(it)
+            mk = self.canvas.create_line(X, Y, X, Y, fill="#f2eadc",
+                                         width=max(1, int(round(2.4 * sc))), capstyle=tk.ROUND, tags=("dyn",))
+            self._knob_ticks.append((items, mk))
+            self._update_knob_pointer(i)
+
+        # data dial: same idea, 16 rotating ticks + bright marker
+        X, Y = self._px(*self.dial_center)
+        for k in range(16):
+            it = self.canvas.create_line(X, Y, X, Y, fill="#6a6a6a",
+                                         width=max(1, int(round(1.6 * sc))), capstyle=tk.ROUND, tags=("dyn",))
+            self._dial_ticks.append(it)
+        self._dial_marker = self.canvas.create_line(X, Y, X, Y, fill="#f2eadc",
+                                                    width=max(1, int(round(2.6 * sc))), capstyle=tk.ROUND, tags=("dyn",))
+        self._update_dial_pointer()
+        self._refresh_latched_outlines()
+
+    def _update_knob_pointer(self, i):
+        if not self._scale or i >= len(self._knob_ticks):
+            return
+        items, mk = self._knob_ticks[i]
+        cx, cy = self.knob_centers[i]
+        X, Y = self._px(cx, cy)
+        r = self.knob_r * self._scale
+        a0 = self._knob_angles[i]
+        n = len(items)
+        for k, it in enumerate(items):
+            a = math.radians(a0 + k * 360.0 / n)
+            self.canvas.coords(it, X + r * 0.66 * math.sin(a), Y - r * 0.66 * math.cos(a),
+                               X + r * 0.90 * math.sin(a), Y - r * 0.90 * math.cos(a))
+        a = math.radians(a0)
+        self.canvas.coords(mk, X + r * 0.84 * math.sin(a), Y - r * 0.84 * math.cos(a),
+                           X + r * 0.99 * math.sin(a), Y - r * 0.99 * math.cos(a))
+
+    def _update_dial_pointer(self):
+        if not self._scale or not self._dial_ticks:
+            return
+        X, Y = self._px(*self.dial_center)
+        r = self.dial_r * self._scale
+        a0 = self._dial_angle
+        for k, it in enumerate(self._dial_ticks):
+            a = math.radians(a0 + k * 22.5)
+            self.canvas.coords(it, X + r * 1.05 * math.sin(a), Y - r * 1.05 * math.cos(a),
+                               X + r * 1.19 * math.sin(a), Y - r * 1.19 * math.cos(a))
+        if self._dial_marker is not None:
+            a = math.radians(a0)
+            self.canvas.coords(self._dial_marker, X + r * 1.04 * math.sin(a), Y - r * 1.04 * math.cos(a),
+                               X + r * 1.20 * math.sin(a), Y - r * 1.20 * math.cos(a))
+
+    def _update_leds(self):
+        for i, item in enumerate(self._led_items):
+            if self.qlink_bank == i + 1:
+                self.canvas.itemconfigure(item, fill="#ff3b30", outline="#ff9b94")
+            else:
+                self.canvas.itemconfigure(item, fill="#3a0b0e", outline="#7a1a1e")
+
+    def _set_qlink_bank(self, bank):
+        if bank not in (1, 2, 3, 4):
+            return
+        if bank != self.qlink_bank:
+            self.qlink_bank = bank
+            try:
+                with open(BANK_STATE_PATH, "w", encoding="ascii") as f:
+                    f.write("%d\n" % bank)
+            except Exception:
+                pass
+        self._update_leds()
+
+    @staticmethod
+    def _parse_usbmon_line(line):
+        """Compatibility helper: bank LED CC (0x5A..0x5D) from one USB-MIDI CC packet."""
+        ev = App._usbmon_events(line, {"sysex": bytearray()})
+        for e in ev:
+            if e[0] == "bank":
+                return e[1]
+        return None
+
+    @staticmethod
+    def _parse_pad_color_sysex(msg):
+        # F0 47 7F <model> 65 <len MSB> <len LSB> [ID R G B]... F7
+        if len(msg) < 12 or msg[0] != 0xF0 or msg[1] != 0x47 or msg[4] != 0x65:
+            return None
+        length = (msg[5] << 7) | msg[6]
+        data = msg[7:7 + length]
+        out = []
+        for i in range(0, len(data) - 3, 4):
+            pid = data[i] + 1
+            r = data[i + 1] & 0x7F
+            g = data[i + 2] & 0x7F
+            b = data[i + 3] & 0x7F
+            if 1 <= pid <= 16:
+                out.append((pid, r, g, b))
+        return out or None
+
+    @staticmethod
+    def _usbmon_events(line, state):
+        """Decode one usbmon OUT line into ('bank', n) / ('pads', [(pad,r,g,b), ...]) events."""
+        events = []
+        if " Bo:" not in line or "=" not in line:
+            return events
+        data = line.split("=", 1)[1].strip().replace(" ", "").lower()
+        for i in range(0, len(data) - 7, 8):
+            tok = data[i:i + 8]
+            if len(tok) != 8:
+                continue
+            try:
+                b0 = int(tok[0:2], 16)
+            except Exception:
+                continue
+            cin = b0 & 0x0F
+            try:
+                if cin == 4:
+                    state["sysex"].extend(bytes.fromhex(tok[2:8]))
+                elif cin in (5, 6, 7):
+                    n = {5: 1, 6: 2, 7: 3}[cin]
+                    state["sysex"].extend(bytes.fromhex(tok[2:2 + 2 * n]))
+                    msg = bytes(state["sysex"])
+                    state["sysex"].clear()
+                    pads = App._parse_pad_color_sysex(msg)
+                    if pads:
+                        events.append(("pads", pads))
+                elif cin == 0x0B:
+                    st = int(tok[2:4], 16)
+                    cc = int(tok[4:6], 16)
+                    val = int(tok[6:8], 16)
+                    if st == 0xB0 and 90 <= cc <= 93 and val > 0:
+                        events.append(("bank", cc - 89))
+            except Exception:
+                state["sysex"].clear()
+        return events
+
+    @staticmethod
+    def _usbmidi_events(data, state):
+        """Decode USB-MIDI 4-byte event packets (binary usbmon data) into bank/pad events."""
+        events = []
+        for i in range(0, len(data) - 3, 4):
+            b0, b1, b2, b3 = data[i], data[i + 1], data[i + 2], data[i + 3]
+            cin = b0 & 0x0F
+            try:
+                if cin == 4:
+                    state["sysex"].extend((b1, b2, b3))
+                elif cin in (5, 6, 7):
+                    n = cin - 4
+                    state["sysex"].extend((b1, b2, b3)[:n])
+                    msg = bytes(state["sysex"])
+                    state["sysex"].clear()
+                    pads = App._parse_pad_color_sysex(msg)
+                    if pads:
+                        events.append(("pads", pads))
+                elif cin == 0x0B:
+                    if b1 == 0xB0:
+                        events.append(("cc", b2, b3))
+                        if 90 <= b2 <= 93 and b3 > 0:
+                            events.append(("bank", b2 - 89))
+            except Exception:
+                state["sysex"].clear()
+        return events
+
+    @staticmethod
+    def _usbmon_binary_line(line, state):
+        """Parse one line from the usbmon_reader helper: '<type> <xfer> <ep> <dev> <status> <len> <hex>'."""
+        parts = line.split()
+        if len(parts) < 7:
+            return []
+        typ, ep = parts[0], int(parts[2])
+        if typ != "S" or (ep & 0x80):
+            return []
+        try:
+            data = bytes.fromhex(parts[6])
+        except Exception:
+            return []
+        return App._usbmidi_events(data, state)
+
+    def _apply_state_dump(self, text):
+        """Apply the daemon's cached LED/pad state (lines 'L cc val' / 'P id r g b')."""
+        leds_changed = False
+        pads_changed = False
+        bank = None
+        for line in text.splitlines():
+            parts = line.split()
+            if len(parts) == 3 and parts[0] == "L":
+                try:
+                    cc, val = int(parts[1]), int(parts[2])
+                except ValueError:
+                    continue
+                if 90 <= cc <= 93 and val > 0:
+                    bank = cc - 89
+                name = self.led_names.get(cc)
+                if name and name in self.button_rects:
+                    if self.button_leds.get(name) != val:
+                        self.button_leds[name] = val
+                        leds_changed = True
+            elif len(parts) == 5 and parts[0] == "P":
+                try:
+                    pid, r, g, b = (int(x) for x in parts[1:5])
+                except ValueError:
+                    continue
+                if 1 <= pid <= 16:
+                    rgb = (min(255, int(round(r * 255 / 127.0))),
+                           min(255, int(round(g * 255 / 127.0))),
+                           min(255, int(round(b * 255 / 127.0))))
+                    if self.pad_colors.get(pid) != rgb:
+                        self.pad_colors[pid] = rgb
+                        pads_changed = True
+        if bank:
+            self._set_qlink_bank(bank)
+        if pads_changed:
+            self._save_pad_colors()
+            self._layout_pads()
+        if leds_changed:
+            self._save_button_leds()
+            self._layout_button_leds()
+
+    def _sync_remote_state(self):
+        """On startup fetch the full LED/pad state from the MPC-side collector daemon.
+
+        The MPC only sends LED CCs / pad colours when they change, so the app alone cannot
+        know the state at launch. A tiny daemon (same usbmon_reader binary, --daemon) keeps
+        listening on the MPC all the time and caches the latest state in /tmp/mpc_ctrl_state;
+        the app starts it if needed and reads the snapshot, then continues live.
+        """
+        target = "%s@%s" % (self.conn.user, self.conn.host)
+        cmd = ("S=/tmp/mpc_ctrl_state; P=$S.pid; "
+               "if [ ! -f $P ] || ! kill -0 $(cat $P) 2>/dev/null; then "
+               "nohup %s --daemon $S >/dev/null 2>&1 & echo $! > $P; sleep 0.3; fi; "
+               "%s --dump $S 2>/dev/null" % (USBMON_REMOTE_PATH, USBMON_REMOTE_PATH))
+        try:
+            r = subprocess.run(["ssh", *SSH_OPTS, target, cmd], capture_output=True,
+                               timeout=15, creationflags=_no_window())
+            text = (r.stdout or b"").decode("utf-8", "ignore")
+            if text.strip():
+                self.post(lambda t=text: self._apply_state_dump(t))
+        except Exception:
+            pass
+
+    def _ensure_usbmon_reader(self):
+        """Upload the usbmon binary-API reader helper to the MPC once (or when its size changes)."""
+        try:
+            local_size = os.path.getsize(USBMON_BIN_PATH)
+        except Exception:
+            return False
+        target = "%s@%s" % (self.conn.user, self.conn.host)
+        try:
+            out = subprocess.run(["ssh", *SSH_OPTS, target,
+                                  "stat -c %%s %s 2>/dev/null || echo 0" % USBMON_REMOTE_PATH],
+                                 capture_output=True, timeout=15,
+                                 creationflags=_no_window()).stdout.decode("ascii", "ignore").strip()
+            if out == str(local_size):
+                return True
+        except Exception:
+            pass
+        try:
+            with open(USBMON_BIN_PATH, "rb") as f:
+                blob = f.read()
+            proc = subprocess.run(["ssh", *SSH_OPTS, target,
+                                   "kill $(cat /tmp/mpc_ctrl_state.pid) 2>/dev/null; "
+                                   "rm -f /tmp/mpc_ctrl_state.pid /tmp/mpc_ctrl_state; "
+                                   "cat > %s && chmod +x %s" % (USBMON_REMOTE_PATH, USBMON_REMOTE_PATH)],
+                                  input=blob, capture_output=True, timeout=30,
+                                  creationflags=_no_window())
+            return proc.returncode == 0
+        except Exception:
+            return False
+
+    def _handle_usbmon_events(self, events):
+        pads_changed = False
+        leds_changed = False
+        for e in events:
+            if e[0] == "bank":
+                self._set_qlink_bank(e[1])
+            elif e[0] == "cc":
+                name = self.led_names.get(e[1])
+                if name and name in self.button_rects:
+                    if self.button_leds.get(name) != e[2]:
+                        self.button_leds[name] = e[2]
+                        leds_changed = True
+            elif e[0] == "pads":
+                for pid, r, g, b in e[1]:
+                    rgb = (min(255, int(round(r * 255 / 127.0))),
+                           min(255, int(round(g * 255 / 127.0))),
+                           min(255, int(round(b * 255 / 127.0))))
+                    if self.pad_colors.get(pid) != rgb:
+                        self.pad_colors[pid] = rgb
+                        pads_changed = True
+        if pads_changed:
+            self._save_pad_colors()
+            self._layout_pads()
+        if leds_changed:
+            self._save_button_leds()
+            self._layout_button_leds()
+
+    def _led_monitor_loop(self):
+        """Read MPC front-panel LED/pad USB-MIDI writes: Q-Link bank and pad RGB colours.
+
+        Uses the usbmon binary API helper (usbmon_reader) because the debugfs text API truncates
+        URB data (only the first 32 bytes of a 64-byte transfer), which dropped pad-colour SysEx
+        messages beyond the first two per URB. Falls back to the text API if the helper is missing.
+        """
+        target = "%s@%s" % (self.conn.user, self.conn.host)
+        have_bin = self._ensure_usbmon_reader()
+        if have_bin:
+            self._sync_remote_state()
+        while not self._closing:
+            proc = None
+            try:
+                if have_bin:
+                    argv = ["ssh", *SSH_OPTS, target, USBMON_REMOTE_PATH]
+                else:
+                    argv = ["ssh", *SSH_OPTS, target, "cat /sys/kernel/debug/usb/usbmon/1u"]
+                proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                        creationflags=_no_window())
+                self._led_proc = proc
+                state = {"sysex": bytearray()}
+                for raw in proc.stdout:
+                    if self._closing:
+                        break
+                    line = raw.decode("utf-8", "ignore")
+                    if have_bin:
+                        events = self._usbmon_binary_line(line, state)
+                    else:
+                        events = self._usbmon_events(line, state)
+                    if events:
+                        self.post(lambda evs=events: self._handle_usbmon_events(evs))
+                if have_bin and not self._closing:
+                    # helper exited (e.g. /dev/usbmon1 unavailable): fall back to the text API
+                    have_bin = False
+            except Exception:
+                pass
+            finally:
+                if proc is not None:
+                    try:
+                        if proc.poll() is None:
+                            proc.terminate()
+                    except Exception:
+                        pass
+                self._led_proc = None
+            if not self._closing:
+                time.sleep(0.2)
+
+    def _refresh_latched_outlines(self):
+        try:
+            self.canvas.delete("latched")
+        except Exception:
+            return
+        if not self._scale:
+            return
+        sc = self._scale
+        for name in list(self.latched):
+            rect = self.button_rects.get(name)
+            if not rect:
+                continue
+            x, y, w, h = rect
+            x0, y0 = self._px(x - 2, y - 2)
+            x1, y1 = self._px(x + w + 2, y + h + 2)
+            self.canvas.create_rectangle(x0, y0, x1, y1, outline="#ffab3d",
+                                         width=max(2, int(round(2.5 * sc))), tags=("latched",))
+
+    # ------------------------------------------------------- screen stream
+    def _screen_loop(self):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        half = 0 if HAVE_PIL else 1
+        reported = False
+        while not self._closing:
+            port = self.conn.local_port
+            if not port:
+                time.sleep(0.3)
+                continue
+            url = "http://127.0.0.1:%d/stream?half=%d&fps=8" % (port, half)
+            try:
+                # No read timeout: /stream intentionally sends nothing while the screen is unchanged.
+                with opener.open(url, timeout=None) as resp:
+                    reported = False
+                    while not self._closing:
+                        line = resp.readline()
+                        if not line:
+                            raise EOFError("screen stream closed")
+                        if not line.lower().startswith(b"content-length:"):
+                            continue
+                        try:
+                            length = int(line.split(b":", 1)[1].strip())
+                        except Exception:
+                            continue
+                        while True:
+                            l2 = resp.readline()
+                            if not l2:
+                                raise EOFError("screen stream ended")
+                            if l2.lower().startswith(b"content-length:"):
+                                try:
+                                    length = int(l2.split(b":", 1)[1].strip())
+                                except Exception:
+                                    pass
+                            if l2 in (b"\r\n", b"\n"):
+                                break
+                        data = resp.read(length)
+                        if len(data) != length:
+                            raise EOFError("short screen frame")
+                        self._accept_screen_frame(data)
+            except Exception as e:
+                if self._closing:
+                    break
+                if not reported:
+                    reported = True
+                    self.post(lambda e=e: self.set_status("Screen stream: %s (retrying)" % e, error=True))
+                time.sleep(1.0)
+
+    def _accept_screen_frame(self, data):
+        if not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) < 24:
+            return
+        try:
+            w, h = struct.unpack(">II", data[16:24])
+        except Exception:
+            return
+        if (w, h) not in ((1280, 800), (640, 400)):
+            return
+        self._latest_frame_data = data
+        self.post(self._apply_latest_frame)
+
+    def _apply_latest_frame(self):
+        if self._closing:
+            return
+        data = getattr(self, "_latest_frame_data", None)
+        if data is None:
+            return
+        if not HAVE_PIL:
+            try:
+                self._screen_photo = tk.PhotoImage(data=base64.b64encode(data).decode("ascii"))
+                self._update_screen_item()
+            except Exception as e:
+                self.set_status("Screen frame error: %s" % e, error=True)
+            return
+        try:
+            im = Image.open(io.BytesIO(data))
+            im.load()
+            if im.mode != "RGBA":
+                im = im.convert("RGBA")
+            self._last_frame_pil = im
+            self._last_frame_png = data
+            if im.size == (1280, 800):
+                bank = self._detect_qlink_bank(im)
+                if bank:
+                    self._set_qlink_bank(bank)
+            self._update_screen_photo()
+            self._update_big_screen(im)
+        except Exception as e:
+            self.set_status("Screen frame error: %s" % e, error=True)
+
+    def _update_screen_item(self):
+        if not self._scale or self._screen_photo is None:
+            return
+        sx, sy = self._px(self.screen_rect[0], self.screen_rect[1])
+        if self._screen_item is None:
+            self._screen_item = self.canvas.create_image(sx, sy, anchor="nw", image=self._screen_photo,
+                                                         tags=("screen",))
+        else:
+            self.canvas.itemconfigure(self._screen_item, image=self._screen_photo)
+            self.canvas.coords(self._screen_item, sx, sy)
+        # keep screen above panel background but below dynamic outlines
+        try:
+            self.canvas.tag_raise("screen")
+        except Exception:
+            pass
+
+    def _update_screen_photo(self):
+        if not HAVE_PIL or not self._scale:
+            return
+        if self._last_frame_pil is None:
+            return
+        w = max(1, int(round(self.screen_rect[2] * self._scale)))
+        h = max(1, int(round(self.screen_rect[3] * self._scale)))
+        im = self._last_frame_pil
+        small = im.resize((w, h), _LANCZOS) if im.size != (w, h) else im
+        self._screen_photo = ImageTk.PhotoImage(small)
+        self._update_screen_item()
+
+    def _update_big_screen(self, im):
+        if self.big_label is None:
+            return
+        try:
+            if not self.big_label.winfo_exists():
+                self.big_label = None
+                return
+            self.big_photo = ImageTk.PhotoImage(im)
+            self.big_label.configure(image=self.big_photo, text="")
+        except Exception:
+            self.big_label = None
+
+    def _detect_qlink_bank(self, im):
+        """Detect the active Q-Link bank from the orange (#ff7f00) bounds highlight on the plugin page."""
+        if im.size != (1280, 800):
+            return None
+        try:
+            px = im.load()
+        except Exception:
+            return None
+
+        def orange(x, y):
+            if x < 0 or x >= 1280 or y < 0 or y >= 800:
+                return False
+            r, g, b = px[x, y][:3]
+            return r >= 246 and 116 <= g <= 138 and b <= 24
+
+        def h_edge(xa, xb, y, inward):
+            total = hits = 0
+            for x in range(xa, xb, 2):
+                total += 1
+                for d in range(4):
+                    if orange(x, y + inward * d):
+                        hits += 1
+                        break
+            return (hits / total) if total else 0.0
+
+        def v_edge(ya, yb, x, inward):
+            total = hits = 0
+            for y in range(ya, yb, 2):
+                total += 1
+                for d in range(4):
+                    if orange(x + inward * d, y):
+                        hits += 1
+                        break
+            return (hits / total) if total else 0.0
+
+        best, best_score = None, 0.0
+        for idx, (x, y, w, h) in enumerate(QLINK_BOUNDS):
+            x0, y0, x1, y1 = x, y, x + w - 1, y + h - 1
+            # Straight part of each edge, avoiding rounded corners.
+            inset = 14
+            ratios = [
+                h_edge(x0 + inset, x1 - inset, y0, +1),
+                h_edge(x0 + inset, x1 - inset, y1, -1),
+                v_edge(y0 + inset, y1 - inset, x0, +1),
+                v_edge(y0 + inset, y1 - inset, x1, -1),
+            ]
+            score = min(ratios)
+            if score >= 0.30 and sum(ratios) > best_score:
+                best, best_score = idx, sum(ratios)
+        if best is not None:
+            return best + 1
+        return None
+
+    # ------------------------------------------------------- touch helpers
+    def _touch_down(self, x, y):
+        self._screen_touch_down = True
+        self._screen_last_xy = (x, y)
+        self._screen_last_t = time.monotonic()
+        self.submit(lambda x=x, y=y: self.conn.touch_down(x, y),
+                    lambda r, err: None if err is None else self.set_status("Screen touch failed: %s" % err, error=True))
+
+    def _touch_move(self, x, y):
+        if not self._screen_touch_down:
+            return
+        now = time.monotonic()
+        lx, ly = self._screen_last_xy
+        if (abs(x - lx) >= 2 or abs(y - ly) >= 2) and now - self._screen_last_t >= 0.03:
+            self._screen_last_xy = (x, y)
+            self._screen_last_t = now
+            self.submit(lambda x=x, y=y: self.conn.touch_move(x, y))
+
+    def _touch_up(self):
+        if not self._screen_touch_down:
+            return
+        self._screen_touch_down = False
+        self.submit(lambda: self.conn.touch_up())
+
+    def _widget_xy(self, widget, event):
+        w = max(1, widget.winfo_width())
+        h = max(1, widget.winfo_height())
+        x = max(0, min(1279, int(round(event.x * 1280.0 / w))))
+        y = max(0, min(799, int(round(event.y * 800.0 / h))))
+        return x, y
+
+    def _big_down(self, event):
+        x, y = self._widget_xy(event.widget, event)
+        self._touch_down(x, y)
+
+    def _big_move(self, event):
+        x, y = self._widget_xy(event.widget, event)
+        self._touch_move(x, y)
+
+    def _big_up(self, event):
+        self._touch_up()
+
+    # ------------------------------------------------------- canvas input
+    def _canvas_base_xy(self, event):
+        if not self._scale:
+            return None
+        return ((event.x - self._ox) / self._scale, (event.y - self._oy) / self._scale)
+
+    def _hit_test(self, bx, by):
+        sx, sy, sw, sh = self.screen_rect
+        if sx <= bx <= sx + sw and sy <= by <= sy + sh:
+            return ("screen", None)
+        for i, (cx, cy) in enumerate(self.knob_centers):
+            if (bx - cx) ** 2 + (by - cy) ** 2 <= self.knob_hit_r ** 2:
+                return ("knob", i)
+        dx, dy = self.dial_center
+        if (bx - dx) ** 2 + (by - dy) ** 2 <= self.dial_hit_r ** 2:
+            return ("dial", None)
+        for p in self.pads:
+            x, y, w, h = p["rect"]
+            if x <= bx <= x + w and y <= by <= y + h:
+                return ("pad", p)
+        for b in self.button_defs:
+            x, y, w, h = b["x"], b["y"], b["w"], b["h"]
+            if x <= bx <= x + w and y <= by <= y + h:
+                return ("button", b)
+        return None
+
+    def _flash_rect(self, rect):
+        if not self._scale:
+            return
+        x, y, w, h = rect
+        x0, y0 = self._px(x - 2, y - 2)
+        x1, y1 = self._px(x + w + 2, y + h + 2)
+        item = self.canvas.create_rectangle(x0, y0, x1, y1, outline="#ffd28a",
+                                            width=max(2, int(round(2.5 * self._scale))), tags=("press",))
+        self.root.after(120, lambda it=item: self._safe_delete(it))
+
+    def _safe_delete(self, item):
+        try:
+            self.canvas.delete(item)
+        except Exception:
+            pass
+
+    def _canvas_press(self, event):
+        bxby = self._canvas_base_xy(event)
+        if not bxby:
+            return
+        bx, by = bxby
+        hit = self._hit_test(bx, by)
+        if not hit:
+            return
+        kind, data = hit
+        if kind == "screen":
+            sx, sy, sw, sh = self.screen_rect
+            x = int(round((bx - sx) / sw * 1280.0))
+            y = int(round((by - sy) / sh * 800.0))
+            self._drag = "screen"
+            self._touch_down(max(0, min(1279, x)), max(0, min(799, y)))
+            self.set_status("Touch")
+        elif kind == "knob":
+            i = data
+            self._drag = "knob"
+            self._knob_drag = {"i": i, "last_y": by, "accum": 0.0}
+            self.qlink_down(i)
+            self.set_status("Q-Link %d (%s)" % (i + 1, KNOB_NAMES[i]))
+        elif kind == "dial":
+            self._drag = "dial"
+            self._dial_drag = {"last_y": by, "accum": 0.0, "moved": 0}
+            self.set_status("Data dial")
+        elif kind == "pad":
+            name = data["name"]
+            self._drag = "pad"
+            self.tap_button(name, hold=90)
+            self._flash_rect(data["rect"])
+            self.set_status("Pad %d" % data["num"])
+        else:
+            b = data
+            self._drag = "button"
+            if b["latch_default"]:
+                self.toggle_latch(b["name"])
+            else:
+                self.tap_button(b["name"])
+            self._flash_rect((b["x"], b["y"], b["w"], b["h"]))
+            if not b["latch_default"]:
+                self.set_status("Button: %s" % b["name"])
+
+    def _canvas_drag(self, event):
+        bxby = self._canvas_base_xy(event)
+        if not bxby or not self._drag:
+            return
+        bx, by = bxby
+        if self._drag == "screen":
+            sx, sy, sw, sh = self.screen_rect
+            x = int(round((bx - sx) / sw * 1280.0))
+            y = int(round((by - sy) / sh * 800.0))
+            self._touch_move(max(0, min(1279, x)), max(0, min(799, y)))
+        elif self._drag == "knob" and self._knob_drag:
+            d = self._knob_drag
+            dy = d["last_y"] - by
+            d["last_y"] = by
+            d["accum"] += dy
+            steps = int(d["accum"] / 6.0)
+            if steps:
+                d["accum"] -= steps * 6.0
+                i = d["i"]
+                self._knob_angles[i] = (self._knob_angles[i] + steps * 5.0) % 360.0
+                self._update_knob_pointer(i)
+                self.set_status("Q-Link %d: %s%d  (hold and drag up/down)" % (
+                    i + 1, "+" if steps > 0 else "", steps))
+                self.qlink_turn(i, steps)
+        elif self._drag == "dial" and self._dial_drag:
+            d = self._dial_drag
+            dy = d["last_y"] - by
+            d["last_y"] = by
+            d["accum"] += dy
+            steps = int(d["accum"] / 8.0)
+            if steps:
+                d["accum"] -= steps * 8.0
+                d["moved"] += abs(steps)
+                self._dial_angle = (self._dial_angle + steps * 12.0) % 360.0
+                self._update_dial_pointer()
+                self.set_status("Data dial: %s%d" % ("+" if steps > 0 else "", steps))
+                self.do_dial(steps)
+
+    def _canvas_release(self, event):
+        drag = self._drag
+        self._drag = None
+        if drag == "screen":
+            self._touch_up()
+        elif drag == "knob" and self._knob_drag:
+            i = self._knob_drag["i"]
+            self._knob_drag = None
+            self.qlink_up(i)
+        elif drag == "dial" and self._dial_drag:
+            d = self._dial_drag
+            self._dial_drag = None
+            if d["moved"] == 0:
+                self.tap_button("CURSOR-CENTRE", hold=100)
+
+    def _canvas_right(self, event):
+        bxby = self._canvas_base_xy(event)
+        if not bxby:
+            return
+        bx, by = bxby
+        hit = self._hit_test(bx, by)
+        if not hit:
+            return
+        kind, data = hit
+        if kind == "screen":
+            self.open_big_screen()
+        elif kind in ("button", "pad"):
+            name = data["name"] if kind == "pad" else data["name"]
+            self.toggle_latch(name, None)
+
+    def _canvas_hover(self, event):
+        if self._drag:
+            return
+        try:
+            bxby = self._canvas_base_xy(event)
+            if not bxby:
+                return
+            hit = self._hit_test(*bxby)
+            self.canvas.configure(cursor="hand2" if hit else "")
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------- status
+    def set_status(self, text, error=False):
+        self.status_var.set(text)
+        try:
+            self.status_label.configure(fg=ERR if error else DIM)
+        except Exception:
+            pass
+
+    def post(self, fn):
+        self.ui_calls.put(fn)
+
+    def _poll_ui(self):
+        while True:
+            try:
+                fn = self.ui_calls.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                fn()
+            except Exception as e:
+                self.set_status("UI error: %s" % e, error=True)
+        if not self.conn.alive():
+            try:
+                self.link_label.configure(fg=ERR)
+            except Exception:
+                pass
+        if not self._closing:
+            self.root.after(30, self._poll_ui)
+
+    # --------------------------------------------------------- fullscreen
+    def toggle_fullscreen(self):
+        self._fullscreen = not self._fullscreen
+        try:
+            self.root.attributes("-fullscreen", self._fullscreen)
+        except Exception:
+            pass
+        if self._fullscreen:
+            self.set_status("Fullscreen — press F11 or Esc to exit")
+
+    def _escape(self, event=None):
+        if self._fullscreen:
+            self.toggle_fullscreen()
+        else:
+            self.on_close()
+
+    # ---------------------------------------------------------- actions
+    def submit(self, fn, done=None):
+        self.worker.submit(fn, done)
+
+    def tap_button(self, name, hold=120):
+        if name not in self.available:
+            self.set_status("%s is not in the MPC profile" % name, error=True)
+            return
+        if name == "QLINK-BANK":
+            self._set_qlink_bank(self.qlink_bank % 4 + 1)
+        self.submit(lambda n=name, h=hold: self.conn.button(n, hold=h),
+                    lambda r, err: None if err is None else self.set_status("%s failed: %s" % (name, err), error=True))
+
+    def toggle_latch(self, name, widget=None):
+        if name in self.latched:
+            self.latched.pop(name, None)
+            if widget is not None:
+                try:
+                    if hasattr(widget, "set_latched"):
+                        widget.set_latched(False)
+                    else:
+                        widget.configure(bg="#333333")
+                except Exception:
+                    pass
+            self.submit(lambda n=name: self.conn.button(n, action="up"),
+                        lambda r, err: None if err is None else self.set_status("Release %s failed: %s" % (name, err), error=True))
+            self.set_status("Released %s" % name)
+        else:
+            if name not in self.available:
+                self.set_status("%s is not in the MPC profile" % name, error=True)
+                return
+            self.latched[name] = widget
+            if widget is not None:
+                try:
+                    if hasattr(widget, "set_latched"):
+                        widget.set_latched(True)
+                    else:
+                        widget.configure(bg=ACCENT)
+                except Exception:
+                    pass
+            self.submit(lambda n=name: self.conn.button(n, action="down"),
+                        lambda r, err: None if err is None else self.set_status("Hold %s failed: %s" % (name, err), error=True))
+            self.set_status("Holding %s (right-click or click again to release)" % name)
+        self._refresh_latched_outlines()
+
+    def _keepalive(self):
+        if self._closing:
+            return
+        for name in list(self.latched):
+            self.submit(lambda n=name: self.conn.button(n, action="down"))
+        for idx in list(self._qlink_active):
+            self.qlink_op(("down", idx))
+        self.root.after(2000, self._keepalive)
+
+    # ---------------------------------------------------------- Q-Links
+    def qlink_op(self, op):
+        with self._ql_cond:
+            self._ql_ops.append(op)
+            self._ql_cond.notify()
+
+    def qlink_down(self, idx):
+        self._qlink_active.add(idx)
+        self.qlink_op(("down", idx))
+
+    def qlink_turn(self, idx, delta):
+        if not delta:
+            return
+        self.qlink_op(("turn", idx, int(delta)))
+
+    def qlink_up(self, idx):
+        self._qlink_active.discard(idx)
+        self.qlink_op(("up", idx))
+
+    def _qlink_worker(self):
+        while not self._closing:
+            with self._ql_cond:
+                while not self._ql_ops and not self._closing:
+                    self._ql_cond.wait(0.5)
+                if self._closing:
+                    return
+                op = self._ql_ops.popleft()
+                if op[0] == "turn":
+                    idx, total = op[1], op[2]
+                    while self._ql_ops and self._ql_ops[0][0] == "turn" and self._ql_ops[0][1] == idx:
+                        total += self._ql_ops.popleft()[2]
+                    op = ("turn", idx, total)
+            try:
+                kind = op[0]
+                if kind == "down":
+                    idx = op[1]
+                    self.conn.button(TOUCH_NAMES[idx], action="down")
+                    self._ql_sent_touch.add(idx)
+                elif kind == "turn":
+                    idx, total = op[1], op[2]
+                    touch = TOUCH_NAMES[idx]
+                    if idx not in self._ql_sent_touch:
+                        self.conn.button(touch, action="down")
+                        self._ql_sent_touch.add(idx)
+                    while total:
+                        step = max(-64, min(64, total))
+                        self.conn.turn(KNOB_NAMES[idx], step)
+                        total -= step
+                elif kind == "up":
+                    idx = op[1]
+                    self.conn.button(TOUCH_NAMES[idx], action="up")
+                    self._ql_sent_touch.discard(idx)
+            except Exception as e:
+                self.post(lambda e=e: self.set_status("Q-Link failed: %s" % e, error=True))
+
+    def do_dial(self, delta):
+        if not delta:
+            return
+        self.submit(lambda d=delta: self.conn.dial(d),
+                    lambda r, err: None if err is None else self.set_status("Dial failed: %s" % err, error=True))
+
+    # ------------------------------------------------------------ popups
+    def _toplevel(self, key, title, geometry):
+        w = self._popups.get(key)
+        if w is not None:
+            try:
+                if w.winfo_exists():
+                    w.lift()
+                    w.focus_set()
+                    return w, False
+            except Exception:
+                self._popups.pop(key, None)
+        w = tk.Toplevel(self.root)
+        w.title(title)
+        try:
+            w.iconbitmap(default=ICON_PATH)
+        except Exception:
+            pass
+        w.configure(bg=BG)
+        w.geometry(geometry)
+        w.protocol("WM_DELETE_WINDOW", lambda k=key, ww=w: self._close_popup(k, ww))
+        self._popups[key] = w
+        return w, True
+
+    def _close_popup(self, key, w):
+        self._popups.pop(key, None)
+        if key == "bigscreen":
+            self.big_label = None
+            self.big_photo = None
+        try:
+            w.destroy()
+        except Exception:
+            pass
+
+    def _plain_button(self, parent, name, label=None):
+        text = label or self.meta.get("buttons", {}).get(name, _pretty(name))
+        b = tk.Button(parent, text=text, wraplength=150, justify=tk.CENTER, bg="#333333", fg="#ededed",
+                      activebackground="#4b4b4b", activeforeground="#ffffff", relief=tk.FLAT,
+                      font=("Segoe UI", 9), command=lambda n=name: self.tap_button(n))
+        if name not in self.available:
+            b.configure(state=tk.DISABLED, bg="#252525", fg="#666666")
+        return b
+
+    def open_all_buttons(self):
+        w, new = self._toplevel("all", "MPC buttons - full profile", "760x640")
+        if not new:
+            return
+        tk.Label(w, text="All buttons in buttons.conf. Right-click a button to hold/latch.", bg=BG, fg=DIM,
+                 font=("Segoe UI", 9)).pack(anchor="w", padx=10, pady=8)
+        sf = ScrollFrame(w)
+        sf.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 8))
+        grid = tk.Frame(sf.inner, bg=BG)
+        grid.pack(fill=tk.X, padx=2, pady=2)
+        cols = 3
+        for c in range(cols):
+            grid.grid_columnconfigure(c, weight=1)
+        for i, name in enumerate(self.buttons):
+            b = self._plain_button(grid, name)
+            b.grid(row=i // cols, column=i % cols, sticky="nsew", padx=4, pady=3)
+            b.bind("<Button-3>", lambda e, n=name, ww=b: self.toggle_latch(n, ww))
+            if name in self.latched:
+                b.configure(bg=ACCENT)
+
+    def open_qlink_modes(self):
+        w, new = self._toplevel("qlink", "MPC Q-Link modes", "540x320")
+        if not new:
+            return
+        tk.Label(w, text="Q-Link mode / bank buttons", bg=BG, fg=ACCENT,
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
+        tk.Label(w, text="For the Baglama+ screen mapping the MPC project should be in Screen mode.\n"
+                         "The 4 LEDs above the panel's Q-LINK button show the current Q-Link bank.",
+                 bg=BG, fg=DIM, justify=tk.LEFT, font=("Segoe UI", 9)).pack(anchor="w", padx=12, pady=(0, 8))
+        for group, names in (
+            ("Modes", ["QLINK-MODE-SCREEN", "QLINK-MODE-PROGRAM", "QLINK-MODE-PROJECT",
+                       "QLINK-MODE-PAD-SCENE", "QLINK-MODE-PAD-PARAM"]),
+            ("Bank", ["QLINK-BANK"]),
+        ):
+            lf = tk.LabelFrame(w, text=group, bg=BG, fg=FG, font=("Segoe UI", 9, "bold"))
+            lf.pack(fill=tk.X, padx=12, pady=4)
+            for name in names:
+                text = self.meta.get("buttons", {}).get(name, _pretty(name))
+                b = tk.Button(lf, text=text, bg="#333333", fg="#ededed", activebackground="#4b4b4b",
+                              activeforeground="#ffffff", relief=tk.FLAT, font=("Segoe UI", 9),
+                              command=lambda n=name: self.tap_button(n))
+                b.pack(side=tk.LEFT, padx=4, pady=6)
+
+    def open_big_screen(self):
+        w, new = self._toplevel("bigscreen", "MPC Live Screen (1280x800)", "1280x800")
+        if not new:
+            return
+        self.big_label = tk.Label(w, bg="#000000", fg="#888888", text="Waiting for MPC screen...",
+                                  font=("Segoe UI", 12), bd=0, highlightthickness=0)
+        self.big_label.pack(fill=tk.BOTH, expand=True)
+        self.big_label.bind("<ButtonPress-1>", self._big_down)
+        self.big_label.bind("<B1-Motion>", self._big_move)
+        self.big_label.bind("<ButtonRelease-1>", self._big_up)
+        self.big_label.configure(cursor="hand2")
+        if HAVE_PIL and self._last_frame_pil is not None:
+            self._update_big_screen(self._last_frame_pil)
+
+    def toggle_expander(self):
+        self.set_layout("square" if self.layout_mode == "wide" else "wide")
+
+    def set_layout(self, mode):
+        if mode not in ("square", "wide") or mode == self.layout_mode:
+            return
+        self.layout_mode = mode
+        cfg = load_config()
+        cfg["layout"] = mode
+        save_config(cfg)
+        pad_colors = dict(self.pad_colors)
+        button_leds = dict(self.button_leds)
+        self._build_model()
+        self.pad_colors = pad_colors
+        self.button_leds = button_leds
+        if HAVE_PIL:
+            self._panel_base_img = self._render_panel_base()
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        if mode == "wide":
+            w = min(1900, sw - 40)
+            h = min(920, sh - 90)
+        else:
+            w = min(1120, sw - 40)
+            h = min(1040, sh - 70)
+        self.root.geometry("%dx%d+%d+%d" % (w, h, max(0, (sw - w) // 2), max(0, (sh - h) // 2)))
+        try:
+            self.root.update_idletasks()
+            self._pending_canvas_size = (max(1, self.canvas.winfo_width()), max(1, self.canvas.winfo_height()))
+            self._do_resize()
+        except Exception:
+            pass
+        self.set_status("Layout: %s" % ("widescreen (expander)" if mode == "wide" else "square panel"))
+
+    def apply_skin(self, key):
+        if key not in SKINS:
+            return
+        self.skin_key = key
+        self.skin = SKINS[key]
+        cfg = load_config()
+        cfg["skin"] = key
+        save_config(cfg)
+        if HAVE_PIL and self._panel_base_img is not None:
+            self._panel_base_img = self._render_panel_base()
+            if self._scale:
+                pw = max(1, int(round(self.design_w * self._scale)))
+                ph = max(1, int(round(self.design_h * self._scale)))
+                resized = self._panel_base_img.resize((pw, ph), _LANCZOS)
+                self._panel_photo = ImageTk.PhotoImage(resized)
+                if self._bg_item is not None:
+                    self.canvas.itemconfigure(self._bg_item, image=self._panel_photo)
+                self._layout_pads()
+                self._layout_button_leds()
+                self._layout_dynamic()
+                self._update_screen_photo()
+
+    def open_settings(self):
+        w, new = self._toplevel("settings", "Settings", "500x360")
+        if not new:
+            return
+        for child in w.winfo_children():
+            child.destroy()
+        cfg = load_config()
+        tk.Label(w, text="MPC address (IP or hostname):", bg=BG, fg=FG,
+                 font=("Segoe UI", 10)).pack(anchor="w", padx=14, pady=(14, 4))
+        host_var = tk.StringVar(value=cfg.get("host", self.conn.host))
+        ent = tk.Entry(w, textvariable=host_var, width=32, font=("Segoe UI", 10))
+        ent.pack(anchor="w", padx=14)
+        tk.Label(w, text="Applied on the next start (current connection stays open).",
+                 bg=BG, fg=DIM, font=("Segoe UI", 8)).pack(anchor="w", padx=14, pady=(2, 10))
+
+        tk.Label(w, text="Panel skin:", bg=BG, fg=FG, font=("Segoe UI", 10)).pack(
+            anchor="w", padx=14, pady=(6, 4))
+        skin_var = tk.StringVar(value=self.skin_key)
+        grid = tk.Frame(w, bg=BG)
+        grid.pack(anchor="w", padx=14, pady=(0, 2))
+        swatches = {"red": "#a51e25", "blue": "#1e4aa8", "gold": "#b98d3a",
+                    "black": "#2b2c2f", "renaissance": "#d6d4cb"}
+        for idx, key in enumerate(SKIN_ORDER):
+            cell = tk.Frame(grid, bg=BG)
+            cell.grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, 18), pady=2)
+            sw = tk.Frame(cell, bg=swatches.get(key, "#444"), width=14, height=14,
+                          highlightthickness=1, highlightbackground="#777")
+            sw.pack(side=tk.LEFT, padx=(0, 5))
+            sw.pack_propagate(False)
+            def pick(k=key):
+                skin_var.set(k)
+                self.apply_skin(k)
+                self.set_status("Skin: %s" % SKINS[k]["name"])
+            tk.Radiobutton(cell, text=SKINS[key]["name"], variable=skin_var, value=key,
+                           command=pick, bg=BG, fg=FG, selectcolor="#333333",
+                           activebackground=BG, activeforeground=FG,
+                           font=("Segoe UI", 9)).pack(side=tk.LEFT)
+        tk.Label(w, text="Skins apply immediately and are saved to config.json.",
+                 bg=BG, fg=DIM, font=("Segoe UI", 8)).pack(anchor="w", padx=14, pady=(4, 0))
+
+        def save():
+            new_host = host_var.get().strip()
+            c = load_config()
+            if new_host:
+                c["host"] = new_host
+            c["skin"] = self.skin_key
+            save_config(c)
+            if new_host and new_host != self.conn.host:
+                self.set_status("Settings saved - new MPC address applies on next start")
+            else:
+                self.set_status("Settings saved")
+            self._close_popup("settings", w)
+
+        bf = tk.Frame(w, bg=BG)
+        bf.pack(anchor="e", padx=14, pady=(14, 10))
+        tk.Button(bf, text="Save", command=save, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=4)
+        tk.Button(bf, text="Close", command=lambda: self._close_popup("settings", w),
+                  font=("Segoe UI", 9)).pack(side=tk.LEFT)
+
+    def open_diagnostics(self):
+        w, new = self._toplevel("diag", "MPC diagnostics", "880x640")
+        if not new:
+            return
+        parent = tk.Frame(w, bg=BG)
+        parent.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+        tk.Label(parent, text="Q-LINK / CONTROL DIAGNOSTICS", bg=BG, fg=ACCENT,
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        tk.Label(parent, text="Capture records the MPC's raw control-surface stream (notes + controllers). To test Q-Links:\n"
+                              "1) click Start capture  2) keep hands off ~4 s  3) turn each Q-Link knob slowly, e.g. 10 clicks\n"
+                              "clockwise then 10 back  4) touch each Q-Link knob lightly  5) wait for the capture to finish.",
+                 bg=BG, fg=DIM, justify=tk.LEFT, font=("Segoe UI", 9)).pack(anchor="w", pady=(4, 8))
+        row = tk.Frame(parent, bg=BG)
+        row.pack(fill=tk.X)
+        tk.Label(row, text="Duration (s):", bg=BG, fg=FG).pack(side=tk.LEFT)
+        self._diag_dur_var = tk.StringVar(value="15")
+        tk.Entry(row, textvariable=self._diag_dur_var, width=4, bg="#2a2a2a", fg=FG,
+                 insertbackground=FG, relief=tk.FLAT).pack(side=tk.LEFT, padx=(4, 10))
+        self._diag_capture_btn = tk.Button(row, text="Start capture", bg=ACCENT, fg="#ffffff",
+                                           activebackground="#ff9310", activeforeground="#ffffff",
+                                           relief=tk.FLAT, command=self.start_capture)
+        self._diag_capture_btn.pack(side=tk.LEFT, padx=4)
+        tk.Button(row, text="SSH health report", bg="#333333", fg="#ededed", activebackground="#4b4b4b",
+                  activeforeground="#ffffff", relief=tk.FLAT, command=self.health_report).pack(side=tk.LEFT, padx=4)
+        tk.Button(row, text="Upload buttons profile", bg="#333333", fg="#ededed", activebackground="#4b4b4b",
+                  activeforeground="#ffffff", relief=tk.FLAT, command=self.upload_profile).pack(side=tk.LEFT, padx=4)
+        self._diag_text = tk.Text(parent, bg="#111111", fg="#d8d8d8", insertbackground=FG,
+                                  relief=tk.FLAT, wrap=tk.WORD, font=("Consolas", 9), height=12)
+        vs = tk.Scrollbar(parent, orient=tk.VERTICAL, command=self._diag_text.yview)
+        self._diag_text.configure(yscrollcommand=vs.set)
+        self._diag_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, pady=(10, 0))
+        vs.pack(side=tk.RIGHT, fill=tk.Y, pady=(10, 0))
+        self._diag_show("Captures are saved in %s\n" % CAPTURE_DIR)
+
+    def _diag_show(self, text, save_prefix=None):
+        try:
+            if self._diag_text is None or not self._diag_text.winfo_exists():
+                return
+        except Exception:
+            return
+        if save_prefix:
+            try:
+                os.makedirs(CAPTURE_DIR, exist_ok=True)
+                fn = os.path.join(CAPTURE_DIR, "%s_%s.txt" % (save_prefix, datetime.datetime.now().strftime("%Y%m%d_%H%M%S")))
+                with open(fn, "w", encoding="utf-8") as f:
+                    f.write(text)
+                text = text + "\n\n[saved to %s]" % fn
+            except Exception as e:
+                text = text + "\n\n[save failed: %s]" % e
+        self._diag_text.configure(state=tk.NORMAL)
+        self._diag_text.delete("1.0", tk.END)
+        self._diag_text.insert("1.0", text)
+        self._diag_text.configure(state=tk.DISABLED)
+
+    def start_capture(self):
+        try:
+            sec = max(3, min(30, int(float(self._diag_dur_var.get()))))
+        except Exception:
+            sec = 15
+        if self._diag_capture_btn is not None:
+            self._diag_capture_btn.configure(state=tk.DISABLED)
+        self.set_status("Listening to MPC controls for %d s - turn Q-Links now..." % sec)
+        self._diag_show("Listening for %d s... turn the Q-Link knobs slowly, touch them, press a few buttons." % sec)
+
+        def done(text, err):
+            if self._diag_capture_btn is not None:
+                self._diag_capture_btn.configure(state=tk.NORMAL)
+            if err is not None:
+                self._diag_show("Capture failed: %s" % err)
+                self.set_status("Capture failed: %s" % err, error=True)
+            else:
+                self._diag_show(text, save_prefix="qlink_capture")
+                self.set_status("Capture complete (%d s)." % sec)
+        self.submit(lambda: self.conn.listen_controls(sec * 1000), done)
+
+    def health_report(self):
+        self.set_status("Collecting SSH health report...")
+        cmd = (
+            "date; uptime; uname -a; pidof MPC; "
+            "echo '--- power ---'; cat /sys/class/power_supply/az01-ac-power/online 2>/dev/null; "
+            "for h in /sys/class/hwmon/hwmon*; do echo \"$h: $(cat $h/name 2>/dev/null)\"; "
+            "cat $h/in*_input 2>/dev/null; done; "
+            "echo '--- asound midi0 ---'; cat /proc/asound/card0/midi0; "
+            "echo '--- usb 1-1 ---'; cat /sys/bus/usb/devices/1-1/idVendor /sys/bus/usb/devices/1-1/idProduct "
+            "/sys/bus/usb/devices/1-1/manufacturer /sys/bus/usb/devices/1-1/product "
+            "/sys/bus/usb/devices/1-1/speed /sys/bus/usb/devices/1-1/bMaxPower 2>/dev/null; "
+            "echo '--- usb errors in kernel log ---'; dmesg | grep -i -E 'usb|midi|overrun|xrun|reset|disconnect|error|fail' | tail -n 80; "
+            "echo '--- acvs errors ---'; journalctl -u acvs --no-pager 2>&1 | grep -i -E 'error|fail|midi|qlink|usb|overrun' | tail -n 80; "
+            "echo '--- seq clients ---'; cat /proc/asound/seq/clients"
+        )
+
+        def done(text, err):
+            if err is not None:
+                self._diag_show("Health report failed: %s" % err)
+                self.set_status("Health report failed: %s" % err, error=True)
+            else:
+                self._diag_show(text, save_prefix="health")
+                self.set_status("Health report complete.")
+        self.submit(lambda: self.conn.ssh_run(cmd), done)
+
+    def upload_profile(self):
+        self.set_status("Uploading buttons.conf...")
+
+        def done(text, err):
+            if err is not None:
+                self.set_status("Profile upload failed: %s" % err, error=True)
+            else:
+                self.set_status(text)
+                try:
+                    self.buttons = self.conn.list_buttons()
+                    self.available = set(self.buttons)
+                    self.knobs = self.conn.list_knobs()
+                    self._diag_show(text + "\nButtons: %d\nKnobs: %s" % (len(self.buttons), ", ".join(self.knobs)))
+                except Exception as e:
+                    self._diag_show(text + "\n(reload failed: %s)" % e)
+        self.submit(self.conn.upload_profile, done)
+
+    # ------------------------------------------------------------- close
+    def on_close(self):
+        if self._closing:
+            return
+        self._closing = True
+        try:
+            if self._screen_touch_down:
+                self.conn.touch_up()
+            for name in list(self.latched):
+                self.conn.button(name, action="up")
+            for idx in list(self._qlink_active):
+                try:
+                    self.conn.button(TOUCH_NAMES[idx], action="up")
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        self.latched.clear()
+        self._qlink_active.clear()
+        try:
+            if self._led_proc is not None and self._led_proc.poll() is None:
+                self._led_proc.terminate()
+        except Exception:
+            pass
+        try:
+            with self._ql_cond:
+                self._ql_cond.notify_all()
+        except Exception:
+            pass
+        try:
+            self.conn.close()
+        except Exception:
+            pass
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="%s %s: remote screen, hardware buttons and Q-Links for MPC One / One+"
+                                 % (APP_NAME, APP_VERSION))
+    ap.add_argument("--host", default=None,
+                    help="MPC address (IP or hostname); defaults to $MPC_HOST or the saved config.json")
+    ap.add_argument("--user", default=os.environ.get("MPC_SSH_USER", "root"), help="SSH user (default root)")
+    ap.add_argument("--version", action="version", version="%s %s" % (APP_NAME, APP_VERSION))
+    args = ap.parse_args(argv)
+
+    cfg = load_config()
+    host = args.host or os.environ.get("MPC_HOST") or cfg.get("host")
+    root = tk.Tk()
+    root.withdraw()
+    if not host:
+        host = ask_host(root, "")
+        if not host:
+            try:
+                root.destroy()
+            except Exception:
+                pass
+            return 1
+    if host != cfg.get("host"):
+        cfg["host"] = host
+        save_config(cfg)
+
+    meta = _load_meta()
+    conn = MPCConnection(host, args.user)
+    try:
+        info = conn.connect()
+        buttons = conn.list_buttons()
+        knobs = conn.list_knobs()
+    except Exception as e:
+        try:
+            messagebox.showerror(APP_NAME,
+                                 "Could not connect to %s:\n\n%s\n\n"
+                                 "Check that the MPC is on, SSH is enabled, and mpc-addin-remote is loaded.\n"
+                                 "(You can change the address by editing config.json next to the application "
+                                 "or passing --host.)" % (host, e))
+        except Exception:
+            pass
+        conn.close()
+        try:
+            root.destroy()
+        except Exception:
+            pass
+        print("connect failed: %s" % e, file=sys.stderr)
+        return 1
+    root.deiconify()
+    app = App(root, conn, info, buttons, knobs, meta)
+    try:
+        root.mainloop()
+    finally:
+        app.on_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

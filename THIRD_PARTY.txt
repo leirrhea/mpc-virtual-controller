@@ -1,0 +1,24 @@
+Third-party components and credits
+==================================
+
+Bundled in the executable (built with PyInstaller --onefile --windowed):
+- Python 3 (PSF License Agreement)
+- Tcl/Tk and Tkinter (Tcl/Tk BSD-style licence)
+- Pillow (HPND License)
+- PyInstaller bootloader (GPLv2 with the PyInstaller exception; this app is
+  MIT-licensed, see LICENSE)
+
+Not bundled - required on the MPC or used as reference:
+- mpc-addin-remote by jacob-sabella (MIT) - the on-device HTTP control API and
+  screen stream the app connects to through an SSH tunnel:
+  https://github.com/jacob-sabella/mpc-addin-remote
+- inmusic-software/mpc-sdk controller-mode MIDI maps/docs - source of the
+  MPC One+ button notes and LED CC numbers in buttons.conf:
+  https://github.com/inmusic-software/mpc-sdk
+- Linux usbmon binary API (/dev/usbmon1) and USB-MIDI protocol.
+- Akai Professional / inMusic MPC OS: target platform only; no Akai software,
+  DLLs, artwork or trademarks are included. "MPC" and "Akai" are their owners'
+  marks; this is an unofficial companion tool.
+
+The button profile covers the MPC One+ (Gen1, 4 Q-Link knobs); other models
+need their own buttons.conf generated from the MPC SDK control map.

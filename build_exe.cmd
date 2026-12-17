@@ -1,0 +1,17 @@
+@echo off
+rem Rebuild the standalone Windows exe (PyInstaller --onefile --windowed).
+cd /d "%~dp0"
+python -m PyInstaller --noconfirm --onefile --windowed --clean ^
+  --name "MPC Virtual Controller" ^
+  --icon "%~dp0mpc_icon.ico" ^
+  --add-data "%~dp0buttons.conf;." ^
+  --add-data "%~dp0profile_meta.json;." ^
+  --add-data "%~dp0mpc_icon.ico;." ^
+  --add-data "%~dp0mpc_icon.png;." ^
+  --add-data "%~dp0usbmon_reader;." ^
+  --distpath "%~dp0release\dist" ^
+  --workpath "%~dp0release\build" ^
+  --specpath "%~dp0release" ^
+  "%~dp0mpc_virtual_controller.py"
+if exist "%~dp0LICENSE" copy /Y "%~dp0LICENSE" "%~dp0release\dist\LICENSE" >nul
+if exist "%~dp0THIRD_PARTY.txt" copy /Y "%~dp0THIRD_PARTY.txt" "%~dp0release\dist\THIRD_PARTY.txt" >nul

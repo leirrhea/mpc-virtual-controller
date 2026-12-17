@@ -1,0 +1,29 @@
+# builds and release packages
+/release/
+/dist/
+build/
+*.spec
+*.rar
+*.zip
+*.exe
+*.pdb
+*.so
+*.o
+*.obj
+
+# local state/config (created at runtime next to the exe)
+config.json
+qlink_bank.txt
+pad_colors.json
+button_leds.json
+captures/
+
+# private/local notes and backups
+docs/reference/
+*.bak
+*.tmp
+
+# python
+__pycache__/
+*.pyc
+.venv/

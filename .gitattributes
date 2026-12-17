@@ -1,0 +1,13 @@
+* text=auto eol=lf
+*.py text eol=lf
+*.sh text eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.c text eol=lf
+*.conf text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.png binary
+*.ico binary
+usbmon_reader binary
