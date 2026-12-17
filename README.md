@@ -56,12 +56,21 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   after a power-on, the app loads it through a temporary `/run` service drop-in and
   restarts the MPC app. It does this automatically only when the MPC app has just
   started (< 240 s); otherwise it asks first, because restarting drops unsaved work.
-- **OBS output:** the `OBS` toolbar button starts a local browser-source page at
-  `http://localhost:6721/obs` (or the next free port) showing the live 1280x800 MPC
-  screen, picture only. Put that URL in an OBS Browser source at 1280×800.
-  `--obs` opens the same dialog/server at launch.
-- Settings (host address, skin), Diagnostics (health report, button capture,
-  profile upload), full button list and Q-Link modes windows.
+- **OBS output:** the `OBS` toolbar button starts a local browser-source page, picture
+  only (no audio):
+  - `http://localhost:6721/obs` — full controller view (panel buttons, pads/LEDs,
+    live screen and the click trail when enabled);
+  - `http://localhost:6721/obs?view=screen` — clean 1280×800 MPC screen only.
+  If port 6721 is busy the dialog shows the next free port. `--obs` opens the same
+  dialog/server at launch.
+- **Click trail for demos/OBS:** Settings → *Click trail* adds an `Enable trail`
+  switch with two independent layers: **Computer touch trail** (MPC touchscreen
+  clicks/drags, cyan) and **Human touch trail** (buttons, pads, knobs and data dial,
+  amber). Marks fade after about a second and are visible both in the app window and
+  in the OBS full-controller view. The app cannot tell a human mouse click from an
+  automated click at OS level; the split is by zone (screen vs panel controls).
+- Settings (host address, skin, click trail options), Diagnostics (health report,
+  button capture, profile upload), full button list and Q-Link modes windows.
 - Standalone Windows exe (bundles Python/Tkinter/Pillow); no console window.
 
 ## Requirements

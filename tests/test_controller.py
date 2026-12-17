@@ -215,6 +215,10 @@ class DiscoveryAndAddinTests(unittest.TestCase):
         Image.new("RGB", (32, 20), (200, 20, 20)).save(buf, "PNG")
         png = buf.getvalue()
 
+        jpeg_buf = io.BytesIO()
+        Image.new("RGB", (32, 20), (200, 20, 20)).save(jpeg_buf, "JPEG")
+        jpeg = jpeg_buf.getvalue()
+
         class Source:
             _closing = False
             def __init__(self):
@@ -226,6 +230,8 @@ class DiscoveryAndAddinTests(unittest.TestCase):
                     if self._seq == last:
                         self._cond.wait(timeout)
                     return self._seq, self._png
+            def _obs_controller_jpeg(self):
+                return jpeg
 
         src = Source()
         srv = m.make_obs_server(src, 0)
@@ -234,13 +240,21 @@ class DiscoveryAndAddinTests(unittest.TestCase):
         try:
             html = urllib.request.urlopen("http://127.0.0.1:%d/obs" % port, timeout=5).read().decode()
             self.assertIn("/stream", html)
-            resp = urllib.request.urlopen("http://127.0.0.1:%d/stream" % port, timeout=5)
+            html_screen = urllib.request.urlopen("http://127.0.0.1:%d/obs?view=screen" % port, timeout=5).read().decode()
+            self.assertIn("/stream?view=screen", html_screen)
+            resp = urllib.request.urlopen("http://127.0.0.1:%d/stream?view=screen" % port, timeout=5)
             self.assertEqual(resp.headers.get_content_type(), "multipart/x-mixed-replace")
             self.assertIn("mpcframe", resp.headers.get("Content-Type", ""))
             head = resp.read(200)
             self.assertTrue(head.startswith(b"--mpcframe"))
             self.assertIn(b"Content-Type: image/jpeg", head)
             resp.close()
+            # controller view streams the window JPEG
+            resp2 = urllib.request.urlopen("http://127.0.0.1:%d/stream" % port, timeout=5)
+            head2 = resp2.read(200)
+            self.assertTrue(head2.startswith(b"--mpcframe"))
+            self.assertIn(b"Content-Type: image/jpeg", head2)
+            resp2.close()
         finally:
             src._closing = True
             srv.shutdown()

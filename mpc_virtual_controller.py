@@ -14,6 +14,7 @@ Standard library + Pillow (Tkinter).
 import argparse
 import base64
 import collections
+import ctypes
 import datetime
 import http.server
 import io
@@ -649,20 +650,114 @@ def _pretty(name):
     return name.replace("-", " ").title()
 
 
+def capture_window_client(hwnd):
+    """Capture a Windows window's client area to a PIL image (PrintWindow, works when covered)."""
+    if not HAVE_PIL or os.name != "nt":
+        return None
+    try:
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+        user32.GetWindowDC.argtypes = [wintypes.HWND]
+        user32.GetWindowDC.restype = wintypes.HDC
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetWindowRect.restype = wintypes.BOOL
+        user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetClientRect.restype = wintypes.BOOL
+        user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+        user32.ClientToScreen.restype = wintypes.BOOL
+        user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+        user32.PrintWindow.restype = wintypes.BOOL
+        user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+        gdi32.CreateCompatibleDC.restype = wintypes.HDC
+        gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+        gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+        gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+        gdi32.SelectObject.restype = wintypes.HGDIOBJ
+        gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+        gdi32.DeleteDC.argtypes = [wintypes.HDC]
+        gdi32.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
+                                    ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]
+
+        wr = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(wr)):
+            return None
+        w, h = wr.right - wr.left, wr.bottom - wr.top
+        if w <= 0 or h <= 0:
+            return None
+        cr = wintypes.RECT()
+        user32.GetClientRect(hwnd, ctypes.byref(cr))
+        pt = wintypes.POINT(0, 0)
+        user32.ClientToScreen(hwnd, ctypes.byref(pt))
+        cx, cy = pt.x - wr.left, pt.y - wr.top
+        cw, ch = cr.right - cr.left, cr.bottom - cr.top
+        hdc_win = user32.GetWindowDC(hwnd)
+        if not hdc_win:
+            return None
+        hdc_mem = gdi32.CreateCompatibleDC(hdc_win)
+        hbmp = gdi32.CreateCompatibleBitmap(hdc_win, w, h)
+        old = gdi32.SelectObject(hdc_mem, hbmp)
+        try:
+            user32.PrintWindow(hwnd, hdc_mem, 2)
+
+            class BITMAPINFOHEADER(ctypes.Structure):
+                _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG),
+                            ("biHeight", wintypes.LONG), ("biPlanes", wintypes.WORD),
+                            ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                            ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
+                            ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
+                            ("biClrImportant", wintypes.DWORD)]
+
+            class BITMAPINFO(ctypes.Structure):
+                _fields_ = [("bmiHeader", BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 3)]
+
+            bmi = BITMAPINFO()
+            bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+            bmi.bmiHeader.biWidth = w
+            bmi.bmiHeader.biHeight = -h
+            bmi.bmiHeader.biPlanes = 1
+            bmi.bmiHeader.biBitCount = 32
+            bmi.bmiHeader.biCompression = 0
+            buf = ctypes.create_string_buffer(w * h * 4)
+            gdi32.GetDIBits(hdc_mem, hbmp, 0, h, buf, ctypes.byref(bmi), 0)
+        finally:
+            gdi32.SelectObject(hdc_mem, old)
+            gdi32.DeleteObject(hbmp)
+            gdi32.DeleteDC(hdc_mem)
+            user32.ReleaseDC(hwnd, hdc_win)
+        im = Image.frombuffer("RGBA", (w, h), buf, "raw", "BGRA", 0, 1).convert("RGB")
+        if cw > 0 and ch > 0 and 0 <= cx < w and 0 <= cy < h:
+            im = im.crop((cx, cy, min(w, cx + cw), min(h, cy + ch)))
+        return im
+    except Exception:
+        return None
+
+
 def make_obs_server(app, port=OBS_PORT):
-    """Local HTTP server for OBS Browser Source: /obs page + /stream MJPEG from the live MPC screen."""
+    """Local HTTP server for OBS Browser Source.
+
+    /obs                 full virtual controller window (buttons/LEDs + click trail when enabled)
+    /obs?view=screen     clean 1280x800 MPC screen only (previous behaviour)
+    /stream              matching MJPEG stream
+    """
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
         def do_GET(self):
-            path = urllib.parse.urlparse(self.path).path
+            u = urllib.parse.urlparse(self.path)
+            path = u.path
+            qs = urllib.parse.parse_qs(u.query)
+            view = "screen" if qs.get("view", [""])[0] == "screen" else "controller"
             if path in ("/", "/obs", "/obs/"):
+                stream_url = "/stream?view=screen" if view == "screen" else "/stream"
                 body = ("<!doctype html><html><head><meta charset='utf-8'>"
                         "<title>MPC Virtual Controller - OBS</title>"
                         "<style>html,body{margin:0;background:#000;width:100%;height:100%;overflow:hidden}"
                         "img{display:block;width:100vw;height:100vh;object-fit:contain}</style>"
-                        "</head><body><img src='/stream' alt='MPC screen'></body></html>").encode("utf-8")
+                        "</head><body><img src='{STREAM}' alt='MPC Virtual Controller'></body></html>"
+                        ).replace("{STREAM}", stream_url).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
@@ -679,6 +774,19 @@ def make_obs_server(app, port=OBS_PORT):
                 try:
                     self.wfile.write(b"--mpcframe\r\n")
                     self.wfile.flush()
+                    if view == "controller":
+                        while not app._closing:
+                            t0 = time.monotonic()
+                            data = app._obs_controller_jpeg()
+                            if data:
+                                part = ("Content-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" %
+                                        len(data)).encode("ascii")
+                                self.wfile.write(part + data + b"\r\n--mpcframe\r\n")
+                                self.wfile.flush()
+                            delay = 0.16 - (time.monotonic() - t0)
+                            if delay > 0:
+                                time.sleep(delay)
+                        return
                     last = 0
                     last_part = None
                     resent = True
@@ -1016,6 +1124,11 @@ class App:
         self.skin_key = _cfg.get("skin") if _cfg.get("skin") in SKINS else "red"
         self.skin = SKINS[self.skin_key]
         self.layout_mode = _cfg.get("layout") if _cfg.get("layout") in ("square", "wide") else "square"
+        self.trail_enabled = bool(_cfg.get("trail", False))
+        self.trail_screen = bool(_cfg.get("trail_screen", True))
+        self.trail_controls = bool(_cfg.get("trail_controls", True))
+        self._trail_seq = 0
+        self._trail_last = None
         self.pad_colors = {}
         self._knob_angles = [0.0, 0.0, 0.0, 0.0]
         self._dial_angle = 0.0
@@ -1036,6 +1149,8 @@ class App:
         self._obs_png = None
         self._obs_server = None
         self._obs_url = None
+        self._obs_capture_lock = threading.Lock()
+        self._top_hwnd = None
 
         root.title(APP_NAME)
         try:
@@ -1567,6 +1682,7 @@ class App:
             self.canvas.tag_raise("screen")
             self.canvas.tag_raise("latched")
             self.canvas.tag_raise("press")
+            self.canvas.tag_raise("trail")
         except Exception:
             pass
 
@@ -1599,6 +1715,7 @@ class App:
             self.canvas.tag_raise("screen")
             self.canvas.tag_raise("latched")
             self.canvas.tag_raise("press")
+            self.canvas.tag_raise("trail")
         except Exception:
             pass
 
@@ -2065,6 +2182,25 @@ class App:
                 return last_seq, None
             return self._obs_seq, self._obs_png
 
+    def _obs_controller_jpeg(self):
+        """Capture the whole app window (panel + live screen + any trail) as JPEG for OBS."""
+        if not HAVE_PIL or os.name != "nt":
+            return None
+        with self._obs_capture_lock:
+            try:
+                if not self._top_hwnd:
+                    h = self.root.winfo_id()
+                    parent = ctypes.windll.user32.GetParent(h)
+                    self._top_hwnd = parent or h
+                im = capture_window_client(self._top_hwnd)
+                if im is None or im.width < 10 or im.height < 10:
+                    return None
+                buf = io.BytesIO()
+                im.save(buf, "JPEG", quality=84)
+                return buf.getvalue()
+            except Exception:
+                return None
+
     def _apply_latest_frame(self):
         if self._closing:
             return
@@ -2104,9 +2240,10 @@ class App:
         else:
             self.canvas.itemconfigure(self._screen_item, image=self._screen_photo)
             self.canvas.coords(self._screen_item, sx, sy)
-        # keep screen above panel background but below dynamic outlines
+        # keep screen above panel background but below dynamic outlines and click trail
         try:
             self.canvas.tag_raise("screen")
+            self.canvas.tag_raise("trail")
         except Exception:
             pass
 
@@ -2271,6 +2408,37 @@ class App:
         except Exception:
             pass
 
+    def _add_trail(self, x, y, kind):
+        """Draw a short-lived click/touch ring on the panel (visible in the app and OBS controller view)."""
+        if not self.trail_enabled:
+            return
+        if kind == "screen":
+            if not self.trail_screen:
+                return
+            color = "#2fd8ff"
+        else:
+            if not self.trail_controls:
+                return
+            color = "#ffb000"
+        now = time.monotonic()
+        if self._trail_last:
+            lt, lx, ly, lk = self._trail_last
+            if lk == kind and now - lt < 0.04 and abs(x - lx) < 3 and abs(y - ly) < 3:
+                return
+        self._trail_last = (now, x, y, kind)
+        self._trail_seq += 1
+        tag = "trail%d" % self._trail_seq
+        try:
+            r = 11
+            self.canvas.create_oval(x - r, y - r, x + r, y + r, outline=color, width=2,
+                                    tags=("trail", tag))
+            self.canvas.create_oval(x - 3, y - 3, x + 3, y + 3, fill=color, outline="",
+                                    tags=("trail", tag))
+            self.canvas.tag_raise("trail")
+            self.root.after(1100, lambda t=tag: self.canvas.delete(t))
+        except Exception:
+            pass
+
     def _canvas_press(self, event):
         bxby = self._canvas_base_xy(event)
         if not bxby:
@@ -2280,6 +2448,7 @@ class App:
         if not hit:
             return
         kind, data = hit
+        self._add_trail(event.x, event.y, "screen" if kind == "screen" else "control")
         if kind == "screen":
             sx, sy, sw, sh = self.screen_rect
             x = int(round((bx - sx) / sw * 1280.0))
@@ -2319,6 +2488,7 @@ class App:
         if not bxby or not self._drag:
             return
         bx, by = bxby
+        self._add_trail(event.x, event.y, "screen" if self._drag == "screen" else "control")
         if self._drag == "screen":
             sx, sy, sw, sh = self.screen_rect
             x = int(round((bx - sx) / sw * 1280.0))
@@ -2670,34 +2840,44 @@ class App:
             self._obs_url = "http://localhost:%d/obs" % actual
             threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2},
                              daemon=True).start()
-        w, new = self._toplevel("obs", "OBS output", "620x310")
+        w, new = self._toplevel("obs", "OBS output", "690x390")
         if not new:
             return
-        tk.Label(w, text="MPC screen in OBS", bg=BG, fg=ACCENT,
+        tk.Label(w, text="MPC Virtual Controller in OBS", bg=BG, fg=ACCENT,
                  font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
-        tk.Label(w, text="In OBS: Sources \u2192 + \u2192 Browser, paste this URL, set Width 1280 and Height 800.\n"
-                         "Keep MPC Virtual Controller open while the Browser source is live. Picture only (no audio).",
-                 bg=BG, fg=DIM, justify=tk.LEFT, font=("Segoe UI", 9)).pack(anchor="w", padx=12, pady=(0, 10))
-        row = tk.Frame(w, bg=BG)
-        row.pack(fill=tk.X, padx=12, pady=4)
-        url_var = tk.StringVar(value=self._obs_url or "")
-        ent = tk.Entry(row, textvariable=url_var, width=39, font=("Consolas", 10),
-                       bg="#1b1b1b", fg=FG, insertbackground=FG, relief=tk.FLAT)
-        ent.pack(side=tk.LEFT, padx=(0, 8))
+        tk.Label(w, text="In OBS: Sources \u2192 + \u2192 Browser, paste one of these URLs. Keep MPC Virtual Controller open.\n"
+                         "The controller view includes the buttons, pads/LEDs and the click trail when enabled in Settings.",
+                 bg=BG, fg=DIM, justify=tk.LEFT, font=("Segoe UI", 9)).pack(anchor="w", padx=12, pady=(0, 8))
 
-        def copy_url():
-            try:
-                self.root.clipboard_clear()
-                self.root.clipboard_append(url_var.get())
-                self.set_status("OBS URL copied: %s" % url_var.get())
-            except Exception as e:
-                self.set_status("Clipboard failed: %s" % e, error=True)
+        def add_url_row(title, url, hint):
+            tk.Label(w, text=title, bg=BG, fg=FG, font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=12, pady=(4, 0))
+            row = tk.Frame(w, bg=BG)
+            row.pack(fill=tk.X, padx=12, pady=(1, 0))
+            var = tk.StringVar(value=url)
+            ent = tk.Entry(row, textvariable=var, width=56, font=("Consolas", 10),
+                           bg="#1b1b1b", fg=FG, insertbackground=FG, relief=tk.FLAT)
+            ent.pack(side=tk.LEFT, padx=(0, 8))
 
-        tk.Button(row, text="Copy URL", command=copy_url, bg="#333333", fg="#ededed",
-                  activebackground="#4b4b4b", activeforeground="#ffffff", relief=tk.FLAT,
-                  font=("Segoe UI", 9)).pack(side=tk.LEFT)
+            def copy_it():
+                try:
+                    self.root.clipboard_clear()
+                    self.root.clipboard_append(var.get())
+                    self.set_status("OBS URL copied: %s" % var.get())
+                except Exception as e:
+                    self.set_status("Clipboard failed: %s" % e, error=True)
+
+            tk.Button(row, text="Copy", command=copy_it, bg="#333333", fg="#ededed",
+                      activebackground="#4b4b4b", activeforeground="#ffffff", relief=tk.FLAT,
+                      font=("Segoe UI", 9)).pack(side=tk.LEFT)
+            tk.Label(w, text=hint, bg=BG, fg=DIM, font=("Segoe UI", 8)).pack(anchor="w", padx=12, pady=(0, 4))
+
+        base = self._obs_url or ""
+        add_url_row("Full controller view (buttons + LEDs + click trail)", base,
+                    "Use 1280 x 800 in the Browser source (the window is scaled to fit); audio: none.")
+        add_url_row("Clean MPC screen only (1280 x 800)", base + "?view=screen",
+                    "Same clean screen stream as before; useful for full-screen OBS layouts.")
         bf = tk.Frame(w, bg=BG)
-        bf.pack(anchor="e", padx=12, pady=(14, 10))
+        bf.pack(anchor="e", padx=12, pady=(12, 10))
         tk.Button(bf, text="Close", command=lambda: self._close_popup("obs", w), font=("Segoe UI", 9)).pack()
 
     def toggle_expander(self):
@@ -2756,7 +2936,7 @@ class App:
                 self._update_screen_photo()
 
     def open_settings(self):
-        w, new = self._toplevel("settings", "Settings", "500x360")
+        w, new = self._toplevel("settings", "Settings", "520x520")
         if not new:
             return
         for child in w.winfo_children():
@@ -2795,12 +2975,43 @@ class App:
         tk.Label(w, text="Skins apply immediately and are saved to config.json.",
                  bg=BG, fg=DIM, font=("Segoe UI", 8)).pack(anchor="w", padx=14, pady=(4, 0))
 
+        tf = tk.LabelFrame(w, text="Click trail (shown in the app and the OBS controller view)",
+                           bg=BG, fg=FG, font=("Segoe UI", 9, "bold"))
+        tf.pack(fill=tk.X, padx=14, pady=(12, 4))
+        trail_var = tk.BooleanVar(value=self.trail_enabled)
+        trail_screen_var = tk.BooleanVar(value=self.trail_screen)
+        trail_controls_var = tk.BooleanVar(value=self.trail_controls)
+
+        def trail_changed():
+            self.trail_enabled = bool(trail_var.get())
+            self.trail_screen = bool(trail_screen_var.get())
+            self.trail_controls = bool(trail_controls_var.get())
+            c = load_config()
+            c["trail"] = self.trail_enabled
+            c["trail_screen"] = self.trail_screen
+            c["trail_controls"] = self.trail_controls
+            save_config(c)
+            self.set_status("Click trail: %s" % ("on" if self.trail_enabled else "off"))
+
+        for text, var in (("Enable trail", trail_var),
+                          ("Computer touch trail (MPC touchscreen)", trail_screen_var),
+                          ("Human touch trail (buttons, pads, knobs, dial)", trail_controls_var)):
+            tk.Checkbutton(tf, text=text, variable=var, command=trail_changed,
+                           bg=BG, fg=FG, selectcolor="#333333", activebackground=BG,
+                           activeforeground=FG, anchor="w", font=("Segoe UI", 9)).pack(
+                anchor="w", padx=8, pady=1)
+        tk.Label(tf, text="Cyan = screen touches; amber = panel controls. Each press/move fades after ~1 s.",
+                 bg=BG, fg=DIM, font=("Segoe UI", 8)).pack(anchor="w", padx=8, pady=(2, 6))
+
         def save():
             new_host = host_var.get().strip()
             c = load_config()
             if new_host:
                 c["host"] = new_host
             c["skin"] = self.skin_key
+            c["trail"] = self.trail_enabled
+            c["trail_screen"] = self.trail_screen
+            c["trail_controls"] = self.trail_controls
             save_config(c)
             if new_host and new_host != self.conn.host:
                 self.set_status("Settings saved - new MPC address applies on next start")
