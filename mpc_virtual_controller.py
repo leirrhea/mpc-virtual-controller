@@ -680,27 +680,38 @@ def make_obs_server(app, port=OBS_PORT):
                     self.wfile.write(b"--mpcframe\r\n")
                     self.wfile.flush()
                     last = 0
+                    last_part = None
+                    resent = True
                     while not app._closing:
-                        seq, png = app._obs_wait(last, 1.0)
-                        if png is None or seq == last:
+                        seq, png = app._obs_wait(last, 0.25)
+                        if png is None:
+                            continue
+                        if seq == last:
+                            # A browser displays an MJPEG part only once the next part arrives.
+                            # If the MPC screen is static, resend the last frame once.
+                            if last_part is not None and not resent:
+                                self.wfile.write(last_part)
+                                self.wfile.flush()
+                                resent = True
                             continue
                         last = seq
+                        resent = False
                         try:
                             if HAVE_PIL:
                                 im = Image.open(io.BytesIO(png)).convert("RGB")
                                 buf = io.BytesIO()
                                 im.save(buf, "JPEG", quality=85)
                                 data = buf.getvalue()
+                                ctype = "image/jpeg"
                             else:
                                 data = png
                                 ctype = "image/png"
-                            if HAVE_PIL:
-                                ctype = "image/jpeg"
                         except Exception:
                             continue
                         part = ("Content-Type: %s\r\nContent-Length: %d\r\n\r\n" %
                                 (ctype, len(data))).encode("ascii")
-                        self.wfile.write(part + data + b"\r\n--mpcframe\r\n")
+                        last_part = part + data + b"\r\n--mpcframe\r\n"
+                        self.wfile.write(last_part)
                         self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     pass
