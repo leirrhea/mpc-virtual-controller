@@ -108,6 +108,16 @@ ERR = "#ff7b7b"
 GREEN = "#54d46a"
 ACCENT = "#e07a00"
 
+# Dialog and control chrome (matches the toolbar buttons)
+CARD_BG = "#171a1f"
+CARD_EDGE = "#2b3038"
+FIELD_BG = "#0e1115"
+FIELD_EDGE = "#343b45"
+BTN_BG = "#1c1f24"
+BTN_EDGE = "#363b44"
+BTN_FG = "#e8e8e8"
+MUTED = "#8d96a3"
+
 # Panel skins (faceplate gradient top/bottom, outer outline, inner highlight, knob shadow,
 # dial ring + ring outline). "red" = MPC One+ red, "blue" = MPC One Gen2 blue, "gold" = MPC gold.
 SKINS = {
@@ -298,33 +308,53 @@ def discover_mpcs(progress=None):
 def ask_host(root, current=""):
     """First-run dialog: find MPCs on the network, or type an address; returns host or None."""
     dlg = tk.Toplevel(root)
-    dlg.title(APP_NAME)
+    dlg.title(APP_NAME + " - Connect")
     dlg.configure(bg=BG)
     dlg.resizable(False, False)
     try:
         dlg.attributes("-topmost", True)
     except Exception:
         pass
-    tk.Label(dlg, text="MPC address (IP or hostname):", bg=BG, fg=FG,
-             font=("Segoe UI", 10)).grid(row=0, column=0, columnspan=2, padx=16, pady=(16, 6), sticky="w")
+    W, H = 540, 530
+    sw, sh = dlg.winfo_screenwidth(), dlg.winfo_screenheight()
+    dlg.geometry("%dx%d+%d+%d" % (W, H, max(0, (sw - W) // 2), max(0, (sh - H) // 3)))
+    head = tk.Frame(dlg, bg=BG)
+    head.pack(fill=tk.X, padx=20, pady=(18, 12))
+    tk.Label(head, text="GET STARTED", bg=BG, fg=ACCENT,
+             font=("Segoe UI", 8, "bold")).pack(anchor="w")
+    tk.Label(head, text="Connect to your MPC", bg=BG, fg=FG,
+             font=("Segoe UI", 15, "bold")).pack(anchor="w", pady=(1, 0))
+    tk.Label(head, text="Find an MPC on your network or type its address.\n"
+                        "The PC must be able to reach the MPC over SSH (see README).",
+             bg=BG, fg=DIM, justify="left", font=("Segoe UI", 9)).pack(anchor="w", pady=(3, 0))
+
     var = tk.StringVar(value=current)
-    ent = tk.Entry(dlg, textvariable=var, width=28, font=("Segoe UI", 10))
-    ent.grid(row=1, column=0, columnspan=2, padx=16, pady=4, sticky="we")
-    tk.Label(dlg, text="The PC must be able to reach the MPC over SSH (see README).\n"
-                       "Saved in config.json next to the application.",
-             bg=BG, fg=DIM, font=("Segoe UI", 8), justify="left").grid(
-        row=2, column=0, columnspan=2, padx=16, pady=(0, 6), sticky="w")
-    status_var = tk.StringVar(value="Looking for MPCs on your network...")
-    tk.Label(dlg, textvariable=status_var, bg=BG, fg=ACCENT,
-             font=("Segoe UI", 8), justify="left").grid(
-        row=3, column=0, columnspan=2, padx=16, pady=(0, 4), sticky="w")
-    lb = tk.Listbox(dlg, height=3, bg="#1b1b1b", fg=FG, selectbackground=ACCENT,
-                    selectforeground="#ffffff", relief=tk.FLAT, font=("Consolas", 9),
-                    highlightthickness=1, highlightbackground="#333333", activestyle="none")
-    lb.grid(row=4, column=0, columnspan=2, sticky="we", padx=16, pady=(0, 8))
     result = {"host": None, "found": []}
     q = queue.Queue()
     state = {"closed": False, "scanning": False}
+
+    # ---- Network scan card
+    card, body = _ui_card(dlg, "Network scan", {"fill": "x", "padx": 20, "pady": (0, 10)})
+    status_var = tk.StringVar(value="Looking for MPCs on your network...")
+    tk.Label(body, textvariable=status_var, bg=CARD_BG, fg=ACCENT,
+             font=("Segoe UI", 8), justify="left", wraplength=450).pack(anchor="w", pady=(0, 6))
+    lb = tk.Listbox(body, height=4, bg=FIELD_BG, fg=FG, selectbackground=ACCENT,
+                    selectforeground="#ffffff", relief=tk.FLAT, font=("Consolas", 9),
+                    highlightthickness=1, highlightbackground=FIELD_EDGE,
+                    activestyle="none", bd=0)
+    lb.pack(fill=tk.X, pady=(0, 8))
+    scan_btn = RoundButton(body, "Find my MPC", None, accent=True, bg=CARD_BG,
+                           width=140, height=30)
+    scan_btn.pack(anchor="w")
+
+    # ---- Address card
+    card, body = _ui_card(dlg, "MPC address", {"fill": "x", "padx": 20, "pady": (0, 10)})
+    tk.Label(body, text="IP address or hostname", bg=CARD_BG, fg=FG,
+             font=("Segoe UI", 9)).pack(anchor="w")
+    ent = _ui_entry(body, var, width=32)
+    ent.pack(fill=tk.X, pady=(6, 4), ipady=5)
+    tk.Label(body, text="Saved in config.json next to the application.",
+             bg=CARD_BG, fg=MUTED, font=("Segoe UI", 8)).pack(anchor="w")
 
     def pick(event=None):
         sel = lb.curselection()
@@ -335,7 +365,8 @@ def ask_host(root, current=""):
         if state["scanning"] or state["closed"]:
             return
         state["scanning"] = True
-        scan_btn.configure(state=tk.DISABLED, text="Looking...")
+        scan_btn.set_enabled(False)
+        scan_btn.set_text("Looking...")
         status_var.set("Scanning your network for MPCs...")
 
         def work():
@@ -355,7 +386,8 @@ def ask_host(root, current=""):
                 res = q.get_nowait()
                 state["scanning"] = False
                 result["found"] = res
-                scan_btn.configure(state=tk.NORMAL, text="Find my MPC")
+                scan_btn.set_enabled(True)
+                scan_btn.set_text("Find my MPC")
                 lb.delete(0, tk.END)
                 for h, n in res:
                     lb.insert(tk.END, "%s  \u2014  %s" % (n or "MPC", h))
@@ -374,6 +406,14 @@ def ask_host(root, current=""):
         except Exception:
             pass
 
+    def cancel(event=None):
+        state["closed"] = True
+        dlg.destroy()
+
+    def do_scan():
+        start_scan()
+    scan_btn.command = do_scan
+
     def ok(event=None):
         h = var.get().strip()
         if h:
@@ -381,18 +421,13 @@ def ask_host(root, current=""):
             state["closed"] = True
             dlg.destroy()
 
-    def cancel(event=None):
-        state["closed"] = True
-        dlg.destroy()
-
     lb.bind("<<ListboxSelect>>", pick)
     lb.bind("<Double-Button-1>", lambda e: (pick(), ok()))
-    bf = tk.Frame(dlg, bg=BG)
-    bf.grid(row=5, column=0, columnspan=2, padx=16, pady=(0, 14), sticky="e")
-    scan_btn = tk.Button(bf, text="Find my MPC", command=start_scan, font=("Segoe UI", 9))
-    scan_btn.pack(side=tk.LEFT, padx=4)
-    tk.Button(bf, text="Connect", command=ok, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=4)
-    tk.Button(bf, text="Cancel", command=cancel, font=("Segoe UI", 9)).pack(side=tk.LEFT)
+
+    footer = tk.Frame(dlg, bg=BG)
+    footer.pack(side=tk.BOTTOM, fill=tk.X, padx=20, pady=(4, 16))
+    RoundButton(footer, "Connect", ok, primary=True, bg=BG, width=112, height=32).pack(side=tk.RIGHT)
+    RoundButton(footer, "Cancel", cancel, bg=BG, width=96, height=32).pack(side=tk.RIGHT, padx=(0, 8))
     ent.bind("<Return>", ok)
     dlg.bind("<Escape>", cancel)
     dlg.protocol("WM_DELETE_WINDOW", cancel)
@@ -1005,7 +1040,8 @@ def make_obs_server(app, port=OBS_PORT):
                 return
             if path == "/linkaudio.js":
                 try:
-                    body = open(_res("linkaudio.js"), "rb").read()
+                    with open(_res("linkaudio.js"), "rb") as _f:
+                        body = _f.read()
                 except Exception:
                     self.send_error(404)
                     return
@@ -1131,16 +1167,116 @@ class Worker:
                 self.post(lambda res=res, err=err, done=done: done(res, err))
 
 
+class DarkScrollbar(tk.Canvas):
+    """Thin dark vertical scrollbar drawn on a Canvas (classic tk.Scrollbar ignores colours on Windows)."""
+
+    def __init__(self, parent, command, width=14, bg=FIELD_BG):
+        super().__init__(parent, width=width, bg=bg, highlightthickness=0, bd=0, cursor="arrow")
+        self.command = command
+        self._first = 0.0
+        self._last = 1.0
+        self._drag_offset = None
+        self._hover = False
+        self.bind("<Configure>", lambda e: self._draw())
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<B1-Motion>", self._motion)
+        self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<Enter>", lambda e: self._set_hover(True))
+        self.bind("<Leave>", lambda e: self._set_hover(False))
+
+    def set(self, first, last):
+        try:
+            self._first, self._last = float(first), float(last)
+        except Exception:
+            self._first, self._last = 0.0, 1.0
+        self._draw()
+
+    def _size(self):
+        w, h = self.winfo_width(), self.winfo_height()
+        if w <= 1:
+            w = 14
+        if h <= 1:
+            h = 100
+        return w, h
+
+    def _thumb_box(self):
+        w, h = self._size()
+        span = max(0.0, self._last - self._first)
+        if span >= 0.999 or h <= 2:
+            return None
+        th = max(24, int(round(span * h)))
+        y0 = int(round(self._first * h))
+        y0 = max(0, min(h - th, y0))
+        return 3, y0 + 2, w - 3, y0 + th - 2
+
+    def _draw(self):
+        self.delete("all")
+        w, h = self._size()
+        self.create_rectangle(0, 0, w, h, fill=FIELD_BG, outline="")
+        box = self._thumb_box()
+        if box:
+            fill = ("#5d6878" if self._hover else "#3a4350")
+            if self._drag_offset is not None:
+                fill = ACCENT
+            x0, y0, x1, y1 = box
+            r = max(1, (x1 - x0) // 2)
+            pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1,
+                   x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
+            self.create_polygon(pts, smooth=True, splinesteps=12, fill=fill, outline="")
+
+    def _set_hover(self, hover):
+        self._hover = hover
+        self._draw()
+
+    def _press(self, event):
+        box = self._thumb_box()
+        if not box:
+            return
+        x0, y0, x1, y1 = box
+        h = max(1, self._size()[1])
+        if y0 <= event.y <= y1:
+            self._drag_offset = event.y - y0
+        else:
+            thumb_h = y1 - y0
+            self._drag_offset = thumb_h // 2
+            self._drag_to(event.y)
+        self._draw()
+
+    def _motion(self, event):
+        if self._drag_offset is not None:
+            self._drag_to(event.y)
+
+    def _release(self, _event):
+        self._drag_offset = None
+        self._draw()
+
+    def _drag_to(self, y):
+        h = max(1, self._size()[1])
+        box = self._thumb_box()
+        if not box:
+            return
+        thumb_h = box[3] - box[1]
+        top = max(0, min(h - thumb_h, y - self._drag_offset))
+        span = max(0.0001, self._last - self._first)
+        max_first = max(0.0, 1.0 - span)
+        frac = 0.0 if (h - thumb_h) <= 0 else (top / float(h - thumb_h)) * max_first
+        try:
+            self.command("moveto", frac)
+        except Exception:
+            pass
+
+
 class ScrollFrame(tk.Frame):
     def __init__(self, parent, bg=BG, **kw):
         super().__init__(parent, bg=bg, **kw)
         self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
-        self.vs = tk.Scrollbar(self, orient=tk.VERTICAL, command=self.canvas.yview)
+        self.vs = DarkScrollbar(self, command=self.canvas.yview, width=14,
+                                bg=(FIELD_BG if bg == CARD_BG else BG))
         self.inner = tk.Frame(self.canvas, bg=bg)
         self._win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
         self.canvas.configure(yscrollcommand=self.vs.set)
         self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self.vs.pack(side=tk.RIGHT, fill=tk.Y)
+        self.vs.pack(side=tk.RIGHT, fill=tk.Y, padx=(2, 0))
         self.inner.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._win, width=e.width))
 
@@ -1151,19 +1287,29 @@ class ScrollFrame(tk.Frame):
 _FONT_CACHE = {}
 
 
-class ToolbarButton(tk.Canvas):
-    """Small rounded toolbar button drawn on a Canvas (hover/pressed states, optional accent)."""
+class RoundButton(tk.Canvas):
+    """Rounded canvas button with hover/press states, used by the toolbar and dialogs."""
 
-    def __init__(self, parent, text, command, accent=False):
+    def __init__(self, parent, text, command=None, accent=False, primary=False,
+                 bg=TOOLBAR_BG, height=26, width=None, pad=22, min_width=34,
+                 radius=7, font_size=9, bold=False, wrap=None):
         self.command = command
         self.text = text
         self.accent = accent
+        self.primary = primary
         self._hover = False
         self._pressed = False
-        self._font = tkfont.Font(family="Segoe UI", size=9)
-        self._w = max(34, self._font.measure(text) + 22)
-        self._h = 26
-        super().__init__(parent, width=self._w, height=self._h, bg=TOOLBAR_BG,
+        self._enabled = True
+        self._latched = False
+        self._wrap = wrap
+        self._pad = pad
+        self._min_width = min_width
+        self._radius = radius
+        self._fixed_width = width is not None
+        self._font = tkfont.Font(family="Segoe UI", size=font_size, weight=("bold" if bold else "normal"))
+        if width is None:
+            width = max(min_width, self._font.measure(text) + pad)
+        super().__init__(parent, width=width, height=height, bg=bg,
                          highlightthickness=0, bd=0, cursor="hand2", takefocus=0)
         self._draw()
         self.bind("<Enter>", self._on_enter)
@@ -1172,29 +1318,41 @@ class ToolbarButton(tk.Canvas):
         self.bind("<ButtonRelease-1>", self._on_release)
 
     def _palette(self):
+        if not self._enabled:
+            return "#15181d", "#252a32", "#59616d"
         if self._pressed:
-            return "#e07a00", "#ffb347", "#1b1206"
-        if self.accent:
+            return ("#b85e00" if self.primary else "#e07a00"), "#ffcf89", ("#fff7ec" if self.primary else "#1b1206")
+        if self.primary:
+            if self._hover:
+                return "#f08412", "#ffc36b", "#ffffff"
+            return "#d86e00", "#e78a22", "#fff7ec"
+        if self.accent or self._latched:
             if self._hover:
                 return "#3a2a14", "#ffb347", "#ffe2b3"
             return "#2a1f11", "#9a6522", "#ffc66d"
         if self._hover:
             return "#2b3038", "#5d6675", "#ffffff"
-        return "#1c1f24", "#363b44", "#e8e8e8"
+        return BTN_BG, BTN_EDGE, BTN_FG
 
     def _draw(self):
         self.delete("all")
         fill, outline, fg = self._palette()
         w, h = int(self["width"]), int(self["height"])
-        x0, y0, x1, y1, r = 1, 1, w - 1, h - 1, 7
+        r = min(self._radius, max(1, w // 2 - 1), max(1, h // 2 - 1))
+        x0, y0, x1, y1 = 1, 1, w - 1, h - 1
         pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1,
                x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
         self.create_polygon(pts, smooth=True, splinesteps=24, fill=fill,
                             outline=outline, width=1)
-        self.create_text(w / 2.0, h / 2.0, text=self.text,
-                         font=self._font, fill=fg)
+        opts = {"text": self.text, "font": self._font, "fill": fg}
+        if self._wrap:
+            opts["width"] = max(10, w - 16)
+            opts["justify"] = "center"
+        self.create_text(w / 2.0, h / 2.0, **opts)
 
     def _on_enter(self, _event=None):
+        if not self._enabled:
+            return
         self._hover = True
         self._draw()
 
@@ -1204,6 +1362,8 @@ class ToolbarButton(tk.Canvas):
         self._draw()
 
     def _on_press(self, _event=None):
+        if not self._enabled:
+            return
         self._pressed = True
         self._draw()
 
@@ -1211,11 +1371,105 @@ class ToolbarButton(tk.Canvas):
         was_pressed = self._pressed
         self._pressed = False
         self._draw()
+        if not self._enabled:
+            return
         if was_pressed and event is not None and 0 <= event.x <= int(self["width"]) and 0 <= event.y <= int(self["height"]):
+            if self.command is not None:
+                try:
+                    self.command()
+                except Exception:
+                    pass
+
+    def set_text(self, text):
+        self.text = text
+        if not self._fixed_width:
+            self.configure(width=max(self._min_width, self._font.measure(text) + self._pad))
+        self._draw()
+
+    def set_enabled(self, enabled):
+        self._enabled = bool(enabled)
+        self._pressed = False
+        self.configure(cursor=("hand2" if enabled else "arrow"))
+        self._draw()
+
+    def set_latched(self, latched):
+        self._latched = bool(latched)
+        self._draw()
+
+
+ToolbarButton = RoundButton
+
+
+class RoundCheck(tk.Canvas):
+    """Checkbox drawn on a Canvas, matching the rounded dialog style."""
+
+    def __init__(self, parent, text, variable, command=None, bg=CARD_BG, font_size=9):
+        self.variable = variable
+        self.command = command
+        self._bg = bg
+        self._hover = False
+        self._font = tkfont.Font(family="Segoe UI", size=font_size)
+        w = self._font.measure(text) + 30
+        super().__init__(parent, width=w, height=24, bg=bg, highlightthickness=0,
+                         bd=0, cursor="hand2", takefocus=0)
+        self._text = text
+        self._draw()
+        self.bind("<ButtonPress-1>", self._toggle)
+        self.bind("<Enter>", lambda e: self._set_hover(True))
+        self.bind("<Leave>", lambda e: self._set_hover(False))
+
+    def _set_hover(self, hover):
+        self._hover = hover
+        self._draw()
+
+    def _toggle(self, _event=None):
+        self.variable.set(not bool(self.variable.get()))
+        self._draw()
+        if self.command is not None:
             try:
                 self.command()
             except Exception:
                 pass
+
+    def _draw(self):
+        self.delete("all")
+        on = bool(self.variable.get())
+        w, h = int(self["width"]), int(self["height"])
+        y = (h - 16) / 2.0
+        box_fill = ACCENT if on else FIELD_BG
+        box_edge = "#ffb347" if (on and self._hover) else (ACCENT if on else ("#5d6675" if self._hover else "#4a5260"))
+        self.create_rectangle(1, y, 17, y + 16, fill=box_fill, outline=box_edge, width=1)
+        if on:
+            self.create_line(4, y + 8, 7.5, y + 12, 14, y + 4, fill="#ffffff", width=2,
+                             capstyle=tk.ROUND, joinstyle=tk.ROUND)
+        self.create_text(24, h / 2.0, text=self._text, anchor="w", font=self._font,
+                         fill=("#ffffff" if (self._hover or on) else BTN_FG))
+
+
+def _ui_entry(parent, textvariable, width=28, font=("Segoe UI", 10)):
+    return tk.Entry(parent, textvariable=textvariable, width=width, font=font,
+                    bg=FIELD_BG, fg=FG, insertbackground=ACCENT, relief=tk.FLAT,
+                    highlightthickness=1, highlightbackground=FIELD_EDGE,
+                    highlightcolor=ACCENT, bd=0)
+
+
+def _ui_card(parent, title=None, pack_kw=None):
+    """Bordered section card; returns (outer frame, inner body frame)."""
+    outer = tk.Frame(parent, bg=CARD_BG, highlightbackground=CARD_EDGE,
+                     highlightthickness=1, bd=0)
+    if pack_kw:
+        outer.pack(**pack_kw)
+    inner = tk.Frame(outer, bg=CARD_BG)
+    if title:
+        head = tk.Frame(outer, bg=CARD_BG)
+        head.pack(fill=tk.X, padx=14, pady=(10, 0))
+        tk.Frame(head, bg=ACCENT, width=3, height=11).pack(side=tk.LEFT, padx=(0, 7))
+        tk.Label(head, text=title.upper(), bg=CARD_BG, fg=ACCENT,
+                 font=("Segoe UI", 8, "bold")).pack(side=tk.LEFT)
+        inner.pack(fill=tk.BOTH, expand=True, padx=14, pady=(7, 12))
+    else:
+        inner.pack(fill=tk.BOTH, expand=True, padx=14, pady=12)
+    return outer, inner
 
 
 def _panel_font(size, bold=True):
@@ -1823,11 +2077,12 @@ class App:
         self.canvas.bind("<Motion>", self._canvas_hover)
 
     def _build_statusbar(self):
-        bar = tk.Frame(self.root, bg="#0a0a0a", height=22)
+        bar = tk.Frame(self.root, bg="#0a0a0c")
         bar.pack(fill=tk.X, side=tk.BOTTOM)
+        tk.Frame(bar, bg=CARD_EDGE, height=1).pack(fill=tk.X, side=tk.TOP)
         self.status_var = tk.StringVar(value="Connected to %s · addin %s" % (self.conn.host, self.info.get("version", "?")))
-        self.status_label = tk.Label(bar, textvariable=self.status_var, bg="#0a0a0a", fg=DIM,
-                                     font=("Segoe UI", 8), anchor="w", padx=8)
+        self.status_label = tk.Label(bar, textvariable=self.status_var, bg="#0a0a0c", fg="#a9b0ba",
+                                     font=("Segoe UI", 8), anchor="w", padx=10, pady=3)
         self.status_label.pack(fill=tk.X)
 
     # ------------------------------------------------------- panel renderer
@@ -3272,7 +3527,21 @@ class App:
         except Exception:
             pass
         w.configure(bg=BG)
-        w.geometry(geometry)
+        try:
+            w.transient(self.root)
+        except Exception:
+            pass
+        try:
+            size = geometry.split("+", 1)[0]
+            ww, hh = (int(v) for v in size.lower().split("x"))
+            rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
+            rw, rh = self.root.winfo_width(), self.root.winfo_height()
+            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+            x = max(8, min(sw - ww - 8, rx + (rw - ww) // 2))
+            y = max(8, min(sh - hh - 48, ry + (rh - hh) // 2))
+            w.geometry("%dx%d+%d+%d" % (ww, hh, x, y))
+        except Exception:
+            w.geometry(geometry)
         w.protocol("WM_DELETE_WINDOW", lambda k=key, ww=w: self._close_popup(k, ww))
         self._popups[key] = w
         return w, True
@@ -3296,48 +3565,66 @@ class App:
             b.configure(state=tk.DISABLED, bg="#252525", fg="#666666")
         return b
 
+    def _dialog_header(self, w, kicker, title, subtitle=None):
+        head = tk.Frame(w, bg=BG)
+        head.pack(fill=tk.X, padx=18, pady=(16, 12))
+        tk.Label(head, text=kicker.upper(), bg=BG, fg=ACCENT,
+                 font=("Segoe UI", 8, "bold")).pack(anchor="w")
+        tk.Label(head, text=title, bg=BG, fg=FG,
+                 font=("Segoe UI", 15, "bold")).pack(anchor="w", pady=(1, 0))
+        if subtitle:
+            tk.Label(head, text=subtitle, bg=BG, fg=DIM, justify=tk.LEFT,
+                     font=("Segoe UI", 9)).pack(anchor="w", pady=(3, 0))
+        return head
+
     def open_all_buttons(self):
-        w, new = self._toplevel("all", "MPC buttons - full profile", "760x640")
+        w, new = self._toplevel("all", "MPC buttons - full profile", "840x700")
         if not new:
             return
-        tk.Label(w, text="All buttons in buttons.conf. Right-click a button to hold/latch.", bg=BG, fg=DIM,
-                 font=("Segoe UI", 9)).pack(anchor="w", padx=10, pady=8)
-        sf = ScrollFrame(w)
-        sf.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 8))
-        grid = tk.Frame(sf.inner, bg=BG)
-        grid.pack(fill=tk.X, padx=2, pady=2)
+        self._dialog_header(w, "Hardware profile", "All MPC buttons",
+                            "Every button in buttons.conf. Left-click sends a press; right-click holds/latches until released.")
+        card, body = _ui_card(w, None, {"fill": "both", "expand": True, "padx": 18, "pady": (0, 16)})
+        sf = ScrollFrame(body, bg=CARD_BG)
+        sf.pack(fill=tk.BOTH, expand=True)
+        grid = tk.Frame(sf.inner, bg=CARD_BG)
+        grid.pack(fill=tk.X, padx=0, pady=0)
         cols = 3
         for c in range(cols):
-            grid.grid_columnconfigure(c, weight=1)
+            grid.grid_columnconfigure(c, weight=1, uniform="btn")
         for i, name in enumerate(self.buttons):
-            b = self._plain_button(grid, name)
-            b.grid(row=i // cols, column=i % cols, sticky="nsew", padx=4, pady=3)
+            b = RoundButton(grid, self.meta.get("buttons", {}).get(name, _pretty(name)),
+                            lambda n=name: self.tap_button(n), bg=CARD_BG,
+                            width=250, height=44, wrap=230, accent=(name in self.latched))
+            if name not in self.available:
+                b.set_enabled(False)
+            b.grid(row=i // cols, column=i % cols, sticky="ew", padx=4, pady=3)
             b.bind("<Button-3>", lambda e, n=name, ww=b: self.toggle_latch(n, ww))
-            if name in self.latched:
-                b.configure(bg=ACCENT)
+            b.bind("<MouseWheel>", lambda e, sf=sf: sf.canvas.yview_scroll(int(-e.delta / 120), "units"))
+        sf.canvas.bind("<MouseWheel>", lambda e: sf.canvas.yview_scroll(int(-e.delta / 120), "units"), add="+")
+        grid.bind("<MouseWheel>", lambda e: sf.canvas.yview_scroll(int(-e.delta / 120), "units"), add="+")
 
     def open_qlink_modes(self):
-        w, new = self._toplevel("qlink", "MPC Q-Link modes", "540x320")
+        w, new = self._toplevel("qlink", "MPC Q-Link modes", "740x390")
         if not new:
             return
-        tk.Label(w, text="Q-Link mode / bank buttons", bg=BG, fg=ACCENT,
-                 font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
-        tk.Label(w, text="For the Baglama+ screen mapping the MPC project should be in Screen mode.\n"
-                         "The 4 LEDs above the panel's Q-LINK button show the current Q-Link bank.",
-                 bg=BG, fg=DIM, justify=tk.LEFT, font=("Segoe UI", 9)).pack(anchor="w", padx=12, pady=(0, 8))
+        self._dialog_header(w, "Q-Link bank", "Q-Link modes",
+                            "For the Baglama+ screen mapping the MPC project should be in Screen mode.\n"
+                            "The 4 LEDs above the panel's Q-LINK button show the current Q-Link bank.")
         for group, names in (
             ("Modes", ["QLINK-MODE-SCREEN", "QLINK-MODE-PROGRAM", "QLINK-MODE-PROJECT",
                        "QLINK-MODE-PAD-SCENE", "QLINK-MODE-PAD-PARAM"]),
             ("Bank", ["QLINK-BANK"]),
         ):
-            lf = tk.LabelFrame(w, text=group, bg=BG, fg=FG, font=("Segoe UI", 9, "bold"))
-            lf.pack(fill=tk.X, padx=12, pady=4)
-            for name in names:
+            card, body = _ui_card(w, group, {"fill": "x", "padx": 18, "pady": (0, 10)})
+            for c in range(3):
+                body.grid_columnconfigure(c, weight=1, uniform="qbtn")
+            for i, name in enumerate(names):
                 text = self.meta.get("buttons", {}).get(name, _pretty(name))
-                b = tk.Button(lf, text=text, bg="#333333", fg="#ededed", activebackground="#4b4b4b",
-                              activeforeground="#ffffff", relief=tk.FLAT, font=("Segoe UI", 9),
-                              command=lambda n=name: self.tap_button(n))
-                b.pack(side=tk.LEFT, padx=4, pady=6)
+                b = RoundButton(body, text, lambda n=name: self.tap_button(n), bg=CARD_BG,
+                                width=215, height=34, wrap=195)
+                if name not in self.available:
+                    b.set_enabled(False)
+                b.grid(row=i // 3, column=i % 3, sticky="ew", padx=4, pady=4)
 
     def open_big_screen(self):
         w, new = self._toplevel("bigscreen", "MPC Live Screen (1280x800)", "1280x800")
@@ -3370,24 +3657,21 @@ class App:
             self._obs_url = "http://localhost:%d/obs" % actual
             threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2},
                              daemon=True).start()
-        w, new = self._toplevel("obs", "OBS output", "690x390")
+        w, new = self._toplevel("obs", "OBS output", "760x540")
         if not new:
             return
-        tk.Label(w, text="MPC Virtual Controller in OBS", bg=BG, fg=ACCENT,
-                 font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
-        tk.Label(w, text="In OBS: Sources \u2192 + \u2192 Browser, paste one of these URLs. Keep MPC Virtual Controller open.\n"
-                         "The controller view includes the buttons, pads/LEDs and the click trail when enabled in Settings.\n"
-                         "Audio: with MPC LINK AUDIO running on hakai, tick Control audio via OBS in the Browser source.",
-                 bg=BG, fg=DIM, justify=tk.LEFT, font=("Segoe UI", 9)).pack(anchor="w", padx=12, pady=(0, 8))
+        self._dialog_header(w, "Streaming output", "OBS browser source",
+                            "In OBS: Sources \u2192 + \u2192 Browser, then paste one of these URLs. Keep MPC Virtual Controller open.")
 
         def add_url_row(title, url, hint):
-            tk.Label(w, text=title, bg=BG, fg=FG, font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=12, pady=(4, 0))
-            row = tk.Frame(w, bg=BG)
-            row.pack(fill=tk.X, padx=12, pady=(1, 0))
+            card, body = _ui_card(w, None, {"fill": "x", "padx": 18, "pady": (0, 10)})
+            tk.Label(body, text=title, bg=CARD_BG, fg=FG,
+                     font=("Segoe UI", 10, "bold")).pack(anchor="w")
+            row = tk.Frame(body, bg=CARD_BG)
+            row.pack(fill=tk.X, pady=(6, 4))
             var = tk.StringVar(value=url)
-            ent = tk.Entry(row, textvariable=var, width=56, font=("Consolas", 10),
-                           bg="#1b1b1b", fg=FG, insertbackground=FG, relief=tk.FLAT)
-            ent.pack(side=tk.LEFT, padx=(0, 8))
+            ent = _ui_entry(row, var, width=54, font=("Consolas", 10))
+            ent.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=5, padx=(0, 8))
 
             def copy_it():
                 try:
@@ -3397,19 +3681,25 @@ class App:
                 except Exception as e:
                     self.set_status("Clipboard failed: %s" % e, error=True)
 
-            tk.Button(row, text="Copy", command=copy_it, bg="#333333", fg="#ededed",
-                      activebackground="#4b4b4b", activeforeground="#ffffff", relief=tk.FLAT,
-                      font=("Segoe UI", 9)).pack(side=tk.LEFT)
-            tk.Label(w, text=hint, bg=BG, fg=DIM, font=("Segoe UI", 8)).pack(anchor="w", padx=12, pady=(0, 4))
+            RoundButton(row, "Copy", copy_it, accent=True, bg=CARD_BG,
+                        width=82, height=31).pack(side=tk.LEFT)
+            tk.Label(body, text=hint, bg=CARD_BG, fg=MUTED,
+                     font=("Segoe UI", 8)).pack(anchor="w")
 
         base = self._obs_url or ""
-        add_url_row("Full controller view (buttons + LEDs + click trail)", base,
-                    "Use 1280 x 800 in the Browser source (the window is scaled to fit); audio: none.")
-        add_url_row("Clean MPC screen only (1280 x 800)", base + "?view=screen",
-                    "Same clean screen stream as before; useful for full-screen OBS layouts.")
+        add_url_row("Full controller view", base,
+                    "Buttons, pads/LEDs, live screen and click trail. Use 1280 x 800 in the Browser source.")
+        add_url_row("Clean MPC screen only", base + "?view=screen",
+                    "The clean 1280 x 800 screen stream, with no panel or trail overlay.")
+
+        card, body = _ui_card(w, "Sound", {"fill": "x", "padx": 18, "pady": (0, 10)})
+        tk.Label(body, text="With MPC LINK AUDIO running on hakai, tick Control audio via OBS in the Browser source.\n"
+                            "On first use allow linkaudio-rx through Windows Firewall. Without a Link Audio sender the page is silent.",
+                 bg=CARD_BG, fg=DIM, justify=tk.LEFT, font=("Segoe UI", 9)).pack(anchor="w")
         bf = tk.Frame(w, bg=BG)
-        bf.pack(anchor="e", padx=12, pady=(12, 10))
-        tk.Button(bf, text="Close", command=lambda: self._close_popup("obs", w), font=("Segoe UI", 9)).pack()
+        bf.pack(anchor="e", padx=18, pady=(4, 14))
+        RoundButton(bf, "Close", lambda: self._close_popup("obs", w), primary=True,
+                    bg=BG, width=110, height=32).pack()
 
     def toggle_expander(self):
         self.set_layout("square" if self.layout_mode == "wide" else "wide")
@@ -3467,48 +3757,77 @@ class App:
                 self._update_screen_photo()
 
     def open_settings(self):
-        w, new = self._toplevel("settings", "Settings", "550x610")
+        w, new = self._toplevel("settings", "Settings", "660x790")
         if not new:
             return
         for child in w.winfo_children():
             child.destroy()
         cfg = load_config()
-        tk.Label(w, text="MPC address (IP or hostname):", bg=BG, fg=FG,
-                 font=("Segoe UI", 10)).pack(anchor="w", padx=14, pady=(14, 4))
-        host_var = tk.StringVar(value=cfg.get("host", self.conn.host))
-        ent = tk.Entry(w, textvariable=host_var, width=32, font=("Segoe UI", 10))
-        ent.pack(anchor="w", padx=14)
-        tk.Label(w, text="Applied on the next start (current connection stays open).",
-                 bg=BG, fg=DIM, font=("Segoe UI", 8)).pack(anchor="w", padx=14, pady=(2, 10))
+        self._dialog_header(w, "Application", "Settings",
+                            "Connection, panel skin, and click-trail layers. Changes are saved in config.json.")
+        footer = tk.Frame(w, bg=BG)
+        footer.pack(side=tk.BOTTOM, fill=tk.X, padx=18, pady=(8, 14))
 
-        tk.Label(w, text="Panel skin:", bg=BG, fg=FG, font=("Segoe UI", 10)).pack(
-            anchor="w", padx=14, pady=(6, 4))
+        # ---- Connection card
+        card, body = _ui_card(w, "Connection", {"fill": "x", "padx": 18, "pady": (0, 10)})
+        tk.Label(body, text="MPC address (IP or hostname)", bg=CARD_BG, fg=FG,
+                 font=("Segoe UI", 9)).pack(anchor="w")
+        host_var = tk.StringVar(value=cfg.get("host", self.conn.host))
+        ent = _ui_entry(body, host_var, width=36)
+        ent.pack(fill=tk.X, pady=(6, 4), ipady=5)
+        tk.Label(body, text="Applied on the next start (the current connection stays open).",
+                 bg=CARD_BG, fg=MUTED, font=("Segoe UI", 8)).pack(anchor="w")
+
+        # ---- Panel skin card
+        card, body = _ui_card(w, "Panel skin", {"fill": "x", "padx": 18, "pady": (0, 10)})
         skin_var = tk.StringVar(value=self.skin_key)
-        grid = tk.Frame(w, bg=BG)
-        grid.pack(anchor="w", padx=14, pady=(0, 2))
         swatches = {"red": "#a51e25", "blue": "#1e4aa8", "gold": "#b98d3a",
                     "black": "#2b2c2f", "renaissance": "#d6d4cb", "colorblind": "#1f273a"}
+        grid = tk.Frame(body, bg=CARD_BG)
+        grid.pack(fill=tk.X)
+        grid.grid_columnconfigure(0, weight=1, uniform="skin")
+        grid.grid_columnconfigure(1, weight=1, uniform="skin")
+        skin_cards = {}
+
+        def paint_skin_cards():
+            chosen = skin_var.get()
+            for k, (f, cv, lbl) in skin_cards.items():
+                sel = (k == chosen)
+                col = "#20242b" if sel else CARD_BG
+                f.configure(bg=col, highlightbackground=(ACCENT if sel else CARD_EDGE))
+                cv.configure(bg=col)
+                lbl.configure(bg=col, fg=("#ffffff" if sel else BTN_FG))
+
         for idx, key in enumerate(SKIN_ORDER):
-            cell = tk.Frame(grid, bg=BG)
-            cell.grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, 18), pady=2)
-            sw = tk.Frame(cell, bg=swatches.get(key, "#444"), width=14, height=14,
-                          highlightthickness=1, highlightbackground="#777")
-            sw.pack(side=tk.LEFT, padx=(0, 5))
-            sw.pack_propagate(False)
+            cell = tk.Frame(grid, bg=CARD_BG, highlightthickness=1,
+                            highlightbackground=CARD_EDGE, cursor="hand2")
+            cell.grid(row=idx // 2, column=idx % 2, sticky="ew", padx=4, pady=3)
+            cv = tk.Canvas(cell, width=24, height=24, bg=CARD_BG,
+                           highlightthickness=0, bd=0, cursor="hand2")
+            cv.pack(side=tk.LEFT, padx=(9, 8), pady=6)
+            cv.create_oval(3, 3, 21, 21, fill=swatches.get(key, "#444"),
+                           outline="#888888", width=1)
+            lbl = tk.Label(cell, text=SKINS[key]["name"], bg=CARD_BG, fg=BTN_FG,
+                           font=("Segoe UI", 9), anchor="w", cursor="hand2")
+            lbl.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+
             def pick(k=key):
                 skin_var.set(k)
+                paint_skin_cards()
                 self.apply_skin(k)
                 self.set_status("Skin: %s" % SKINS[k]["name"])
-            tk.Radiobutton(cell, text=SKINS[key]["name"], variable=skin_var, value=key,
-                           command=pick, bg=BG, fg=FG, selectcolor="#333333",
-                           activebackground=BG, activeforeground=FG,
-                           font=("Segoe UI", 9)).pack(side=tk.LEFT)
-        tk.Label(w, text="Skins apply immediately and are saved to config.json.",
-                 bg=BG, fg=DIM, font=("Segoe UI", 8)).pack(anchor="w", padx=14, pady=(4, 0))
 
-        tf = tk.LabelFrame(w, text="Click trail (shown in the app and the OBS controller view)",
-                           bg=BG, fg=FG, font=("Segoe UI", 9, "bold"))
-        tf.pack(fill=tk.X, padx=14, pady=(12, 4))
+            for part in (cell, cv, lbl):
+                part.bind("<ButtonPress-1>", lambda e, p=pick: p())
+            skin_cards[key] = (cell, cv, lbl)
+        paint_skin_cards()
+        tk.Label(body, text="Skins apply immediately and are saved to config.json.",
+                 bg=CARD_BG, fg=MUTED, font=("Segoe UI", 8)).pack(anchor="w", pady=(4, 0))
+
+        # ---- Click trail card
+        card, body = _ui_card(w, "Click trail", {"fill": "x", "padx": 18, "pady": (0, 10)})
+        tk.Label(body, text="Shown in the app and in the OBS controller view.",
+                 bg=CARD_BG, fg=MUTED, font=("Segoe UI", 8)).pack(anchor="w", pady=(0, 4))
         trail_var = tk.BooleanVar(value=self.trail_enabled)
         trail_screen_var = tk.BooleanVar(value=self.trail_screen)
         trail_controls_var = tk.BooleanVar(value=self.trail_controls)
@@ -3527,7 +3846,10 @@ class App:
             save_config(c)
             self.set_status("Click trail: %s" % ("on" if self.trail_enabled else "off"))
 
-        swatches = {}
+        RoundCheck(body, "Enable trail", trail_var, trail_changed, bg=CARD_BG).pack(anchor="w", pady=(0, 4))
+        tk.Frame(body, bg=CARD_EDGE, height=1).pack(fill=tk.X, pady=(2, 5))
+
+        swatch_labels = {}
 
         def save_trail_colors():
             c = load_config()
@@ -3538,7 +3860,7 @@ class App:
 
         def set_trail_color(key, color):
             self.trail_colors[key] = color
-            sw = swatches.get(key)
+            sw = swatch_labels.get(key)
             if sw is not None:
                 try:
                     sw.configure(bg=color)
@@ -3555,7 +3877,7 @@ class App:
         def apply_palette(palette):
             for k in ("screen", "controls", "hardware"):
                 self.trail_colors[k] = palette[k]
-                sw = swatches.get(k)
+                sw = swatch_labels.get(k)
                 if sw is not None:
                     try:
                         sw.configure(bg=palette[k])
@@ -3564,38 +3886,29 @@ class App:
             save_trail_colors()
             self.set_status("Trail colours: %s" % ("colorblind-friendly" if palette is COLORBLIND_TRAIL_COLORS else "default"))
 
-        row = tk.Frame(tf, bg=BG)
-        row.pack(anchor="w", fill=tk.X, padx=8, pady=1)
-        tk.Checkbutton(row, text="Enable trail", variable=trail_var, command=trail_changed,
-                       bg=BG, fg=FG, selectcolor="#333333", activebackground=BG,
-                       activeforeground=FG, anchor="w", font=("Segoe UI", 9)).pack(side=tk.LEFT)
         for text, var, key, label in (
                 ("Computer touch trail (MPC touchscreen)", trail_screen_var, "screen", "screen"),
                 ("Human touch trail (buttons, pads, knobs, dial)", trail_controls_var, "controls", "panel"),
                 ("MPC direct touch trail (real hardware controls)", trail_hardware_var, "hardware", "hardware")):
-            row = tk.Frame(tf, bg=BG)
-            row.pack(anchor="w", fill=tk.X, padx=8, pady=1)
-            tk.Checkbutton(row, text=text, variable=var, command=trail_changed,
-                           bg=BG, fg=FG, selectcolor="#333333", activebackground=BG,
-                           activeforeground=FG, anchor="w", font=("Segoe UI", 9)).pack(side=tk.LEFT)
-            sw = tk.Label(row, text="", width=3, bg=self.trail_colors[key],
-                          relief=tk.SUNKEN, bd=1)
-            sw.pack(side=tk.LEFT, padx=(8, 4))
-            swatches[key] = sw
-            tk.Button(row, text="Colour...", command=lambda k=key, t=label: pick_trail_color(k, t),
-                      bg="#333333", fg="#e8e8e8", activebackground="#4b4b4b",
-                      activeforeground="#ffffff", relief=tk.FLAT, font=("Segoe UI", 8),
-                      padx=6, pady=0).pack(side=tk.LEFT)
-        tk.Label(tf, text="Colours are saved in config.json. Hardware trail reads physical controls via the add-in.",
-                 bg=BG, fg=DIM, font=("Segoe UI", 8)).pack(anchor="w", padx=8, pady=(3, 2))
-        pal_row = tk.Frame(tf, bg=BG)
-        pal_row.pack(anchor="w", padx=8, pady=(0, 6))
-        tk.Button(pal_row, text="Colorblind palette", command=lambda: apply_palette(COLORBLIND_TRAIL_COLORS),
-                  bg="#333333", fg="#e8e8e8", activebackground="#4b4b4b", activeforeground="#ffffff",
-                  relief=tk.FLAT, font=("Segoe UI", 8), padx=6, pady=1).pack(side=tk.LEFT)
-        tk.Button(pal_row, text="Default colours", command=lambda: apply_palette(DEFAULT_TRAIL_COLORS),
-                  bg="#333333", fg="#e8e8e8", activebackground="#4b4b4b", activeforeground="#ffffff",
-                  relief=tk.FLAT, font=("Segoe UI", 8), padx=6, pady=1).pack(side=tk.LEFT, padx=(4, 0))
+            row = tk.Frame(body, bg=CARD_BG)
+            row.pack(fill=tk.X, pady=2)
+            RoundCheck(row, text, var, trail_changed, bg=CARD_BG).pack(side=tk.LEFT)
+            RoundButton(row, "Colour...", lambda k=key, t=label: pick_trail_color(k, t),
+                        bg=CARD_BG, width=88, height=26, pad=10, min_width=60).pack(side=tk.RIGHT)
+            sw = tk.Label(row, text="", width=4, bg=self.trail_colors[key],
+                          highlightthickness=1, highlightbackground="#6a7380", bd=0,
+                          cursor="hand2")
+            sw.pack(side=tk.RIGHT, padx=(0, 8))
+            sw.bind("<ButtonPress-1>", lambda e, k=key, t=label: pick_trail_color(k, t))
+            swatch_labels[key] = sw
+        tk.Label(body, text="Colours save to config.json. Hardware trail reads physical controls via the add-in.",
+                 bg=CARD_BG, fg=MUTED, font=("Segoe UI", 8)).pack(anchor="w", pady=(5, 5))
+        pal_row = tk.Frame(body, bg=CARD_BG)
+        pal_row.pack(anchor="w")
+        RoundButton(pal_row, "Colorblind palette", lambda: apply_palette(COLORBLIND_TRAIL_COLORS),
+                    bg=CARD_BG, height=26).pack(side=tk.LEFT)
+        RoundButton(pal_row, "Default colours", lambda: apply_palette(DEFAULT_TRAIL_COLORS),
+                    bg=CARD_BG, height=26).pack(side=tk.LEFT, padx=(8, 0))
 
         def save():
             new_host = host_var.get().strip()
@@ -3617,44 +3930,47 @@ class App:
                 self.set_status("Settings saved")
             self._close_popup("settings", w)
 
-        bf = tk.Frame(w, bg=BG)
-        bf.pack(anchor="e", padx=14, pady=(14, 10))
-        tk.Button(bf, text="Save", command=save, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=4)
-        tk.Button(bf, text="Close", command=lambda: self._close_popup("settings", w),
-                  font=("Segoe UI", 9)).pack(side=tk.LEFT)
+        RoundButton(footer, "Save", save, primary=True, bg=BG, width=108, height=32).pack(side=tk.RIGHT)
+        RoundButton(footer, "Close", lambda: self._close_popup("settings", w),
+                    bg=BG, width=96, height=32).pack(side=tk.RIGHT, padx=(0, 8))
 
     def open_diagnostics(self):
-        w, new = self._toplevel("diag", "MPC diagnostics", "880x640")
+        w, new = self._toplevel("diag", "MPC diagnostics", "940x700")
         if not new:
             return
-        parent = tk.Frame(w, bg=BG)
-        parent.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
-        tk.Label(parent, text="Q-LINK / CONTROL DIAGNOSTICS", bg=BG, fg=ACCENT,
-                 font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        tk.Label(parent, text="Capture records the MPC's raw control-surface stream (notes + controllers). To test Q-Links:\n"
-                              "1) click Start capture  2) keep hands off ~4 s  3) turn each Q-Link knob slowly, e.g. 10 clicks\n"
-                              "clockwise then 10 back  4) touch each Q-Link knob lightly  5) wait for the capture to finish.",
-                 bg=BG, fg=DIM, justify=tk.LEFT, font=("Segoe UI", 9)).pack(anchor="w", pady=(4, 8))
-        row = tk.Frame(parent, bg=BG)
+        self._dialog_header(w, "Connection tools", "Diagnostics",
+                            "Capture raw control-surface events from the MPC and inspect connection health.")
+        card, body = _ui_card(w, "Capture", {"fill": "x", "padx": 18, "pady": (0, 10)})
+        tk.Label(body, text="Capture records notes and controllers from the MPC control surface. To test Q-Links:\n"
+                            "1) click Start capture   2) keep hands off ~4 s   3) turn each Q-Link knob slowly, e.g. 10 clicks\n"
+                            "clockwise then 10 back   4) touch each Q-Link knob lightly   5) wait for the capture to finish.",
+                 bg=CARD_BG, fg=DIM, justify=tk.LEFT, font=("Segoe UI", 9)).pack(anchor="w", pady=(0, 8))
+        row = tk.Frame(body, bg=CARD_BG)
         row.pack(fill=tk.X)
-        tk.Label(row, text="Duration (s):", bg=BG, fg=FG).pack(side=tk.LEFT)
+        tk.Label(row, text="Duration (s)", bg=CARD_BG, fg=FG,
+                 font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 6))
         self._diag_dur_var = tk.StringVar(value="15")
-        tk.Entry(row, textvariable=self._diag_dur_var, width=4, bg="#2a2a2a", fg=FG,
-                 insertbackground=FG, relief=tk.FLAT).pack(side=tk.LEFT, padx=(4, 10))
-        self._diag_capture_btn = tk.Button(row, text="Start capture", bg=ACCENT, fg="#ffffff",
-                                           activebackground="#ff9310", activeforeground="#ffffff",
-                                           relief=tk.FLAT, command=self.start_capture)
-        self._diag_capture_btn.pack(side=tk.LEFT, padx=4)
-        tk.Button(row, text="SSH health report", bg="#333333", fg="#ededed", activebackground="#4b4b4b",
-                  activeforeground="#ffffff", relief=tk.FLAT, command=self.health_report).pack(side=tk.LEFT, padx=4)
-        tk.Button(row, text="Upload buttons profile", bg="#333333", fg="#ededed", activebackground="#4b4b4b",
-                  activeforeground="#ffffff", relief=tk.FLAT, command=self.upload_profile).pack(side=tk.LEFT, padx=4)
-        self._diag_text = tk.Text(parent, bg="#111111", fg="#d8d8d8", insertbackground=FG,
-                                  relief=tk.FLAT, wrap=tk.WORD, font=("Consolas", 9), height=12)
-        vs = tk.Scrollbar(parent, orient=tk.VERTICAL, command=self._diag_text.yview)
+        dur = _ui_entry(row, self._diag_dur_var, width=4, font=("Segoe UI", 10))
+        dur.pack(side=tk.LEFT, ipady=4, padx=(0, 12))
+        self._diag_capture_btn = RoundButton(row, "Start capture", self.start_capture, primary=True,
+                                             bg=CARD_BG, width=140, height=32)
+        self._diag_capture_btn.pack(side=tk.LEFT, padx=(0, 6))
+        RoundButton(row, "SSH health report", self.health_report, bg=CARD_BG,
+                    height=32).pack(side=tk.LEFT, padx=(0, 6))
+        RoundButton(row, "Upload buttons profile", self.upload_profile, bg=CARD_BG,
+                    height=32).pack(side=tk.LEFT)
+
+        card, body = _ui_card(w, "Output", {"fill": "both", "expand": True, "padx": 18, "pady": (0, 14)})
+        text_wrap = tk.Frame(body, bg=CARD_BG)
+        text_wrap.pack(fill=tk.BOTH, expand=True)
+        self._diag_text = tk.Text(text_wrap, bg=FIELD_BG, fg="#d8d8d8", insertbackground=FG,
+                                  relief=tk.FLAT, wrap=tk.WORD, font=("Consolas", 9), height=12,
+                                  highlightthickness=1, highlightbackground=CARD_EDGE, bd=0,
+                                  padx=10, pady=8)
+        vs = DarkScrollbar(text_wrap, command=self._diag_text.yview, width=14, bg=FIELD_BG)
         self._diag_text.configure(yscrollcommand=vs.set)
-        self._diag_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, pady=(10, 0))
-        vs.pack(side=tk.RIGHT, fill=tk.Y, pady=(10, 0))
+        self._diag_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        vs.pack(side=tk.RIGHT, fill=tk.Y, padx=(6, 0))
         self._diag_show("Captures are saved in %s\n" % CAPTURE_DIR)
 
     def _diag_show(self, text, save_prefix=None):
@@ -3683,13 +3999,13 @@ class App:
         except Exception:
             sec = 15
         if self._diag_capture_btn is not None:
-            self._diag_capture_btn.configure(state=tk.DISABLED)
+            self._diag_capture_btn.set_enabled(False)
         self.set_status("Listening to MPC controls for %d s - turn Q-Links now..." % sec)
         self._diag_show("Listening for %d s... turn the Q-Link knobs slowly, touch them, press a few buttons." % sec)
 
         def done(text, err):
             if self._diag_capture_btn is not None:
-                self._diag_capture_btn.configure(state=tk.NORMAL)
+                self._diag_capture_btn.set_enabled(True)
             if err is not None:
                 self._diag_show("Capture failed: %s" % err)
                 self.set_status("Capture failed: %s" % err, error=True)
@@ -3810,8 +4126,14 @@ def connect_mpc(root, conn):
             note.attributes("-topmost", True)
         except Exception:
             pass
-        tk.Label(note, text="Loading MPC add-ins...\nThe MPC app is restarting; this can take up to a minute.",
-                 bg=BG, fg=FG, font=("Segoe UI", 10), padx=22, pady=18).pack()
+        box = tk.Frame(note, bg=CARD_BG, highlightbackground=CARD_EDGE, highlightthickness=1)
+        box.pack(padx=16, pady=16)
+        tk.Label(box, text="LOADING ADD-INS", bg=CARD_BG, fg=ACCENT,
+                 font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=18, pady=(14, 0))
+        tk.Label(box, text="Connecting to the MPC...", bg=CARD_BG, fg=FG,
+                 font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=18, pady=(2, 0))
+        tk.Label(box, text="The MPC app is restarting; this can take up to a minute.",
+                 bg=CARD_BG, fg=DIM, font=("Segoe UI", 9)).pack(anchor="w", padx=18, pady=(4, 14))
         try:
             note.update_idletasks()
             note.update()
