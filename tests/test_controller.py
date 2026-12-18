@@ -206,6 +206,13 @@ class DiscoveryAndAddinTests(unittest.TestCase):
              mock.patch.object(m, "_probe_mpc_host", side_effect=lambda h: (h, "mpc-one") if h == "10.9.8.7" else None):
             self.assertEqual(m.discover_mpcs(), [("10.9.8.7", "mpc-one")])
 
+    def test_trail_color_validation(self):
+        self.assertEqual(m._trail_color("#AbCdEf", "#000000"), "#abcdef")
+        self.assertEqual(m._trail_color("red", "#2fd8ff"), "#2fd8ff")
+        self.assertEqual(m._trail_color(None, "#ffffff"), "#ffffff")
+        self.assertIn("colorblind", m.SKINS)
+        self.assertIn("colorblind", m.SKIN_ORDER)
+
     def test_parse_button_listen(self):
         text = ("3 message(s) from the device's controls in 1000 ms:\n"
                 "ch1 note  52 down vel 127  = MAIN\n"

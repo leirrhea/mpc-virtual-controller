@@ -35,7 +35,7 @@ import urllib.parse
 import urllib.request
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
-from tkinter import messagebox
+from tkinter import colorchooser, messagebox
 
 try:
     from PIL import Image, ImageDraw, ImageFont, ImageTk
@@ -146,8 +146,34 @@ SKINS = {
         "label": (52, 54, 58),
         "housing": ((96, 114, 130), (72, 88, 102), (44, 56, 66)),
     },
+    "colorblind": {
+        "name": "Colorblind-friendly (High Contrast)",
+        "top": (31, 39, 58), "bottom": (12, 17, 28), "outline": (185, 200, 225),
+        "inner": (92, 155, 245), "shadow": (4, 6, 12),
+        "ring": (28, 42, 70), "ring_outline": (180, 195, 220),
+        "label": (255, 236, 150),
+        "housing": ((36, 42, 54), (10, 13, 20), (140, 155, 180)),
+    },
 }
-SKIN_ORDER = ("red", "blue", "gold", "black", "renaissance")
+SKIN_ORDER = ("red", "blue", "gold", "black", "renaissance", "colorblind")
+
+DEFAULT_TRAIL_COLORS = {
+    "screen": "#2fd8ff",      # computer touch on the MPC touchscreen
+    "controls": "#ffb000",    # human clicks on the virtual panel
+    "hardware": "#7dff6a",    # physical MPC controls
+}
+COLORBLIND_TRAIL_COLORS = {
+    "screen": "#4da3ff",      # blue
+    "controls": "#ffb000",    # amber
+    "hardware": "#ffffff",    # white (no red/green hue reliance)
+}
+
+
+def _trail_color(value, default):
+    """Validate a #RRGGBB trail colour; fall back to the default."""
+    if isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value.strip()):
+        return value.strip().lower()
+    return default
 
 DESIGN_W, DESIGN_H = 1000, 968            # default square faceplate design size (layouts set self.design_w/h)
 SCREEN_RECT = (33.4, 80.4, 616.5, 385.3)   # square-layout screen area (defaults; runtime uses self.screen_rect)
@@ -1128,6 +1154,11 @@ class App:
         self.trail_screen = bool(_cfg.get("trail_screen", True))
         self.trail_controls = bool(_cfg.get("trail_controls", True))
         self.trail_hardware = bool(_cfg.get("trail_hardware", True))
+        self.trail_colors = {
+            "screen": _trail_color(_cfg.get("trail_color_screen"), DEFAULT_TRAIL_COLORS["screen"]),
+            "controls": _trail_color(_cfg.get("trail_color_controls"), DEFAULT_TRAIL_COLORS["controls"]),
+            "hardware": _trail_color(_cfg.get("trail_color_hardware"), DEFAULT_TRAIL_COLORS["hardware"]),
+        }
         self._trail_seq = 0
         self._trail_last = None
         self._local_action_times = {}
@@ -2560,15 +2591,15 @@ class App:
         if kind == "screen":
             if not self.trail_screen:
                 return
-            color = "#2fd8ff"
+            color = self.trail_colors["screen"]
         elif kind == "hardware":
             if not self.trail_hardware:
                 return
-            color = "#7dff6a"
+            color = self.trail_colors["hardware"]
         else:
             if not self.trail_controls:
                 return
-            color = "#ffb000"
+            color = self.trail_colors["controls"]
         now = time.monotonic()
         if self._trail_last:
             lt, lx, ly, lk = self._trail_last
@@ -3093,7 +3124,7 @@ class App:
                 self._update_screen_photo()
 
     def open_settings(self):
-        w, new = self._toplevel("settings", "Settings", "520x520")
+        w, new = self._toplevel("settings", "Settings", "550x610")
         if not new:
             return
         for child in w.winfo_children():
@@ -3113,7 +3144,7 @@ class App:
         grid = tk.Frame(w, bg=BG)
         grid.pack(anchor="w", padx=14, pady=(0, 2))
         swatches = {"red": "#a51e25", "blue": "#1e4aa8", "gold": "#b98d3a",
-                    "black": "#2b2c2f", "renaissance": "#d6d4cb"}
+                    "black": "#2b2c2f", "renaissance": "#d6d4cb", "colorblind": "#1f273a"}
         for idx, key in enumerate(SKIN_ORDER):
             cell = tk.Frame(grid, bg=BG)
             cell.grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, 18), pady=2)
@@ -3153,16 +3184,75 @@ class App:
             save_config(c)
             self.set_status("Click trail: %s" % ("on" if self.trail_enabled else "off"))
 
-        for text, var in (("Enable trail", trail_var),
-                          ("Computer touch trail (MPC touchscreen)", trail_screen_var),
-                          ("Human touch trail (buttons, pads, knobs, dial)", trail_controls_var),
-                          ("MPC direct touch trail (real hardware controls)", trail_hardware_var)):
-            tk.Checkbutton(tf, text=text, variable=var, command=trail_changed,
+        swatches = {}
+
+        def save_trail_colors():
+            c = load_config()
+            c["trail_color_screen"] = self.trail_colors["screen"]
+            c["trail_color_controls"] = self.trail_colors["controls"]
+            c["trail_color_hardware"] = self.trail_colors["hardware"]
+            save_config(c)
+
+        def set_trail_color(key, color):
+            self.trail_colors[key] = color
+            sw = swatches.get(key)
+            if sw is not None:
+                try:
+                    sw.configure(bg=color)
+                except Exception:
+                    pass
+            save_trail_colors()
+
+        def pick_trail_color(key, label):
+            res = colorchooser.askcolor(color=self.trail_colors[key],
+                                        title="Trail colour - " + label, parent=w)
+            if res and res[1]:
+                set_trail_color(key, res[1].lower())
+
+        def apply_palette(palette):
+            for k in ("screen", "controls", "hardware"):
+                self.trail_colors[k] = palette[k]
+                sw = swatches.get(k)
+                if sw is not None:
+                    try:
+                        sw.configure(bg=palette[k])
+                    except Exception:
+                        pass
+            save_trail_colors()
+            self.set_status("Trail colours: %s" % ("colorblind-friendly" if palette is COLORBLIND_TRAIL_COLORS else "default"))
+
+        row = tk.Frame(tf, bg=BG)
+        row.pack(anchor="w", fill=tk.X, padx=8, pady=1)
+        tk.Checkbutton(row, text="Enable trail", variable=trail_var, command=trail_changed,
+                       bg=BG, fg=FG, selectcolor="#333333", activebackground=BG,
+                       activeforeground=FG, anchor="w", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+        for text, var, key, label in (
+                ("Computer touch trail (MPC touchscreen)", trail_screen_var, "screen", "screen"),
+                ("Human touch trail (buttons, pads, knobs, dial)", trail_controls_var, "controls", "panel"),
+                ("MPC direct touch trail (real hardware controls)", trail_hardware_var, "hardware", "hardware")):
+            row = tk.Frame(tf, bg=BG)
+            row.pack(anchor="w", fill=tk.X, padx=8, pady=1)
+            tk.Checkbutton(row, text=text, variable=var, command=trail_changed,
                            bg=BG, fg=FG, selectcolor="#333333", activebackground=BG,
-                           activeforeground=FG, anchor="w", font=("Segoe UI", 9)).pack(
-                anchor="w", padx=8, pady=1)
-        tk.Label(tf, text="Cyan = screen; amber = panel clicks; green = physical MPC controls (read via the add-in).",
-                 bg=BG, fg=DIM, font=("Segoe UI", 8)).pack(anchor="w", padx=8, pady=(2, 6))
+                           activeforeground=FG, anchor="w", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+            sw = tk.Label(row, text="", width=3, bg=self.trail_colors[key],
+                          relief=tk.SUNKEN, bd=1)
+            sw.pack(side=tk.LEFT, padx=(8, 4))
+            swatches[key] = sw
+            tk.Button(row, text="Colour...", command=lambda k=key, t=label: pick_trail_color(k, t),
+                      bg="#333333", fg="#e8e8e8", activebackground="#4b4b4b",
+                      activeforeground="#ffffff", relief=tk.FLAT, font=("Segoe UI", 8),
+                      padx=6, pady=0).pack(side=tk.LEFT)
+        tk.Label(tf, text="Colours are saved in config.json. Hardware trail reads physical controls via the add-in.",
+                 bg=BG, fg=DIM, font=("Segoe UI", 8)).pack(anchor="w", padx=8, pady=(3, 2))
+        pal_row = tk.Frame(tf, bg=BG)
+        pal_row.pack(anchor="w", padx=8, pady=(0, 6))
+        tk.Button(pal_row, text="Colorblind palette", command=lambda: apply_palette(COLORBLIND_TRAIL_COLORS),
+                  bg="#333333", fg="#e8e8e8", activebackground="#4b4b4b", activeforeground="#ffffff",
+                  relief=tk.FLAT, font=("Segoe UI", 8), padx=6, pady=1).pack(side=tk.LEFT)
+        tk.Button(pal_row, text="Default colours", command=lambda: apply_palette(DEFAULT_TRAIL_COLORS),
+                  bg="#333333", fg="#e8e8e8", activebackground="#4b4b4b", activeforeground="#ffffff",
+                  relief=tk.FLAT, font=("Segoe UI", 8), padx=6, pady=1).pack(side=tk.LEFT, padx=(4, 0))
 
         def save():
             new_host = host_var.get().strip()
@@ -3174,6 +3264,9 @@ class App:
             c["trail_screen"] = self.trail_screen
             c["trail_controls"] = self.trail_controls
             c["trail_hardware"] = self.trail_hardware
+            c["trail_color_screen"] = self.trail_colors["screen"]
+            c["trail_color_controls"] = self.trail_colors["controls"]
+            c["trail_color_hardware"] = self.trail_colors["hardware"]
             save_config(c)
             if new_host and new_host != self.conn.host:
                 self.set_status("Settings saved - new MPC address applies on next start")

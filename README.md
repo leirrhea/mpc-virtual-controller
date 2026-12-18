@@ -71,7 +71,9 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   add-in's `button_listen`). Marks fade after about a second and are visible both in
   the app window and in the OBS full-controller view. The hardware layer only covers
   the control surface; direct touches on the MPC's own touchscreen are not reported
-  by the add-in. The app cannot tell a human mouse click from an automated click at
+  by the add-in. Each trail colour is customizable in Settings (swatch + Colour...) and saved in
+  `config.json`; a one-click **Colorblind palette** sets blue / amber / white.
+  The app cannot tell a human mouse click from an automated click at
   OS level; the screen/panel split is by zone.
 - Settings (host address, skin, click trail options), Diagnostics (health report,
   button capture, profile upload), full button list and Q-Link modes windows.
@@ -138,7 +140,7 @@ Covers the usbmon binary/hex USB-MIDI parser (multi-pad 64-byte URBs, split SysE
 bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the button
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
-button-listener parsing. 24 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+button-listener parsing. 25 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).
