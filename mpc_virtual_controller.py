@@ -2223,6 +2223,8 @@ class App:
         }
         self._trail_seq = 0
         self._trail_last = None
+        self._trail_anims = []
+        self._trail_tick_job = None
         self._local_action_times = {}
         self._hw_trail_last = {}
         self._hw_fast_last = {}
@@ -3741,7 +3743,7 @@ class App:
             pass
 
     def _add_trail(self, x, y, kind):
-        """Draw a short-lived click/touch ring on the panel (visible in the app and OBS controller view)."""
+        """Start an inward-collapsing click/touch cue on the panel (app and OBS view)."""
         if not self.trail_enabled:
             return
         if kind == "screen":
@@ -3765,15 +3767,61 @@ class App:
         self._trail_seq += 1
         tag = "trail%d" % self._trail_seq
         try:
-            r = 11
-            self.canvas.create_oval(x - r, y - r, x + r, y + r, outline=color, width=2,
-                                    tags=("trail", tag))
-            self.canvas.create_oval(x - 3, y - 3, x + 3, y + 3, fill=color, outline="",
-                                    tags=("trail", tag))
+            scale = max(0.8, min(1.8, self._scale or 1.0))
+            r0 = 26.0 * scale
+            rd0 = max(3.0, 4.2 * scale)
+            w0 = max(2.0, 3.0 * scale)
+            ring = self.canvas.create_oval(x - r0, y - r0, x + r0, y + r0,
+                                           outline=color, width=int(round(w0)),
+                                           tags=("trail", tag))
+            dot = self.canvas.create_oval(x - rd0, y - rd0, x + rd0, y + rd0,
+                                          fill=color, outline="",
+                                          tags=("trail", tag))
             self.canvas.tag_raise("trail")
-            self.root.after(1100, lambda t=tag: self.canvas.delete(t))
+            self._trail_anims.append({"ring": ring, "dot": dot, "x": x, "y": y,
+                                      "r0": r0, "rd0": rd0, "w0": w0, "tag": tag,
+                                      "t0": now, "dur": 0.60})
+            if self._trail_tick_job is None and not self._closing:
+                self._trail_tick_job = self.root.after(16, self._trail_tick)
         except Exception:
             pass
+
+    def _trail_tick(self):
+        """Animate active trail cues: collapse big -> small, then remove."""
+        self._trail_tick_job = None
+        now = time.monotonic()
+        keep = []
+        for a in getattr(self, "_trail_anims", []):
+            t = (now - a["t0"]) / a["dur"]
+            if t >= 1.0:
+                try:
+                    self.canvas.delete(a["tag"])
+                except Exception:
+                    pass
+                continue
+            t = max(0.0, t)
+            ease = 1.0 - t
+            r = max(1.0, a["r0"] * (ease ** 1.25))
+            rd = a["rd0"] * (ease ** 1.6)
+            w = max(1.0, a["w0"] * (0.35 + 0.65 * ease))
+            try:
+                x, y = a["x"], a["y"]
+                self.canvas.coords(a["ring"], x - r, y - r, x + r, y + r)
+                self.canvas.itemconfigure(a["ring"], width=max(1, int(round(w))))
+                if rd >= 0.6:
+                    self.canvas.coords(a["dot"], x - rd, y - rd, x + rd, y + rd)
+                    self.canvas.itemconfigure(a["dot"], state="normal")
+                else:
+                    self.canvas.itemconfigure(a["dot"], state="hidden")
+                keep.append(a)
+            except Exception:
+                pass
+        self._trail_anims = keep
+        if keep and not self._closing:
+            try:
+                self._trail_tick_job = self.root.after(16, self._trail_tick)
+            except Exception:
+                self._trail_tick_job = None
 
     def _canvas_press(self, event):
         bxby = self._canvas_base_xy(event)

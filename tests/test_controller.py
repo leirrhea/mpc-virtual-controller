@@ -9,6 +9,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 import urllib.request
@@ -487,6 +488,84 @@ class AudioAndToolbarTests(unittest.TestCase):
             self.assertEqual(fr.subs, 0)
         finally:
             p.close()
+
+    def test_trail_animation_restarts_big_and_collapses(self):
+        class FakeCanvas:
+            def __init__(self):
+                self.items = {}
+                self.next_id = 1
+                self.deleted = []
+
+            def create_oval(self, *coords, **kw):
+                i = self.next_id
+                self.next_id += 1
+                self.items[i] = dict(kw, coords=coords, state=kw.get("state", "normal"))
+                return i
+
+            def tag_raise(self, tag):
+                pass
+
+            def coords(self, i, *coords):
+                self.items[i]["coords"] = coords
+
+            def itemconfigure(self, i, **kw):
+                self.items[i].update(kw)
+
+            def delete(self, tag):
+                self.deleted.append(tag)
+
+        class FakeRoot:
+            def after(self, ms, fn):
+                return 1
+
+        class Dummy:
+            pass
+
+        app = Dummy()
+        app.trail_enabled = True
+        app.trail_screen = True
+        app.trail_controls = True
+        app.trail_hardware = True
+        app.trail_colors = dict(m.DEFAULT_TRAIL_COLORS)
+        app._trail_last = None
+        app._trail_seq = 0
+        app._trail_anims = []
+        app._trail_tick_job = None
+        app._closing = False
+        app._scale = 1.0
+        app.canvas = FakeCanvas()
+        app.root = FakeRoot()
+
+        m.App._add_trail(app, 100, 100, "hardware")
+        self.assertEqual(len(app._trail_anims), 1)
+        ring1 = app._trail_anims[0]["ring"]
+        start_box = app.canvas.items[ring1]["coords"]
+        start_w = start_box[2] - start_box[0]
+        self.assertGreater(start_w, 40)
+
+        # A new press on the same spot after the 40 ms dedupe restarts at full size.
+        app._trail_last = (time.monotonic() - 0.1, 100, 100, "hardware")
+        m.App._add_trail(app, 100, 100, "hardware")
+        self.assertEqual(len(app._trail_anims), 2)
+        ring2 = app._trail_anims[1]["ring"]
+        box2 = app.canvas.items[ring2]["coords"]
+        self.assertAlmostEqual(box2[2] - box2[0], start_w)
+
+        now = time.monotonic()
+        for a in app._trail_anims:
+            a["t0"] = now - 0.30
+        m.App._trail_tick(app)
+        mid_box = app.canvas.items[ring1]["coords"]
+        mid_w = mid_box[2] - mid_box[0]
+        self.assertLess(mid_w, start_w)
+        self.assertGreater(mid_w, 0)
+        self.assertEqual(len(app._trail_anims), 2)
+
+        for a in app._trail_anims:
+            a["t0"] = now - 0.70
+        m.App._trail_tick(app)
+        self.assertEqual(app._trail_anims, [])
+        self.assertEqual(len(app.canvas.deleted), 2)
 
     def test_expander_button_label_tracks_layout(self):
         class FakeButton:

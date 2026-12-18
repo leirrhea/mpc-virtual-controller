@@ -87,8 +87,10 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   pads, knobs and data dial used on the MPC, green, read live from the control
   surface's USB-MIDI bulk IN stream by `usbmon_reader`, with the add-in's
   `button_listen` as a fallback). The USB tap draws the hardware marker within
-  tens of milliseconds, instead of waiting for the add-in's 1 s listen batch. Marks fade after about a second and are visible both in
-  the app window and in the OBS full-controller view. The hardware layer only covers
+  tens of milliseconds, instead of waiting for the add-in's 1 s listen batch. Every mark
+  starts as a large ring that collapses inward to a small dot and disappears over ~0.6 s,
+  so repeated presses in the same spot are clearly visible again. Trails are visible both
+  in the app window and in the OBS full-controller view. The hardware layer only covers
   the control surface; direct touches on the MPC's own touchscreen are not reported
   by the add-in. Each trail colour is customizable in Settings (swatch + Colour...) and saved in
   `config.json`; a one-click **Colorblind palette** sets blue / amber / white.
@@ -168,7 +170,7 @@ Covers the usbmon binary/hex USB-MIDI parser (multi-pad 64-byte URBs, split SysE
 bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the button
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
-button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle and expander button labels. 32 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation and expander button labels. 33 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).
