@@ -217,6 +217,14 @@ class DiscoveryAndAddinTests(unittest.TestCase):
         self.assertIn("colorblind", m.SKINS)
         self.assertIn("colorblind", m.SKIN_ORDER)
 
+    def test_link_audio_pick_channel(self):
+        pick = m.LinkAudioReceiver.pick_channel
+        self.assertEqual(pick([("a", "Other", "Main"), ("b", "Akai MPC", "MPC Main")]), "b")
+        self.assertEqual(pick([("a", "Other", "Other"), ("b", "Someone", "MPC Main")]), "b")
+        self.assertEqual(pick([("a", "Someone", "Synth")]), "a")
+        self.assertEqual(pick([]), "")
+        self.assertTrue(m.linkaudio_helper_source() is None or os.path.exists(m.linkaudio_helper_source()))
+
     def test_parse_button_listen(self):
         text = ("3 message(s) from the device's controls in 1000 ms:\n"
                 "ch1 note  52 down vel 127  = MAIN\n"
@@ -262,6 +270,9 @@ class DiscoveryAndAddinTests(unittest.TestCase):
         try:
             html = urllib.request.urlopen("http://127.0.0.1:%d/obs" % port, timeout=5).read().decode()
             self.assertIn("/stream", html)
+            self.assertIn("/linkaudio.js", html)
+            js = urllib.request.urlopen("http://127.0.0.1:%d/linkaudio.js" % port, timeout=5).read().decode()
+            self.assertIn("MPCAudio", js)
             html_screen = urllib.request.urlopen("http://127.0.0.1:%d/obs?view=screen" % port, timeout=5).read().decode()
             self.assertIn("/stream?view=screen", html_screen)
             resp = urllib.request.urlopen("http://127.0.0.1:%d/stream?view=screen" % port, timeout=5)

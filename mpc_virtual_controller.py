@@ -16,6 +16,7 @@ import base64
 import collections
 import ctypes
 import datetime
+import hashlib
 import http.server
 import io
 import json
@@ -763,6 +764,209 @@ def capture_window_client(hwnd):
         return None
 
 
+def linkaudio_helper_source():
+    """Path of the bundled Link Audio receiver executable (built from third_party/linkaudio)."""
+    if getattr(sys, "frozen", False):
+        p = os.path.join(_BUNDLE, "linkaudio-rx.exe")
+        if os.path.exists(p):
+            return p
+    p = os.path.join(HERE, "third_party", "linkaudio", "bin", "linkaudio-rx.exe")
+    return p if os.path.exists(p) else None
+
+
+def linkaudio_helper_path():
+    """Stable path for linkaudio-rx.exe (same path each run, so Windows Firewall asks once)."""
+    src = linkaudio_helper_source()
+    if not src:
+        return None
+    if not getattr(sys, "frozen", False):
+        return src
+    try:
+        blob = open(src, "rb").read()
+        digest = hashlib.sha256(blob).hexdigest()[:8]
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.cache")
+        folder = os.path.join(base, "MPC Virtual Controller")
+        os.makedirs(folder, exist_ok=True)
+        dst = os.path.join(folder, "linkaudio-rx.exe")
+        try:
+            if os.path.exists(dst) and open(dst, "rb").read() == blob:
+                return dst
+            with open(dst, "wb") as f:
+                f.write(blob)
+            return dst
+        except OSError:
+            alt = os.path.join(folder, "linkaudio-rx-%s.exe" % digest)
+            if not os.path.exists(alt):
+                with open(alt, "wb") as f:
+                    f.write(blob)
+            return alt
+    except Exception:
+        return None
+
+
+class LinkAudioReceiver:
+    """Run linkaudio-rx (GPL helper) and fan its PCM records out to local /audio/stream clients."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._subs = set()
+        self._proc = None
+        self._stop = False
+        self._channels = []
+        self._current = ""
+        self.peers = 0
+        self.source = ""
+        self.rate = 0
+        self.nch = 0
+        self.last_audio = 0.0
+
+    @staticmethod
+    def pick_channel(channels):
+        """Pick MPC Main from Akai MPC, else a channel with Main in its name, else the first."""
+        for c in channels:
+            if "akai" in c[1].lower() and "mpc" in c[2].lower():
+                return c[0]
+        for c in channels:
+            if "main" in c[2].lower():
+                return c[0]
+        return channels[0][0] if channels else ""
+
+    def subscribe(self):
+        q = queue.Queue(maxsize=1500)
+        with self._lock:
+            self._subs.add(q)
+            self._ensure_started_locked()
+        return q
+
+    def unsubscribe(self, q):
+        with self._lock:
+            self._subs.discard(q)
+
+    def status(self):
+        with self._lock:
+            return {"running": self._proc is not None and self._proc.poll() is None,
+                    "peers": self.peers, "source": self.source, "channels": len(self._channels),
+                    "rate": self.rate, "nch": self.nch}
+
+    def _ensure_started_locked(self):
+        if self._proc is not None and self._proc.poll() is None:
+            return
+        exe = linkaudio_helper_path()
+        if not exe:
+            return
+        try:
+            p = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, creationflags=_no_window())
+        except Exception:
+            return
+        self._proc = p
+        self._current = ""
+        threading.Thread(target=self._read_status, args=(p,), daemon=True).start()
+        threading.Thread(target=self._read_audio, args=(p,), daemon=True).start()
+
+    def _send(self, p, line):
+        try:
+            p.stdin.write((line + "\n").encode("ascii"))
+            p.stdin.flush()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _read_exact(f, n):
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = f.read(n - len(buf))
+            if not chunk:
+                return None
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def _read_status(self, p):
+        in_list = False
+        chans = []
+        while not self._stop:
+            raw = p.stderr.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8", "replace").strip()
+            if line.startswith("peers "):
+                try:
+                    self.peers = int(line.split(None, 1)[1])
+                except Exception:
+                    pass
+            elif line == "chs":
+                in_list = True
+                chans = []
+            elif in_list and line.startswith("ch "):
+                parts = line[3:].split("\t")
+                if len(parts) >= 3:
+                    chans.append((parts[0].strip(), parts[1].strip(), parts[2].strip()))
+            elif line == "end":
+                in_list = False
+                self._channels = chans
+                pick = self.pick_channel(chans)
+                if pick and pick != self._current:
+                    self._current = pick
+                    self._send(p, "sub " + pick)
+                    self.source = next(("%s - %s" % (c[1], c[2]) for c in chans if c[0] == pick), pick)
+                elif not pick and self._current:
+                    self._current = ""
+                    self.source = ""
+                    self._send(p, "off")
+            elif line.startswith("sub "):
+                self._current = line[4:].strip()
+
+    def _read_audio(self, p):
+        out = p.stdout
+        while not self._stop:
+            hdr = self._read_exact(out, 16)
+            if hdr is None:
+                break
+            if hdr[0:2] != b"LA":
+                continue
+            nch = hdr[2]
+            frames = struct.unpack_from("<H", hdr, 4)[0]
+            rate = struct.unpack_from("<I", hdr, 8)[0]
+            size = nch * frames * 2
+            if size > 4 * 1024 * 1024:
+                break
+            payload = self._read_exact(out, size) if size else b""
+            if payload is None:
+                break
+            rec = hdr + payload
+            with self._lock:
+                self.rate, self.nch = rate, nch
+                self.last_audio = time.monotonic()
+                subs = list(self._subs)
+            for q in subs:
+                try:
+                    q.put_nowait(rec)
+                except queue.Full:
+                    try:
+                        q.get_nowait()
+                        q.put_nowait(rec)
+                    except Exception:
+                        pass
+
+    def close(self):
+        self._stop = True
+        p = self._proc
+        self._proc = None
+        if p is not None:
+            try:
+                self._send(p, "quit")
+            except Exception:
+                pass
+            try:
+                p.terminate()
+                p.wait(timeout=2)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+
+
 def make_obs_server(app, port=OBS_PORT):
     """Local HTTP server for OBS Browser Source.
 
@@ -785,7 +989,12 @@ def make_obs_server(app, port=OBS_PORT):
                         "<title>MPC Virtual Controller - OBS</title>"
                         "<style>html,body{margin:0;background:#000;width:100%;height:100%;overflow:hidden}"
                         "img{display:block;width:100vw;height:100vh;object-fit:contain}</style>"
-                        "</head><body><img src='{STREAM}' alt='MPC Virtual Controller'></body></html>"
+                        "</head><body><img src='{STREAM}' alt='MPC Virtual Controller'>"
+                        "<script src='/linkaudio.js'></script>"
+                        "<script>(function(){var a=null;function start(){if(a)return;a=new MPCAudio({volume:1});a.start();}"
+                        "window.addEventListener('load',function(){try{start();}catch(e){}setTimeout(start,600);});"
+                        "window.addEventListener('pointerdown',function(){try{start();}catch(e){}});"
+                        "})();</script></body></html>"
                         ).replace("{STREAM}", stream_url).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -793,6 +1002,43 @@ def make_obs_server(app, port=OBS_PORT):
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(body)
+                return
+            if path == "/linkaudio.js":
+                try:
+                    body = open(_res("linkaudio.js"), "rb").read()
+                except Exception:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if path == "/audio/stream":
+                audio = getattr(app, "audio", None)
+                if audio is None:
+                    self.send_error(503)
+                    return
+                q = audio.subscribe()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                try:
+                    while not app._closing:
+                        try:
+                            rec = q.get(timeout=1.0)
+                        except queue.Empty:
+                            continue
+                        self.wfile.write(rec)
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                finally:
+                    audio.unsubscribe(q)
                 return
             if path == "/stream":
                 self.send_response(200)
@@ -1186,6 +1432,7 @@ class App:
         self._obs_png = None
         self._obs_server = None
         self._obs_url = None
+        self.audio = LinkAudioReceiver()
         self._obs_capture_lock = threading.Lock()
         self._top_hwnd = None
 
@@ -3037,7 +3284,8 @@ class App:
         tk.Label(w, text="MPC Virtual Controller in OBS", bg=BG, fg=ACCENT,
                  font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
         tk.Label(w, text="In OBS: Sources \u2192 + \u2192 Browser, paste one of these URLs. Keep MPC Virtual Controller open.\n"
-                         "The controller view includes the buttons, pads/LEDs and the click trail when enabled in Settings.",
+                         "The controller view includes the buttons, pads/LEDs and the click trail when enabled in Settings.\n"
+                         "Audio: with MPC LINK AUDIO running on hakai, tick Control audio via OBS in the Browser source.",
                  bg=BG, fg=DIM, justify=tk.LEFT, font=("Segoe UI", 9)).pack(anchor="w", padx=12, pady=(0, 8))
 
         def add_url_row(title, url, hint):
@@ -3439,6 +3687,10 @@ class App:
                 self._obs_server.shutdown()
                 self._obs_server.server_close()
                 self._obs_server = None
+        except Exception:
+            pass
+        try:
+            self.audio.close()
         except Exception:
             pass
         try:

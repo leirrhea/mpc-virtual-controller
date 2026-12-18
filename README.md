@@ -57,13 +57,18 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   restarts the MPC app. It does this automatically only when the MPC app has just
   started (< 240 s); otherwise it asks first, because restarting drops unsaved work.
 - **HAKAI runtime:** the loader detects HAKAI's preload drop-in and builds a HAKAI-safe one: `mpc_remote_addin.so` first, HAKAI libs after, and **`hakai_driver.so` excluded** (that driver intercepts the Private button port and breaks MPC One+ hardware buttons; observed 2026-12-18).
-- **OBS output:** the `OBS` toolbar button starts a local browser-source page, picture
-  only (no audio):
+- **OBS output:** the `OBS` toolbar button starts a local browser-source page
+  (picture, plus MPC audio when Link Audio is available):
   - `http://localhost:6721/obs` — full controller view (panel buttons, pads/LEDs,
     live screen and the click trail when enabled);
   - `http://localhost:6721/obs?view=screen` — clean 1280×800 MPC screen only.
   If port 6721 is busy the dialog shows the next free port. `--obs` opens the same
   dialog/server at launch.
+  **Sound:** the `/obs` page plays the MPC audio through Web Audio. On the MPC, run
+  HAKAI and enable **MPC LINK AUDIO**; the app bundles the separate GPL `linkaudio-rx`
+  receiver, auto-selects the `MPC Main` channel, and the OBS Browser source must have
+  **Control audio via OBS** ticked. On first use allow `linkaudio-rx` through Windows
+  Firewall. Without a Link Audio sender the page stays silent.
 - **Click trail for demos/OBS:** Settings → *Click trail* adds an `Enable trail`
   switch with three independent layers: **Computer touch trail** (MPC touchscreen
   clicks/drags, cyan), **Human touch trail** (buttons, pads, knobs and data dial
@@ -141,7 +146,7 @@ Covers the usbmon binary/hex USB-MIDI parser (multi-pad 64-byte URBs, split SysE
 bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the button
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
-button-listener parsing. 25 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+button-listener parsing and Link Audio channel selection. 26 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).
@@ -167,6 +172,7 @@ mock network (the build VM is behind NAT, not on the MPC's LAN).
 - **inmusic-software/mpc-sdk** controller-mode MIDI docs/maps: used to build
   `buttons.conf` (MPC One+ button notes and LED CC numbers; see `buttons.conf`).
 - Linux **usbmon** binary API for pad-colour/LED state reading.
+- **linkaudio-rx** (separate GPL-2.0-or-later helper, source in `third_party/linkaudio/`) and **linkaudio.js** from MPC TOOLS (MIT): Link Audio receiver / Web Audio playback.
 - Python, Tcl/Tk, Pillow (bundled in the exe) and PyInstaller (build tool).
 - App code, panel design, protocol work and the usbmon helper: **Leirrhea / Diogo Leiria**.
 
@@ -182,8 +188,8 @@ See `THIRD_PARTY.txt` and `LICENSE` (MIT).
   runs; pads start dark until reported. Unknown button LEDs stay unlit. The MPC
   only lights pads used by the current sequence/program; very short pad flashes
   are mirrored as they arrive.
-- OBS output carries the MPC screen picture only (no audio); no Link Audio receiver
-  is bundled.
+- OBS sound requires HAKAI's **MPC LINK AUDIO** sender on the MPC and network access
+  for Link Audio multicast; without it the OBS page is silent.
 - First-run discovery scans the PC's local /24 networks; if the MPC is routed through
   another subnet/VPN, type its address manually (or pass `--host`).
 - The screen stream costs about 2.5% of one MPC CPU core while the window is open

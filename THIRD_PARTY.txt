@@ -7,6 +7,11 @@ Bundled in the executable (built with PyInstaller --onefile --windowed):
 - Pillow (HPND License)
 - PyInstaller bootloader (GPLv2 with the PyInstaller exception; this app is
   MIT-licensed, see LICENSE)
+- linkaudio-rx (GPL-2.0-or-later, separate executable built with the Ableton Link
+  SDK; source and licence in third_party/linkaudio/) - receives HAKAI MPC LINK AUDIO
+  over Link Audio and feeds the OBS page
+- linkaudio.js from MPC TOOLS by PotentialBreakfast (MIT) - Web Audio player used by
+  the OBS page
 
 Not bundled - required on the MPC or used as reference:
 - mpc-addin-remote by jacob-sabella (MIT) - the on-device HTTP control API and
