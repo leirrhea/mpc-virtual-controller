@@ -124,6 +124,7 @@ class UsbMidiParsingTests(unittest.TestCase):
         app = DummyApp()
         app.pad_colors = {1: (0, 0, 0), 2: (0, 0, 0)}
         app._set_qlink_bank = lambda bank: None
+        app._update_pads = lambda changed=None: None
         calls = []
         app._queue_pad_color = lambda pid, rgb: calls.append((pid, rgb))
         m.App._handle_usbmon_events(app, [("pads", [(1, 127, 0, 0), (2, 0, 0, 0)])])
@@ -210,11 +211,27 @@ class UsbMidiParsingTests(unittest.TestCase):
 
 class ColourAndNameTests(unittest.TestCase):
     def test_pad_rgb_bright(self):
-        self.assertEqual(m.pad_rgb_bright((38, 38, 0)), (255, 255, 0))
-        self.assertEqual(m.pad_rgb_bright((38, 0, 0)), (255, 0, 0))
-        self.assertEqual(m.pad_rgb_bright((0, 0, 0)), (0, 0, 0))
-        self.assertEqual(m.pad_rgb_bright((10, 40, 20)), (64, 255, 128))
-        self.assertEqual(m.pad_rgb_bright((19, 19, 0)), (255, 255, 0))
+        self.assertEqual(m.pad_rgb_bright((38, 38, 0), peak=38), (255, 255, 0))
+        self.assertEqual(m.pad_rgb_bright((38, 0, 0), peak=38), (255, 0, 0))
+        self.assertEqual(m.pad_rgb_bright((0, 0, 0), peak=38), (0, 0, 0))
+        self.assertEqual(m.pad_rgb_bright((10, 40, 20), peak=40), (64, 255, 128))
+        # Dim and bright states of the same hue stay visibly different (pad note flashes).
+        self.assertEqual(m.pad_rgb_bright((8, 8, 0), peak=18), (113, 113, 0))
+        self.assertEqual(m.pad_rgb_bright((18, 18, 0), peak=18), (255, 255, 0))
+        self.assertEqual(m.pad_rgb_bright((19, 19, 0), peak=38), (128, 128, 0))
+        self.assertNotEqual(m.pad_rgb_bright((8, 8, 0), peak=18),
+                            m.pad_rgb_bright((18, 18, 0), peak=18))
+
+    def test_pad_peak_tracks_brightest_state(self):
+        old = m._PAD_PEAK
+        try:
+            m.pad_reset_peak()
+            self.assertFalse(m.pad_note_peak((8, 8, 0)))
+            self.assertTrue(m.pad_note_peak((38, 0, 0)))
+            self.assertFalse(m.pad_note_peak((19, 19, 0)))
+            self.assertEqual(m._PAD_PEAK, 38.0)
+        finally:
+            m._PAD_PEAK = old
 
     def test_led_colour_values(self):
         self.assertIsNone(m.led_colour(0))

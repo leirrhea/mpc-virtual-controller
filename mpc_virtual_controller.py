@@ -2093,16 +2093,44 @@ def _ellipse(d, cx, cy, r, fill=None, outline=None, width=1):
 _PAD_TILE_CACHE = {}
 
 
-def pad_rgb_bright(rgb):
-    """The MPC sends pad LED colours at the user's LED-brightness level (e.g. 38,38,0 = dim yellow).
-    The app shows LEDs at full brightness: scale the colour so its largest channel is 255,
-    keeping the hue; an all-zero colour stays off."""
+PAD_PEAK_FLOOR = 18.0
+_PAD_PEAK = PAD_PEAK_FLOOR
+
+
+def pad_reset_peak():
+    global _PAD_PEAK
+    _PAD_PEAK = PAD_PEAK_FLOOR
+
+
+def pad_note_peak(rgb):
+    """Track the brightest pad channel seen so dim/bright note pulses keep their ratio."""
+    global _PAD_PEAK
+    try:
+        m = max(float(c) for c in rgb)
+    except Exception:
+        return False
+    if m > _PAD_PEAK:
+        _PAD_PEAK = m
+        return True
+    return False
+
+
+def pad_rgb_bright(rgb, peak=None):
+    """Map an MPC pad LED colour to display RGB while preserving its brightness level.
+
+    The MPC sends raw 0..127 colours scaled by its LED-brightness setting; the app stores
+    them 0..255. Normalising every state to full brightness hid note flashes (dim yellow
+    4,4,0 and bright yellow 9,9,0 looked identical). Scale relative to the brightest
+    channel seen (at least PAD_PEAK_FLOOR), so active/flash states stay bright and dim
+    rests become visibly dimmer while keeping the hue."""
     r, g, b = (max(0, min(255, int(c))) for c in rgb)
     m = max(r, g, b)
     if m <= 0:
         return (0, 0, 0)
-    scale = 255.0 / m
-    return (min(255, int(round(r * scale))), min(255, int(round(g * scale))),
+    ref = max(float(peak if peak is not None else _PAD_PEAK), float(m), 1.0)
+    scale = 255.0 / ref
+    return (min(255, int(round(r * scale))),
+            min(255, int(round(g * scale))),
             min(255, int(round(b * scale))))
 
 
@@ -2880,13 +2908,16 @@ class App:
         return (self._ox + x * self._scale, self._oy + y * self._scale)
 
     def _load_pad_colors(self):
+        pad_reset_peak()
         try:
             with open(PAD_STATE_PATH, encoding="utf-8") as f:
                 data = json.load(f)
             for k, v in data.items():
                 pid = int(k)
                 if 1 <= pid <= 16 and isinstance(v, list) and len(v) == 3:
-                    self.pad_colors[pid] = tuple(max(0, min(255, int(c))) for c in v)
+                    rgb = tuple(max(0, min(255, int(c))) for c in v)
+                    self.pad_colors[pid] = rgb
+                    pad_note_peak(rgb)
         except Exception:
             pass
 
@@ -3316,6 +3347,7 @@ class App:
                            min(255, int(round(b * 255 / 127.0))))
                     if self.pad_colors.get(pid) != rgb:
                         self.pad_colors[pid] = rgb
+                        pad_note_peak(rgb)
                         pads_changed = True
         if bank:
             self._set_qlink_bank(bank)
@@ -3379,6 +3411,7 @@ class App:
 
     def _handle_usbmon_events(self, events):
         leds_changed = False
+        peak_changed = False
         for e in events:
             if e[0] == "bank":
                 self._set_qlink_bank(e[1])
@@ -3393,12 +3426,16 @@ class App:
                     rgb = (min(255, int(round(r * 255 / 127.0))),
                            min(255, int(round(g * 255 / 127.0))),
                            min(255, int(round(b * 255 / 127.0))))
+                    if pad_note_peak(rgb):
+                        peak_changed = True
                     self._queue_pad_color(pid, rgb)
             elif e[0] == "hw":
                 kind, number, channel, value = e[1], e[2], e[3], e[4]
                 name = getattr(self, "hw_msg_map", {}).get((kind, number, channel), "")
                 if name:
                     self._trigger_hardware_trail(name, fast=True)
+        if peak_changed:
+            self._update_pads()
         if leds_changed:
             self._save_button_leds()
             self._layout_button_leds()

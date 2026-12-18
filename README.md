@@ -84,7 +84,10 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   changed, coalesces disk state writes, and the UI poll runs at ~60 Hz, so pad flashes
   during fast note playback track the MPC instead of rebuilding all 16 pads per event.
   Each transient pad flash is held visible for at least 45 ms even when the MPC's on/off
-  USB updates arrive together or in one SSH burst.
+  USB updates arrive together or in one SSH burst. Pad colours also preserve LED
+  brightness now: instead of normalising every state to full brightness (which made a
+  dim pad and its note flash look identical), the display scales relative to the
+  brightest channel seen so dim rests and bright flashes stay visibly different.
 - **Macros:** the `Macros` toolbar button opens the macro editor. `Record` captures
   actions made in the app window (buttons/pads, latched holds, Q-Link turns, data dial
   and screen touches) with their pauses; `Stop recording` saves the sequence to
@@ -186,7 +189,7 @@ Covers the usbmon binary/hex USB-MIDI parser (multi-pad 64-byte URBs, split SysE
 bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the button
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
-button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback and expander button labels. 39 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling and expander button labels. 40 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).
