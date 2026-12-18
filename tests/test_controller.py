@@ -182,6 +182,10 @@ class DiscoveryAndAddinTests(unittest.TestCase):
         self.assertIn(":1A40 00000000:0000 0A", forced)
         self.assertIn("systemctl restart acvs", forced)
         self.assertIn("99-mpc-virtual-controller-addins.conf", forced)
+        # HAKAI: remote add-in first, hakai_driver.so filtered out of the preload
+        self.assertIn("*hakai_driver.so*", forced)
+        self.assertIn('CL="$A/remote/mpc_remote_addin.so${HKF:+:$HKF}"', forced)
+        self.assertIn("zzz-mpc-virtual-controller-addins.conf", forced)
 
     def test_check_or_load_addin_uses_ssh(self):
         fake = types.SimpleNamespace(stdout="running\n", stderr="", returncode=0)

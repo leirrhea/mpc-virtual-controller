@@ -56,6 +56,7 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   after a power-on, the app loads it through a temporary `/run` service drop-in and
   restarts the MPC app. It does this automatically only when the MPC app has just
   started (< 240 s); otherwise it asks first, because restarting drops unsaved work.
+- **HAKAI runtime:** the loader detects HAKAI's preload drop-in and builds a HAKAI-safe one: `mpc_remote_addin.so` first, HAKAI libs after, and **`hakai_driver.so` excluded** (that driver intercepts the Private button port and breaks MPC One+ hardware buttons; observed 2026-12-18).
 - **OBS output:** the `OBS` toolbar button starts a local browser-source page, picture
   only (no audio):
   - `http://localhost:6721/obs` — full controller view (panel buttons, pads/LEDs,

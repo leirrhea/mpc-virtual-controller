@@ -427,8 +427,10 @@ def addin_load_script(force=False):
     """Shell script run on the MPC to check/load the add-in.
 
     Adapted from PotentialBreakfast/mpc-tools addins.go (MIT): on stock firmware a temporary
-    /run drop-in adds the add-ins to LD_PRELOAD and restarts the MPC app; on hakai firmware it
-    keeps the hakai preload. Without force it only restarts the app when it started < 240 s ago.
+    /run drop-in adds the add-ins to LD_PRELOAD and restarts the MPC app. On hakai firmware the
+    remote add-in is put first and hakai_driver.so is left out: that driver intercepts the
+    Private button port and breaks the MPC One+ hardware buttons (observed 2026-12-18).
+    Without force it only restarts the app when it started < 240 s ago.
     """
     age_check = ""
     if not force:
@@ -442,17 +444,18 @@ def addin_load_script(force=False):
         'if up; then echo running; exit 0; fi; '
         'A=/data/mpc-addins; [ -f $A/remote/mpc_remote_addin.so ] || { echo noaddin; exit 0; }; '
         + age_check +
-        'L=$(grep -h \'^Environment=LD_PRELOAD=\' /etc/systemd/system/acvs.service.d/90-mpc-addins.conf 2>/dev/null | tail -n 1 | cut -d= -f3-); '
-        'if [ -z "$L" ]; then for f in filebrowser/mpc_filebrowser_addin.so remote/mpc_remote_addin.so skipback/libmpc_skipback.so; do '
-        '[ -f $A/$f ] && L="$L${L:+:}$A/$f"; done; fi; '
         'D=/run/systemd/system/acvs.service.d; mkdir -p $D; '
         'if [ -e /run/hakai-gen1/lib/hakai_driver.so ] || ls /run/systemd/system/acvs.service.d/zz-hakai*.conf >/dev/null 2>&1; then '
         'H=$(ls /run/systemd/system/acvs.service.d/zz-hakai*.conf 2>/dev/null | head -n 1); HK=""; '
         'if [ -n "$H" ] && [ -f "$H" ]; then HK=$(grep -h \'^Environment=LD_PRELOAD=\' "$H" 2>/dev/null | tail -n 1 | cut -d= -f3-); fi; '
-        'if [ -n "$HK" ]; then CL="$HK:$L"; else CL="$L"; fi; '
-        'rm -f $D/99-mpc-virtual-controller-addins.conf; '
+        'HKF=""; OLDIFS=$IFS; IFS=:; for p in $HK; do case "$p" in *hakai_driver.so*) ;; *) HKF="${HKF:+$HKF:}$p";; esac; done; IFS=$OLDIFS; '
+        'CL="$A/remote/mpc_remote_addin.so${HKF:+:$HKF}"; '
+        'rm -f $D/99-mpc-virtual-controller-addins.conf $D/zzz-test-nodriver.conf; '
         'printf \'[Service]\\nEnvironment=LD_PRELOAD=%s\\n\' "$CL" > $D/zzz-mpc-virtual-controller-addins.conf; '
-        'else E=$(grep \'^ExecStart=\' $(systemctl show acvs -p FragmentPath --value) | tail -n 1); '
+        'else L=$(grep -h \'^Environment=LD_PRELOAD=\' /etc/systemd/system/acvs.service.d/90-mpc-addins.conf 2>/dev/null | tail -n 1 | cut -d= -f3-); '
+        'if [ -z "$L" ]; then for f in filebrowser/mpc_filebrowser_addin.so remote/mpc_remote_addin.so skipback/libmpc_skipback.so; do '
+        '[ -f $A/$f ] && L="$L${L:+:}$A/$f"; done; fi; '
+        'E=$(grep \'^ExecStart=\' $(systemctl show acvs -p FragmentPath --value) | tail -n 1); '
         'printf \'[Service]\\nExecStart=\\n%s\\nEnvironment=LD_PRELOAD=%s\\n\' "$E" "$L" > $D/99-mpc-virtual-controller-addins.conf; fi; '
         'systemctl daemon-reload; systemctl restart acvs; '
         'i=0; while [ $i -lt 45 ]; do up && break; sleep 2; i=$((i+1)); done; '
