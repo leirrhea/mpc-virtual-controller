@@ -180,6 +180,37 @@ COLORBLIND_TRAIL_COLORS = {
 }
 
 
+def _work_area(root=None):
+    """Desktop work area in pixels (excludes the Windows taskbar), falling back to the full screen."""
+    try:
+        class _RECT(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                        ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+        r = _RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(r), 0):
+            w, h = r.right - r.left, r.bottom - r.top
+            if w > 0 and h > 0:
+                return r.left, r.top, w, h
+    except Exception:
+        pass
+    if root is not None:
+        return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
+    return 0, 0, 1920, 1080
+
+
+def _main_window_geometry(root, wide=False):
+    """Client size and position centred in the work area, leaving room for the frame/title bar."""
+    wl, wt, ww, wh = _work_area(root)
+    if wide:
+        w, h = min(1900, max(760, ww - 40)), min(920, max(640, wh - 90))
+    else:
+        w, h = min(1120, max(760, ww - 40)), min(1040, max(680, wh - 70))
+    outer_w, outer_h = w + 16, h + 34
+    x = wl + max(0, (ww - outer_w) // 2)
+    y = wt + max(0, (wh - outer_h) // 2)
+    return "%dx%d+%d+%d" % (w, h, x, y)
+
+
 def _trail_color(value, default):
     """Validate a #RRGGBB trail colour; fall back to the default."""
     if isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value.strip()):
@@ -316,8 +347,9 @@ def ask_host(root, current=""):
     except Exception:
         pass
     W, H = 540, 530
-    sw, sh = dlg.winfo_screenwidth(), dlg.winfo_screenheight()
-    dlg.geometry("%dx%d+%d+%d" % (W, H, max(0, (sw - W) // 2), max(0, (sh - H) // 3)))
+    wl, wt, ww, wh = _work_area(dlg)
+    dlg.geometry("%dx%d+%d+%d" % (W, H, wl + max(0, (ww - W) // 2),
+                                   wt + max(0, (wh - H - 34) // 3)))
     head = tk.Frame(dlg, bg=BG)
     head.pack(fill=tk.X, padx=20, pady=(18, 12))
     tk.Label(head, text="GET STARTED", bg=BG, fg=ACCENT,
@@ -1763,14 +1795,7 @@ class App:
         except Exception:
             pass
         root.configure(bg=BG)
-        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-        if getattr(self, "layout_mode", "square") == "wide":
-            w = min(1900, sw - 40)
-            h = min(920, sh - 90)
-        else:
-            w = min(1120, sw - 40)
-            h = min(1040, sh - 70)
-        root.geometry("%dx%d+%d+%d" % (w, h, max(0, (sw - w) // 2), max(0, (sh - h) // 2)))
+        root.geometry(_main_window_geometry(root, getattr(self, "layout_mode", "square") == "wide"))
         root.minsize(760, 720)
         root.resizable(True, True)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -3533,13 +3558,13 @@ class App:
             pass
         try:
             size = geometry.split("+", 1)[0]
-            ww, hh = (int(v) for v in size.lower().split("x"))
+            pw, ph = (int(v) for v in size.lower().split("x"))
             rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
             rw, rh = self.root.winfo_width(), self.root.winfo_height()
-            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-            x = max(8, min(sw - ww - 8, rx + (rw - ww) // 2))
-            y = max(8, min(sh - hh - 48, ry + (rh - hh) // 2))
-            w.geometry("%dx%d+%d+%d" % (ww, hh, x, y))
+            wl, wt, ww, wh = _work_area(self.root)
+            x = max(wl + 8, min(wl + ww - pw - 8, rx + (rw - pw) // 2))
+            y = max(wt + 8, min(wt + wh - ph - 42, ry + (rh - ph) // 2))
+            w.geometry("%dx%d+%d+%d" % (pw, ph, x, y))
         except Exception:
             w.geometry(geometry)
         w.protocol("WM_DELETE_WINDOW", lambda k=key, ww=w: self._close_popup(k, ww))
@@ -3718,14 +3743,7 @@ class App:
         self.button_leds = button_leds
         if HAVE_PIL:
             self._panel_base_img = self._render_panel_base()
-        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        if mode == "wide":
-            w = min(1900, sw - 40)
-            h = min(920, sh - 90)
-        else:
-            w = min(1120, sw - 40)
-            h = min(1040, sh - 70)
-        self.root.geometry("%dx%d+%d+%d" % (w, h, max(0, (sw - w) // 2), max(0, (sh - h) // 2)))
+        self.root.geometry(_main_window_geometry(self.root, mode == "wide"))
         try:
             self.root.update_idletasks()
             self._pending_canvas_size = (max(1, self.canvas.winfo_width()), max(1, self.canvas.winfo_height()))

@@ -86,7 +86,8 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   Q-Link modes, Settings and Diagnostics all stay visible.
 - **Redesigned windows:** Settings, OBS output, Diagnostics, the MPC address
   chooser, All buttons and Q-Link modes share card sections, rounded buttons with
-  hover/pressed states, custom checkboxes and dark scrollbars.
+  hover/pressed states, custom checkboxes and dark scrollbars. Windows open centred
+  in the desktop work area so the bottom status bar stays above the Windows taskbar.
 - Settings (host address, skin, click trail options), Diagnostics (health report,
   button capture, profile upload), full button list and Q-Link modes windows.
 - Standalone Windows exe (bundles Python/Tkinter/Pillow); no console window.
