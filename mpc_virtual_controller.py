@@ -72,6 +72,7 @@ LED_STATE_PATH = os.path.join(HERE, "button_leds.json")
 USBMON_REMOTE_PATH = "/data/mpc-addins/remote/usbmon_reader"
 CAPTURE_DIR = os.path.join(HERE, "captures")
 CONFIG_PATH = os.path.join(HERE, "config.json")
+MACROS_PATH = os.path.join(HERE, "macros.json")
 REMOTE_PORT = 6720
 OBS_PORT = 6721
 ADDIN_FRESH_SECONDS = 240
@@ -211,6 +212,20 @@ def _main_window_geometry(root, wide=False):
     return "%dx%d+%d+%d" % (w, h, x, y)
 
 
+_PAD_TRACE_PATH = os.environ.get("MVC_PAD_TRACE")
+
+
+def _pad_trace(msg):
+    path = _PAD_TRACE_PATH
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("%.3f %s\n" % (time.time(), msg))
+    except Exception:
+        pass
+
+
 def _trail_color(value, default):
     """Validate a #RRGGBB trail colour; fall back to the default."""
     if isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value.strip()):
@@ -246,6 +261,37 @@ def save_config(cfg):
     try:
         with open(CONFIG_PATH, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=1)
+    except Exception:
+        pass
+
+
+def load_macros():
+    """Load saved macros (list of {name, loop, steps}) from macros.json."""
+    try:
+        with open(MACROS_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return []
+    items = data.get("macros", []) if isinstance(data, dict) else data
+    out = []
+    if not isinstance(items, list):
+        return out
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            continue
+        steps = []
+        for st in item.get("steps", []):
+            if isinstance(st, dict) and isinstance(st.get("type"), str):
+                steps.append(dict(st))
+        out.append({"name": item["name"], "loop": bool(item.get("loop", False)),
+                    "steps": steps})
+    return out
+
+
+def save_macros(macros):
+    try:
+        with open(MACROS_PATH, "w", encoding="utf-8") as f:
+            json.dump({"macros": macros}, f, indent=1)
     except Exception:
         pass
 
@@ -2199,6 +2245,15 @@ class App:
         self._ql_sent_touch = set()
         self._qlink_active = set()
         self._popups = {}
+        self.macros = load_macros()
+        self.macro_selected = 0
+        self._macro_recording = None
+        self._macro_record_last_t = 0.0
+        self._macro_ui_refresh = None
+        self._macro_playing = False
+        self._macro_play_stop = None
+        self._macro_play_thread = None
+        self._macro_play_text = ""
         self._diag_text = None
         self._diag_capture_btn = None
         self._diag_dur_var = None
@@ -2253,6 +2308,9 @@ class App:
         self._hw_fast_last = {}
         self.pad_colors = {}
         self._pad_save_job = None
+        self._pad_pending = {}
+        self._pad_drawn_at = {}
+        self._pad_pump_jobs = {}
         self._knob_angles = [0.0, 0.0, 0.0, 0.0]
         self._dial_angle = 0.0
         self._screen_touch_down = False
@@ -2571,6 +2629,7 @@ class App:
                           ("Expand", self.toggle_expander),
                           ("Big screen", self.open_big_screen),
                           ("All buttons", self.open_all_buttons),
+                          ("Macros", self.open_macros),
                           ("Q-Link modes", self.open_qlink_modes),
                           ("Settings", self.open_settings),
                           ("Diagnostics", self.open_diagnostics)):
@@ -2584,7 +2643,10 @@ class App:
         self._sync_expander_label()
         self._toolbar_compact = None
         self.root.bind("<Configure>", self._toolbar_configure, add="+")
-        self._apply_toolbar_layout(False)
+        initial_compact = getattr(self, "layout_mode", "square") != "wide"
+        self._apply_toolbar_layout(initial_compact)
+        self._toolbar_compact = initial_compact
+        self.root.after(50, self._toolbar_check_compact)
 
     def _sync_expander_label(self):
         try:
@@ -2596,7 +2658,16 @@ class App:
     def _toolbar_configure(self, event):
         if event.widget is not self.root:
             return
-        compact = event.width < 1050
+        compact = event.width < 1240
+        if compact != self._toolbar_compact:
+            self._toolbar_compact = compact
+            self._apply_toolbar_layout(compact)
+
+    def _toolbar_check_compact(self):
+        try:
+            compact = self.root.winfo_width() < 1240
+        except Exception:
+            return
         if compact != self._toolbar_compact:
             self._toolbar_compact = compact
             self._apply_toolbar_layout(compact)
@@ -2911,6 +2982,53 @@ class App:
     def _flush_save_pad_colors(self):
         self._pad_save_job = None
         self._save_pad_colors()
+
+    PAD_MIN_SHOW = 0.045
+
+    def _queue_pad_color(self, pid, rgb):
+        """Queue a pad colour, keeping each transient flash visible for >=45 ms."""
+        _pad_trace("QUEUE pad=%d rgb=%s" % (pid, rgb))
+        q = self._pad_pending.get(pid)
+        last_target = q[-1] if q else self.pad_colors.get(pid, (0, 0, 0))
+        if rgb == last_target:
+            return
+        if q is None:
+            q = collections.deque()
+            self._pad_pending[pid] = q
+        q.append(rgb)
+        if len(q) > 24:
+            del q[1:-1]  # pathological burst: keep the first flash and the latest state
+        self._pump_pad(pid)
+
+    def _pump_pad(self, pid):
+        q = self._pad_pending.get(pid)
+        if not q:
+            self._pad_pending.pop(pid, None)
+            return
+        now = time.monotonic()
+        last = self._pad_drawn_at.get(pid)
+        if last is None or now - last >= self.PAD_MIN_SHOW:
+            color = q.popleft()
+            self.pad_colors[pid] = color
+            self._pad_drawn_at[pid] = now
+            self._update_pads({pid})
+            _pad_trace("DRAW pad=%d rgb=%s" % (pid, color))
+            self._schedule_save_pad_colors()
+        if q:
+            last = self._pad_drawn_at.get(pid, now)
+            wait = max(0.001, self.PAD_MIN_SHOW - (time.monotonic() - last))
+            if pid not in self._pad_pump_jobs:
+                try:
+                    self._pad_pump_jobs[pid] = self.root.after(
+                        max(1, int(wait * 1000)), lambda p=pid: self._pump_pad_job(p))
+                except Exception:
+                    pass
+        else:
+            self._pad_pending.pop(pid, None)
+
+    def _pump_pad_job(self, pid):
+        self._pad_pump_jobs.pop(pid, None)
+        self._pump_pad(pid)
 
     def _layout_button_leds(self):
         """Draw the lit overlays for buttons whose MPC LED CC state is active (2..7)."""
@@ -3260,7 +3378,6 @@ class App:
             return False
 
     def _handle_usbmon_events(self, events):
-        changed_pids = set()
         leds_changed = False
         for e in events:
             if e[0] == "bank":
@@ -3276,17 +3393,12 @@ class App:
                     rgb = (min(255, int(round(r * 255 / 127.0))),
                            min(255, int(round(g * 255 / 127.0))),
                            min(255, int(round(b * 255 / 127.0))))
-                    if self.pad_colors.get(pid) != rgb:
-                        self.pad_colors[pid] = rgb
-                        changed_pids.add(pid)
+                    self._queue_pad_color(pid, rgb)
             elif e[0] == "hw":
                 kind, number, channel, value = e[1], e[2], e[3], e[4]
                 name = getattr(self, "hw_msg_map", {}).get((kind, number, channel), "")
                 if name:
                     self._trigger_hardware_trail(name, fast=True)
-        if changed_pids:
-            self._update_pads(changed_pids)
-            self._schedule_save_pad_colors()
         if leds_changed:
             self._save_button_leds()
             self._layout_button_leds()
@@ -3682,6 +3794,8 @@ class App:
 
     # ------------------------------------------------------- touch helpers
     def _touch_down(self, x, y):
+        if self._macro_recording is not None:
+            self._macro_record_step({"type": "touch_down", "x": int(x), "y": int(y)})
         self._screen_touch_down = True
         self._screen_last_xy = (x, y)
         self._screen_last_t = time.monotonic()
@@ -3696,12 +3810,16 @@ class App:
         if (abs(x - lx) >= 2 or abs(y - ly) >= 2) and now - self._screen_last_t >= 0.03:
             self._screen_last_xy = (x, y)
             self._screen_last_t = now
+            if self._macro_recording is not None:
+                self._macro_record_step({"type": "touch_move", "x": int(x), "y": int(y)})
             self.submit(lambda x=x, y=y: self.conn.touch_move(x, y))
 
     def _touch_up(self):
         if not self._screen_touch_down:
             return
         self._screen_touch_down = False
+        if self._macro_recording is not None:
+            self._macro_record_step({"type": "touch_up"})
         self.submit(lambda: self.conn.touch_up())
 
     def _widget_xy(self, widget, event):
@@ -4102,6 +4220,8 @@ class App:
         if name not in self.available:
             self.set_status("%s is not in the MPC profile" % name, error=True)
             return
+        if self._macro_recording is not None:
+            self._macro_record_step({"type": "button", "name": name, "hold": int(hold)})
         self._mark_local_action(name)
         if name == "QLINK-BANK":
             self._set_qlink_bank(self.qlink_bank % 4 + 1)
@@ -4111,6 +4231,8 @@ class App:
     def toggle_latch(self, name, widget=None):
         self._mark_local_action(name)
         if name in self.latched:
+            if self._macro_recording is not None:
+                self._macro_record_step({"type": "button_up", "name": name})
             self.latched.pop(name, None)
             if widget is not None:
                 try:
@@ -4127,6 +4249,8 @@ class App:
             if name not in self.available:
                 self.set_status("%s is not in the MPC profile" % name, error=True)
                 return
+            if self._macro_recording is not None:
+                self._macro_record_step({"type": "button_down", "name": name})
             self.latched[name] = widget
             if widget is not None:
                 try:
@@ -4164,6 +4288,9 @@ class App:
     def qlink_turn(self, idx, delta):
         if not delta:
             return
+        if self._macro_recording is not None:
+            self._macro_record_step({"type": "turn", "name": KNOB_NAMES[idx],
+                                     "steps": int(delta)})
         self._mark_local_action(KNOB_NAMES[idx], TOUCH_NAMES[idx])
         self.qlink_op(("turn", idx, int(delta)))
 
@@ -4211,6 +4338,8 @@ class App:
     def do_dial(self, delta):
         if not delta:
             return
+        if self._macro_recording is not None:
+            self._macro_record_step({"type": "dial", "delta": int(delta)})
         self._mark_local_action("DIAL", "CURSOR-CENTRE", "CURSOR-CENTRE-2")
         self.submit(lambda d=delta: self.conn.dial(d),
                     lambda r, err: None if err is None else self.set_status("Dial failed: %s" % err, error=True))
@@ -4273,6 +4402,199 @@ class App:
             b.configure(state=tk.DISABLED, bg="#252525", fg="#666666")
         return b
 
+    # ------------------------------------------------------------ macros
+    def _macro_ui_call(self):
+        cb = getattr(self, "_macro_ui_refresh", None)
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
+
+    def _macro_record_step(self, step):
+        """Append one recorded action to the active macro (merging quick knob/dial turns)."""
+        idx = self._macro_recording
+        if idx is None or not (0 <= idx < len(self.macros)):
+            return
+        now = time.monotonic()
+        delay = 0 if not self._macro_record_last_t else int(round((now - self._macro_record_last_t) * 1000))
+        delay = max(0, min(10000, delay))
+        m = self.macros[idx]
+        steps = m.setdefault("steps", [])
+        typ = step.get("type")
+        prev = steps[-1] if steps else None
+        merged = False
+        if prev is not None and delay <= 200 and typ in ("turn", "dial") and prev.get("type") == typ:
+            if typ == "turn" and prev.get("name") == step.get("name"):
+                prev["steps"] = int(prev.get("steps", 0)) + int(step.get("steps", 0))
+                merged = True
+            elif typ == "dial":
+                prev["delta"] = int(prev.get("delta", 0)) + int(step.get("delta", 0))
+                merged = True
+        if not merged:
+            item = dict(step)
+            item["delay"] = delay
+            steps.append(item)
+        if len(steps) > 2000:
+            del steps[:len(steps) - 2000]
+        self._macro_record_last_t = now
+        self._macro_ui_call()
+
+    def _macro_start_recording(self, idx=None):
+        if self._macro_playing:
+            self._macro_stop_playback()
+        if idx is None:
+            idx = self.macro_selected
+        if not (0 <= idx < len(self.macros)):
+            return
+        self._macro_recording = idx
+        self._macro_record_last_t = 0.0
+        self.set_status("Recording macro '%s' - use the controls, then click Stop recording" %
+                        self.macros[idx].get("name", ""))
+        self._macro_ui_call()
+
+    def _macro_stop_recording(self, save=True):
+        if self._macro_recording is None:
+            return
+        idx = self._macro_recording
+        self._macro_recording = None
+        self._macro_record_last_t = 0.0
+        if save:
+            save_macros(self.macros)
+        if 0 <= idx < len(self.macros):
+            name = self.macros[idx].get("name", "")
+            n = len(self.macros[idx].get("steps", []))
+            self.set_status("Macro '%s': %d step%s" % (name, n, "" if n == 1 else "s"))
+        self._macro_ui_call()
+
+    def _macro_stop_playback(self):
+        stop = getattr(self, "_macro_play_stop", None)
+        if stop is not None:
+            stop.set()
+            self.set_status("Stopping macro...")
+
+    def _macro_play_selected(self, idx=None):
+        if self._macro_recording is not None:
+            self._macro_stop_recording(save=True)
+        if self._macro_playing:
+            return
+        if idx is None:
+            idx = self.macro_selected
+        if not (0 <= idx < len(self.macros)):
+            return
+        macro = json.loads(json.dumps(self.macros[idx]))
+        if not macro.get("steps"):
+            self.set_status("Macro '%s' has no steps" % macro.get("name", ""))
+            return
+        stop = threading.Event()
+        self._macro_play_stop = stop
+        self._macro_playing = True
+        self._macro_play_text = "Playing '%s'..." % macro.get("name", "")
+        self.set_status("Playing macro: %s" % macro.get("name", ""))
+        t = threading.Thread(target=self._macro_play_worker, args=(macro, stop), daemon=True)
+        self._macro_play_thread = t
+        self._macro_ui_call()
+        t.start()
+
+    def _macro_run_step(self, step):
+        typ = step.get("type")
+        if typ == "wait":
+            return
+        if typ == "button":
+            name = str(step.get("name", ""))
+            hold = max(1, min(10000, int(step.get("hold", 60) or 60)))
+            self._mark_local_action(name)
+            self.conn.button(name, hold=hold)
+        elif typ == "button_down":
+            name = str(step.get("name", ""))
+            self._mark_local_action(name)
+            self.conn.button(name, action="down")
+        elif typ == "button_up":
+            name = str(step.get("name", ""))
+            self._mark_local_action(name)
+            self.conn.button(name, action="up")
+        elif typ == "turn":
+            name = str(step.get("name", ""))
+            steps = int(step.get("steps", 0) or 0)
+            if not steps:
+                return
+            touch = name + "-TOUCH"
+            has_touch = touch in getattr(self, "available", set())
+            self._mark_local_action(name, touch if has_touch else "")
+            if has_touch:
+                self.conn.button(touch, action="down")
+            try:
+                remain = steps
+                while remain:
+                    chunk = max(-64, min(64, remain))
+                    self.conn.turn(name, chunk)
+                    remain -= chunk
+            finally:
+                if has_touch:
+                    self.conn.button(touch, action="up")
+        elif typ == "dial":
+            remain = int(step.get("delta", 0) or 0)
+            self._mark_local_action("DIAL", "CURSOR-CENTRE", "CURSOR-CENTRE-2")
+            while remain:
+                chunk = max(-63, min(63, remain))
+                self.conn.dial(chunk)
+                remain -= chunk
+        elif typ == "touch_down":
+            x = max(0, min(1279, int(step.get("x", 0) or 0)))
+            y = max(0, min(799, int(step.get("y", 0) or 0)))
+            self.conn.touch_down(x, y)
+        elif typ == "touch_move":
+            x = max(0, min(1279, int(step.get("x", 0) or 0)))
+            y = max(0, min(799, int(step.get("y", 0) or 0)))
+            self.conn.touch_move(x, y)
+        elif typ == "touch_up":
+            self.conn.touch_up()
+        else:
+            raise RuntimeError("Unknown macro step type: %r" % (typ,))
+
+    def _macro_play_worker(self, macro, stop):
+        name = macro.get("name", "")
+        steps = macro.get("steps", [])
+        loop = bool(macro.get("loop"))
+        error = None
+        try:
+            while not stop.is_set():
+                for i, step in enumerate(steps):
+                    if stop.is_set():
+                        break
+                    try:
+                        delay = max(0, min(60000, int(step.get("delay", 0) or 0))) / 1000.0
+                    except Exception:
+                        delay = 0.0
+                    if delay and stop.wait(delay):
+                        break
+                    if stop.is_set():
+                        break
+                    self._macro_play_text = "Playing '%s' - step %d/%d" % (name, i + 1, len(steps))
+                    self.post(self._macro_ui_call)
+                    self._macro_run_step(step)
+                if stop.is_set() or not loop:
+                    break
+                if stop.wait(0.05):
+                    break
+        except Exception as e:
+            error = str(e)
+        stopped = stop.is_set()
+        self.post(lambda: self._macro_play_finished(name, error, stopped))
+
+    def _macro_play_finished(self, name, error, stopped):
+        self._macro_playing = False
+        self._macro_play_stop = None
+        self._macro_play_thread = None
+        self._macro_play_text = ""
+        if error:
+            self.set_status("Macro '%s' failed: %s" % (name, error), error=True)
+        elif stopped:
+            self.set_status("Macro stopped: %s" % name)
+        else:
+            self.set_status("Macro finished: %s" % name)
+        self._macro_ui_call()
+
     def _dialog_header(self, w, kicker, title, subtitle=None):
         head = tk.Frame(w, bg=BG)
         head.pack(fill=tk.X, padx=18, pady=(16, 12))
@@ -4333,6 +4655,519 @@ class App:
                 if name not in self.available:
                     b.set_enabled(False)
                 b.grid(row=i // 3, column=i % 3, sticky="ew", padx=4, pady=4)
+
+    @staticmethod
+    def _format_macro_step(step, idx):
+        delay = int(step.get("delay", 0) or 0)
+        pre = "%dms  " % delay if delay else ""
+        typ = step.get("type", "?")
+        if typ == "button":
+            desc = "Button %s (%d ms)" % (step.get("name", "?"), int(step.get("hold", 60) or 60))
+        elif typ == "button_down":
+            desc = "Hold %s" % step.get("name", "?")
+        elif typ == "button_up":
+            desc = "Release %s" % step.get("name", "?")
+        elif typ == "turn":
+            desc = "Turn %s %+d" % (step.get("name", "?"), int(step.get("steps", 0) or 0))
+        elif typ == "dial":
+            desc = "Data dial %+d" % int(step.get("delta", 0) or 0)
+        elif typ == "touch_down":
+            desc = "Touch down (%d, %d)" % (int(step.get("x", 0) or 0), int(step.get("y", 0) or 0))
+        elif typ == "touch_move":
+            desc = "Touch move (%d, %d)" % (int(step.get("x", 0) or 0), int(step.get("y", 0) or 0))
+        elif typ == "touch_up":
+            desc = "Touch up"
+        elif typ == "wait":
+            desc = "Wait"
+        else:
+            desc = str(typ)
+        return "%2d. %s%s" % (idx + 1, pre, desc)
+
+    def open_macros(self):
+        w, new = self._toplevel("macros", "Macros", "940x680")
+        if not new:
+            return
+        if not self.macros:
+            self.macros = [{"name": "Macro 1", "loop": False, "steps": []}]
+            self.macro_selected = 0
+            save_macros(self.macros)
+        self.macro_selected = max(0, min(self.macro_selected, len(self.macros) - 1))
+        self._dialog_header(w, "Automation", "Macros",
+                            "Record a sequence of controls, play it back, and remove or edit steps.")
+
+        body = tk.Frame(w, bg=BG)
+        body.pack(fill=tk.BOTH, expand=True, padx=18, pady=(0, 14))
+        left, lbody = _ui_card(body, "Macros", {"side": tk.LEFT, "fill": tk.Y, "padx": (0, 10)})
+        left.configure(width=232)
+        left.pack_propagate(False)
+        lwrap = tk.Frame(lbody, bg=CARD_BG)
+        lwrap.pack(fill=tk.BOTH, expand=True)
+        macro_lb = tk.Listbox(lwrap, bg=FIELD_BG, fg=FG, selectbackground=ACCENT,
+                              selectforeground="#ffffff", relief=tk.FLAT, font=("Segoe UI", 9),
+                              highlightthickness=1, highlightbackground=FIELD_EDGE,
+                              activestyle="none", exportselection=False)
+        lvs = DarkScrollbar(lwrap, command=macro_lb.yview, width=14, bg=FIELD_BG)
+        macro_lb.configure(yscrollcommand=lvs.set)
+        macro_lb.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        lvs.pack(side=tk.RIGHT, fill=tk.Y, padx=(4, 0))
+        lbtns = tk.Frame(lbody, bg=CARD_BG)
+        lbtns.pack(fill=tk.X, pady=(8, 0))
+        for c in range(3):
+            lbtns.grid_columnconfigure(c, weight=1)
+
+        right = tk.Frame(body, bg=BG)
+        right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        top, tbody = _ui_card(right, "Selected macro", {"fill": "x", "pady": (0, 10)})
+        name_row = tk.Frame(tbody, bg=CARD_BG)
+        name_row.pack(fill=tk.X)
+        tk.Label(name_row, text="Name", bg=CARD_BG, fg=FG, font=("Segoe UI", 9)).pack(side=tk.LEFT)
+        name_var = tk.StringVar()
+        name_ent = _ui_entry(name_row, name_var, width=26, font=("Segoe UI", 10))
+        name_ent.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 0), ipady=4)
+
+        ctl = tk.Frame(tbody, bg=CARD_BG)
+        ctl.pack(fill=tk.X, pady=(8, 0))
+        record_btn = RoundButton(ctl, "Record", None, primary=True, bg=CARD_BG, width=122, height=30)
+        play_btn = RoundButton(ctl, "Play", None, accent=True, bg=CARD_BG, width=72, height=30)
+        stop_btn = RoundButton(ctl, "Stop", None, bg=CARD_BG, width=64, height=30)
+        close_btn = RoundButton(ctl, "Close", None, bg=CARD_BG, width=72, height=30)
+        loop_var = tk.BooleanVar(value=False)
+        record_btn.pack(side=tk.LEFT, padx=(0, 6))
+        play_btn.pack(side=tk.LEFT, padx=(0, 6))
+        stop_btn.pack(side=tk.LEFT, padx=(0, 6))
+        RoundCheck(ctl, "Loop", loop_var, None, bg=CARD_BG).pack(side=tk.LEFT, padx=(4, 0))
+        close_btn.pack(side=tk.RIGHT)
+
+        macro_status_var = tk.StringVar()
+        tk.Label(tbody, textvariable=macro_status_var, bg=CARD_BG, fg=DIM, justify=tk.LEFT,
+                 wraplength=620, font=("Segoe UI", 8)).pack(anchor="w", pady=(6, 0))
+
+        steps_card, sbody = _ui_card(right, "Steps", {"fill": "both", "expand": True})
+        swrap = tk.Frame(sbody, bg=CARD_BG)
+        swrap.pack(fill=tk.BOTH, expand=True)
+        step_lb = tk.Listbox(swrap, bg=FIELD_BG, fg=FG, selectbackground=ACCENT,
+                             selectforeground="#ffffff", relief=tk.FLAT, font=("Consolas", 9),
+                             highlightthickness=1, highlightbackground=FIELD_EDGE,
+                             activestyle="none", exportselection=False)
+        svs = DarkScrollbar(swrap, command=step_lb.yview, width=14, bg=FIELD_BG)
+        step_lb.configure(yscrollcommand=svs.set)
+        step_lb.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        svs.pack(side=tk.RIGHT, fill=tk.Y, padx=(4, 0))
+        sbtns = tk.Frame(sbody, bg=CARD_BG)
+        sbtns.pack(fill=tk.X, pady=(8, 0))
+
+        syncing = {"v": False}
+
+        def current_macro():
+            if 0 <= self.macro_selected < len(self.macros):
+                return self.macros[self.macro_selected]
+            return None
+
+        def selected_step():
+            cur = step_lb.curselection()
+            return int(cur[0]) if cur else None
+
+        def refresh_macro_list():
+            syncing["v"] = True
+            macro_lb.delete(0, tk.END)
+            for i, m in enumerate(self.macros):
+                prefix = "REC  " if self._macro_recording == i else ""
+                macro_lb.insert(tk.END, prefix + m.get("name", "Macro"))
+            if self.macros:
+                idx = max(0, min(len(self.macros) - 1, self.macro_selected))
+                macro_lb.selection_set(idx)
+                macro_lb.see(idx)
+            syncing["v"] = False
+
+        def refresh_steps(select_idx=None, select_last=False):
+            step_lb.delete(0, tk.END)
+            m = current_macro()
+            steps = m.get("steps", []) if m else []
+            for i, st in enumerate(steps):
+                step_lb.insert(tk.END, self._format_macro_step(st, i))
+            if select_idx is not None and 0 <= select_idx < len(steps):
+                step_lb.selection_set(select_idx)
+                step_lb.see(select_idx)
+            elif select_last and steps:
+                step_lb.selection_set(len(steps) - 1)
+                step_lb.see(len(steps) - 1)
+
+        def update_controls():
+            m = current_macro()
+            n = len(m.get("steps", [])) if m else 0
+            record_btn.set_text("Stop recording" if self._macro_recording is not None else "Record")
+            record_btn.set_enabled(not self._macro_playing and bool(self.macros))
+            play_btn.set_enabled(bool(m) and n > 0 and not self._macro_playing)
+            stop_btn.set_enabled(self._macro_playing)
+            if self._macro_recording is not None and 0 <= self._macro_recording < len(self.macros):
+                rm = self.macros[self._macro_recording]
+                text = "Recording '%s' - %d step(s). Use the controls, then click Stop recording." % (
+                    rm.get("name", ""), len(rm.get("steps", [])))
+            elif self._macro_playing:
+                text = self._macro_play_text or "Playing..."
+            elif m:
+                text = "%d step(s), %s." % (n, "looping" if m.get("loop") else "play once")
+            else:
+                text = "No macro selected."
+            macro_status_var.set(text)
+
+        def load_selected():
+            m = current_macro()
+            syncing["v"] = True
+            if m:
+                name_var.set(m.get("name", ""))
+                loop_var.set(bool(m.get("loop", False)))
+            else:
+                name_var.set("")
+                loop_var.set(False)
+            syncing["v"] = False
+            refresh_macro_list()
+            refresh_steps()
+            update_controls()
+
+        def ui_refresh():
+            try:
+                if not w.winfo_exists():
+                    return
+            except Exception:
+                return
+            refresh_macro_list()
+            refresh_steps(select_last=(self._macro_recording is not None))
+            update_controls()
+
+        self._macro_ui_refresh = ui_refresh
+
+        def on_select(event=None):
+            if syncing["v"]:
+                return
+            cur = macro_lb.curselection()
+            if not cur:
+                return
+            idx = int(cur[0])
+            if idx == self.macro_selected:
+                return
+            if self._macro_recording is not None:
+                self._macro_stop_recording(save=True)
+            self.macro_selected = idx
+            load_selected()
+
+        def unique_name(base):
+            names = {m.get("name", "") for m in self.macros}
+            if base not in names:
+                return base
+            k = 2
+            while "%s %d" % (base, k) in names:
+                k += 1
+            return "%s %d" % (base, k)
+
+        def new_macro():
+            if self._macro_recording is not None:
+                self._macro_stop_recording(save=True)
+            if self._macro_playing:
+                self._macro_stop_playback()
+            self.macros.append({"name": unique_name("Macro 1"), "loop": False, "steps": []})
+            self.macro_selected = len(self.macros) - 1
+            save_macros(self.macros)
+            load_selected()
+            name_ent.focus_set()
+
+        def copy_macro():
+            m = current_macro()
+            if not m:
+                return
+            if self._macro_recording is not None:
+                self._macro_stop_recording(save=True)
+            if self._macro_playing:
+                self._macro_stop_playback()
+            self.macros.append({"name": unique_name(m.get("name", "Macro") + " copy"),
+                                "loop": bool(m.get("loop")),
+                                "steps": json.loads(json.dumps(m.get("steps", [])))})
+            self.macro_selected = len(self.macros) - 1
+            save_macros(self.macros)
+            load_selected()
+
+        def delete_macro():
+            if not current_macro():
+                return
+            name = self.macros[self.macro_selected].get("name", "")
+            if not messagebox.askyesno(APP_NAME, "Delete macro '%s'?" % name, parent=w):
+                return
+            if self._macro_recording is not None:
+                self._macro_stop_recording(save=True)
+            if self._macro_playing:
+                self._macro_stop_playback()
+            del self.macros[self.macro_selected]
+            self.macro_selected = max(0, min(self.macro_selected, len(self.macros) - 1))
+            save_macros(self.macros)
+            refresh_macro_list()
+            load_selected()
+
+        def name_changed(event=None):
+            if syncing["v"]:
+                return
+            m = current_macro()
+            if not m:
+                return
+            nm = name_var.get().strip()
+            if not nm:
+                return
+            m["name"] = nm
+            save_macros(self.macros)
+            idx = self.macro_selected
+            if 0 <= idx < len(self.macros):
+                syncing["v"] = True
+                macro_lb.delete(idx)
+                prefix = "REC  " if self._macro_recording == idx else ""
+                macro_lb.insert(idx, prefix + nm)
+                macro_lb.selection_set(idx)
+                syncing["v"] = False
+            update_controls()
+
+        def loop_changed():
+            if syncing["v"]:
+                return
+            m = current_macro()
+            if not m:
+                return
+            m["loop"] = bool(loop_var.get())
+            save_macros(self.macros)
+            update_controls()
+
+        def record_click():
+            if self._macro_recording is not None:
+                self._macro_stop_recording(save=True)
+            else:
+                if self._macro_playing:
+                    self._macro_stop_playback()
+                if not self.macros:
+                    new_macro()
+                self._macro_start_recording(self.macro_selected)
+            update_controls()
+
+        def play_click():
+            if not current_macro():
+                return
+            if self._macro_recording is not None:
+                self._macro_stop_recording(save=True)
+            if not self._macro_playing:
+                self._macro_play_selected(self.macro_selected)
+            update_controls()
+
+        def stop_click():
+            if self._macro_recording is not None:
+                self._macro_stop_recording(save=True)
+            if self._macro_playing:
+                self._macro_stop_playback()
+            update_controls()
+
+        def remove_steps():
+            if self._macro_recording is not None:
+                return
+            m = current_macro()
+            if not m:
+                return
+            cur = list(step_lb.curselection())
+            if not cur:
+                return
+            steps = m.get("steps", [])
+            for i in reversed(cur):
+                if 0 <= i < len(steps):
+                    del steps[i]
+            save_macros(self.macros)
+            refresh_steps()
+            update_controls()
+
+        def move_step(delta):
+            if self._macro_recording is not None:
+                return
+            m = current_macro()
+            if not m:
+                return
+            cur = step_lb.curselection()
+            if len(cur) != 1:
+                return
+            i = int(cur[0])
+            steps = m.get("steps", [])
+            j = i + delta
+            if not (0 <= j < len(steps)):
+                return
+            steps[i], steps[j] = steps[j], steps[i]
+            save_macros(self.macros)
+            refresh_steps(select_idx=j)
+            update_controls()
+
+        def add_wait():
+            if self._macro_recording is not None:
+                return
+            m = current_macro()
+            if not m:
+                return
+            steps = m.setdefault("steps", [])
+            steps.append({"type": "wait", "delay": 500})
+            save_macros(self.macros)
+            refresh_steps(select_last=True)
+            update_controls()
+
+        def open_step_editor(step_index):
+            if self._macro_recording is not None:
+                return
+            m = current_macro()
+            if not m:
+                return
+            steps = m.get("steps", [])
+            if not (0 <= step_index < len(steps)):
+                return
+            step = steps[step_index]
+            typ = step.get("type", "")
+            ed = tk.Toplevel(w)
+            ed.title("Edit macro step")
+            ed.configure(bg=BG)
+            ed.resizable(False, False)
+            try:
+                ed.transient(w)
+                ed.grab_set()
+            except Exception:
+                pass
+            head = tk.Frame(ed, bg=BG)
+            head.pack(fill=tk.X, padx=18, pady=(14, 8))
+            tk.Label(head, text="STEP %d" % (step_index + 1), bg=BG, fg=ACCENT,
+                     font=("Segoe UI", 8, "bold")).pack(anchor="w")
+            tk.Label(head, text=self._format_macro_step(step, step_index), bg=BG, fg=FG,
+                     font=("Segoe UI", 11, "bold")).pack(anchor="w", pady=(2, 0))
+            card, ebody = _ui_card(ed, "Values", {"fill": "x", "padx": 18, "pady": (0, 10)})
+            vars_ = {}
+            entries = []
+
+            def add_field(label, key, value):
+                v = tk.StringVar(value=str(value))
+                vars_[key] = v
+                tk.Label(ebody, text=label, bg=CARD_BG, fg=DIM,
+                         font=("Segoe UI", 8)).pack(anchor="w", pady=(4, 1))
+                e = _ui_entry(ebody, v, width=24, font=("Segoe UI", 10))
+                e.pack(fill=tk.X, ipady=4)
+                entries.append(e)
+                return e
+
+            add_field("Delay before this step (ms)", "delay", step.get("delay", 0))
+            if typ == "button":
+                add_field("Button profile name", "name", step.get("name", ""))
+                add_field("Hold time (ms)", "hold", step.get("hold", 60))
+            elif typ in ("button_down", "button_up"):
+                add_field("Button profile name", "name", step.get("name", ""))
+            elif typ == "turn":
+                add_field("Knob profile name", "name", step.get("name", "QLINK1"))
+                add_field("Steps (positive or negative)", "steps", step.get("steps", 1))
+            elif typ == "dial":
+                add_field("Dial delta (positive or negative)", "delta", step.get("delta", 1))
+            elif typ in ("touch_down", "touch_move"):
+                add_field("Screen X (0-1279)", "x", step.get("x", 0))
+                add_field("Screen Y (0-799)", "y", step.get("y", 0))
+            if typ in ("button", "button_down", "button_up", "turn"):
+                tk.Label(ebody, text="Names come from buttons.conf, e.g. PAD-1, ERASE, QLINK1.",
+                         bg=CARD_BG, fg=MUTED, font=("Segoe UI", 8)).pack(anchor="w", pady=(4, 0))
+            bf = tk.Frame(ed, bg=BG)
+            bf.pack(fill=tk.X, padx=18, pady=(0, 14))
+
+            def save_step():
+                try:
+                    delay = int(float(vars_["delay"].get().strip() or "0"))
+                except Exception:
+                    messagebox.showerror(APP_NAME, "Delay must be a whole number of milliseconds.", parent=ed)
+                    return
+                ns = dict(step)
+                ns["delay"] = max(0, min(60000, delay))
+                try:
+                    if typ == "button":
+                        ns["name"] = vars_["name"].get().strip()
+                        ns["hold"] = max(1, min(10000, int(float(vars_["hold"].get().strip() or "60"))))
+                        if not ns["name"]:
+                            raise ValueError("button name")
+                    elif typ in ("button_down", "button_up"):
+                        ns["name"] = vars_["name"].get().strip()
+                        if not ns["name"]:
+                            raise ValueError("button name")
+                    elif typ == "turn":
+                        ns["name"] = vars_["name"].get().strip()
+                        ns["steps"] = max(-10000, min(10000, int(float(vars_["steps"].get().strip() or "0"))))
+                        if not ns["name"]:
+                            raise ValueError("knob name")
+                    elif typ == "dial":
+                        ns["delta"] = max(-10000, min(10000, int(float(vars_["delta"].get().strip() or "0"))))
+                    elif typ in ("touch_down", "touch_move"):
+                        ns["x"] = max(0, min(1279, int(float(vars_["x"].get().strip() or "0"))))
+                        ns["y"] = max(0, min(799, int(float(vars_["y"].get().strip() or "0"))))
+                except Exception:
+                    messagebox.showerror(APP_NAME, "Check the step values (numbers / profile name).", parent=ed)
+                    return
+                steps[step_index] = ns
+                save_macros(self.macros)
+                ed.destroy()
+                refresh_steps(select_idx=step_index)
+                update_controls()
+
+            RoundButton(bf, "Save", save_step, primary=True, bg=BG, width=100, height=32).pack(side=tk.RIGHT)
+            RoundButton(bf, "Cancel", ed.destroy, bg=BG, width=92, height=32).pack(side=tk.RIGHT, padx=(0, 8))
+            ed.bind("<Return>", lambda e: save_step())
+            ed.bind("<Escape>", lambda e: ed.destroy())
+            try:
+                ed.update_idletasks()
+                ew, eh = max(360, ed.winfo_reqwidth()), ed.winfo_reqheight()
+                ex = w.winfo_rootx() + max(0, (w.winfo_width() - ew) // 2)
+                ey = w.winfo_rooty() + max(0, (w.winfo_height() - eh) // 3)
+                ed.geometry("%dx%d+%d+%d" % (ew, eh, ex, ey))
+            except Exception:
+                pass
+            if entries:
+                entries[0].focus_set()
+
+        def edit_selected():
+            idx = selected_step()
+            if idx is not None:
+                open_step_editor(idx)
+
+        def close_macros():
+            try:
+                if self._macro_recording is not None:
+                    self._macro_stop_recording(save=True)
+                if self._macro_playing:
+                    self._macro_stop_playback()
+            except Exception:
+                pass
+            self._macro_ui_refresh = None
+            self._close_popup("macros", w)
+
+        macro_lb.bind("<<ListboxSelect>>", on_select)
+        step_lb.bind("<Double-Button-1>", lambda e: edit_selected())
+        name_ent.bind("<KeyRelease>", name_changed)
+        # Loop checkbox needs the real handler after creation
+        try:
+            for child in ctl.winfo_children():
+                if isinstance(child, RoundCheck):
+                    child.command = loop_changed
+        except Exception:
+            pass
+        record_btn.command = record_click
+        play_btn.command = play_click
+        stop_btn.command = stop_click
+        close_btn.command = close_macros
+
+        new_btn = RoundButton(lbtns, "New", new_macro, bg=CARD_BG, width=62, height=26)
+        copy_btn = RoundButton(lbtns, "Copy", copy_macro, bg=CARD_BG, width=62, height=26)
+        del_btn = RoundButton(lbtns, "Delete", delete_macro, bg=CARD_BG, width=62, height=26)
+        new_btn.grid(row=0, column=0, sticky="ew", padx=(0, 2))
+        copy_btn.grid(row=0, column=1, sticky="ew", padx=2)
+        del_btn.grid(row=0, column=2, sticky="ew", padx=(2, 0))
+        rm_btn = RoundButton(sbtns, "Remove", remove_steps, bg=CARD_BG, height=28)
+        up_btn = RoundButton(sbtns, "Up", lambda: move_step(-1), bg=CARD_BG, height=28)
+        dn_btn = RoundButton(sbtns, "Down", lambda: move_step(1), bg=CARD_BG, height=28)
+        ed_btn = RoundButton(sbtns, "Edit...", edit_selected, bg=CARD_BG, height=28)
+        wt_btn = RoundButton(sbtns, "Add wait", add_wait, bg=CARD_BG, height=28)
+        for b in (rm_btn, up_btn, dn_btn, ed_btn, wt_btn):
+            b.pack(side=tk.LEFT, padx=(0, 5))
+
+        w.protocol("WM_DELETE_WINDOW", close_macros)
+        w.bind("<Escape>", lambda e: close_macros())
+        load_selected()
 
     def open_big_screen(self):
         w, new = self._toplevel("bigscreen", "MPC Live Screen (1280x800)", "1280x800")
@@ -4888,6 +5723,14 @@ class App:
         if self._closing:
             return
         self._closing = True
+        try:
+            if self._macro_recording is not None:
+                self._macro_recording = None
+                save_macros(self.macros)
+            if self._macro_play_stop is not None:
+                self._macro_play_stop.set()
+        except Exception:
+            pass
         try:
             if self._screen_touch_down:
                 self.conn.touch_up()

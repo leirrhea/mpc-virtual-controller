@@ -17,6 +17,7 @@ config.json
 qlink_bank.txt
 pad_colors.json
 button_leds.json
+macros.json
 captures/
 
 # private/local notes and backups

@@ -83,6 +83,16 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
 - **Pad LED updates:** the live USB monitor updates only the pad tiles whose colour
   changed, coalesces disk state writes, and the UI poll runs at ~60 Hz, so pad flashes
   during fast note playback track the MPC instead of rebuilding all 16 pads per event.
+  Each transient pad flash is held visible for at least 45 ms even when the MPC's on/off
+  USB updates arrive together or in one SSH burst.
+- **Macros:** the `Macros` toolbar button opens the macro editor. `Record` captures
+  actions made in the app window (buttons/pads, latched holds, Q-Link turns, data dial
+  and screen touches) with their pauses; `Stop recording` saves the sequence to
+  `macros.json`. Macros can be renamed, copied or deleted, their steps removed, moved
+  up/down, edited (delay, button/knob name, hold/steps/delta/coordinates) or extended
+  with `Add wait`; `Play` runs them once or with `Loop` until `Stop`. Quick consecutive
+  Q-Link/dial turns are merged into single steps. Playback sends the same control API
+  calls as the panel, including Q-Link touch down/up around turns.
 - **Click trail for demos/OBS:** Settings → *Click trail* adds an `Enable trail`
   switch with three independent layers: **Computer touch trail** (MPC touchscreen
   clicks/drags, cyan), **Human touch trail** (buttons, pads, knobs and data dial
@@ -140,11 +150,11 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
    Command line: `MPC Virtual Controller.exe --host <mpc-ip> [--user root] [--obs]`;
    `--version` prints the version; `MPC_HOST` / `MPC_SSH_USER` env vars also work.
 4. Toolbar: `Settings` (MPC address, audio, panel skins), `Diagnostics`,
-   `Q-Link modes`, `All buttons`, `Big screen`, `Expand` (changes to `Contract`
-   when the wide layout is active), `Full screen`, `OBS`.
+   `Q-Link modes`, `Macros`, `All buttons`, `Big screen`, `Expand` (changes to
+   `Contract` when the wide layout is active), `Full screen`, `OBS`.
 
 State files created next to the exe (delete to reset): `config.json`,
-`qlink_bank.txt`, `pad_colors.json`, `button_leds.json`, `captures/`.
+`qlink_bank.txt`, `pad_colors.json`, `button_leds.json`, `macros.json`, `captures/`.
 
 ## Build from source
 
@@ -176,7 +186,7 @@ Covers the usbmon binary/hex USB-MIDI parser (multi-pad 64-byte URBs, split SysE
 bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the button
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
-button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates and expander button labels. 35 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback and expander button labels. 39 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).

@@ -120,24 +120,52 @@ class UsbMidiParsingTests(unittest.TestCase):
         self.assertEqual(app.hw_msg_map[("cc", 19, 1)], "QLINK1")
         self.assertEqual(app.led_names[0], "QLINK-BANK")
 
-    def test_usbmon_pad_update_only_redraws_changed(self):
+    def test_usbmon_pad_update_only_queues_changed(self):
         app = DummyApp()
         app.pad_colors = {1: (0, 0, 0), 2: (0, 0, 0)}
         app._set_qlink_bank = lambda bank: None
-        app._update_pads = lambda changed: app.__dict__.setdefault("pads_updates", []).append(set(changed))
-        app.saves = 0
-
-        def schedule_save():
-            app.saves += 1
-        app._schedule_save_pad_colors = schedule_save
-        # Pad 1 lights red, pad 2 stays black: only pad 1 should be redrawn.
+        calls = []
+        app._queue_pad_color = lambda pid, rgb: calls.append((pid, rgb))
         m.App._handle_usbmon_events(app, [("pads", [(1, 127, 0, 0), (2, 0, 0, 0)])])
-        self.assertEqual(app.pads_updates, [{1}])
-        self.assertEqual(app.saves, 1)
-        # The same colours again must not trigger another redraw/save.
-        m.App._handle_usbmon_events(app, [("pads", [(1, 127, 0, 0)])])
-        self.assertEqual(app.pads_updates, [{1}])
-        self.assertEqual(app.saves, 1)
+        self.assertEqual(calls[0], (1, (255, 0, 0)))
+        self.assertEqual(calls[1], (2, (0, 0, 0)))
+
+    def test_pad_flash_holds_minimum_visible_time(self):
+        class FakeRoot:
+            def __init__(self):
+                self.jobs = []
+
+            def after(self, ms, fn):
+                self.jobs.append((ms, fn))
+                return len(self.jobs)
+
+        app = DummyApp()
+        app.pad_colors = {1: (0, 0, 0)}
+        app.PAD_MIN_SHOW = m.App.PAD_MIN_SHOW
+        app._pad_pending = {}
+        app._pad_drawn_at = {}
+        app._pad_pump_jobs = {}
+        app.root = FakeRoot()
+        updates = []
+        saves = []
+        app._update_pads = lambda changed: updates.append(set(changed))
+        app._schedule_save_pad_colors = lambda: saves.append(1)
+        for name in ("_queue_pad_color", "_pump_pad", "_pump_pad_job"):
+            setattr(app, name, types.MethodType(getattr(m.App, name), app))
+
+        # Flash on, then immediately back off in the same USB batch.
+        m.App._queue_pad_color(app, 1, (255, 0, 0))
+        self.assertEqual(app.pad_colors[1], (255, 0, 0))
+        self.assertEqual(len(updates), 1)
+        m.App._queue_pad_color(app, 1, (0, 0, 0))
+        self.assertEqual(app.pad_colors[1], (255, 0, 0))   # held visible
+        self.assertEqual(len(updates), 1)
+        self.assertTrue(app.root.jobs)
+        # Once the minimum hold elapses, the off state is drawn.
+        app._pad_drawn_at[1] -= 0.10
+        app._pump_pad_job(1)
+        self.assertEqual(app.pad_colors[1], (0, 0, 0))
+        self.assertEqual(len(updates), 2)
 
     def test_usb_trail_suppresses_late_listener_copy(self):
         app = DummyApp()
@@ -634,6 +662,84 @@ class AudioAndToolbarTests(unittest.TestCase):
         self.assertEqual(app.root.calls[0][0], 80)
         app.root.calls[0][1]()
         self.assertEqual(len(app._trail_anims), 1)
+
+    def test_macros_roundtrip(self):
+        old = m.MACROS_PATH
+        fd, path = tempfile.mkstemp(suffix=".json")
+        os.close(fd)
+        os.unlink(path)
+        try:
+            m.MACROS_PATH = path
+            macros = [{"name": "Intro", "loop": True, "steps": [
+                {"type": "button", "name": "PAD-1", "hold": 60, "delay": 0},
+                {"type": "turn", "name": "QLINK1", "steps": 3, "delay": 25}]}]
+            m.save_macros(macros)
+            self.assertEqual(m.load_macros(), macros)
+        finally:
+            m.MACROS_PATH = old
+            try: os.unlink(path)
+            except OSError: pass
+
+    def test_macro_record_merges_quick_turns(self):
+        app = DummyApp()
+        app.macros = [{"name": "M", "loop": False, "steps": []}]
+        app._macro_recording = 0
+        app._macro_record_last_t = 0.0
+        app._macro_ui_call = lambda: None
+        m.App._macro_record_step(app, {"type": "turn", "name": "QLINK1", "steps": 1})
+        app._macro_record_last_t = time.monotonic() - 0.05
+        m.App._macro_record_step(app, {"type": "turn", "name": "QLINK1", "steps": 2})
+        steps = app.macros[0]["steps"]
+        self.assertEqual(len(steps), 1)
+        self.assertEqual(steps[0]["steps"], 3)
+        self.assertEqual(steps[0]["delay"], 0)
+        app._macro_record_last_t = time.monotonic() - 0.08
+        m.App._macro_record_step(app, {"type": "button", "name": "PAD-1", "hold": 60})
+        self.assertEqual(len(app.macros[0]["steps"]), 2)
+        self.assertEqual(app.macros[0]["steps"][1]["type"], "button")
+        self.assertGreaterEqual(app.macros[0]["steps"][1]["delay"], 30)
+
+    def test_macro_run_steps(self):
+        class FakeConn:
+            def __init__(self):
+                self.calls = []
+            def button(self, name, hold=None, action=None):
+                self.calls.append(("button", name, hold, action))
+            def turn(self, name, steps):
+                self.calls.append(("turn", name, steps))
+            def dial(self, delta):
+                self.calls.append(("dial", delta))
+            def touch_down(self, x, y):
+                self.calls.append(("touch_down", x, y))
+            def touch_move(self, x, y):
+                self.calls.append(("touch_move", x, y))
+            def touch_up(self):
+                self.calls.append(("touch_up",))
+
+        app = DummyApp()
+        app.conn = FakeConn()
+        app.available = {"PAD-1", "QLINK1-TOUCH"}
+        marked = []
+        app._mark_local_action = lambda *names: marked.extend(names)
+        run = lambda st: m.App._macro_run_step(app, st)
+        run({"type": "button", "name": "PAD-1", "hold": 80})
+        run({"type": "button_down", "name": "PAD-1"})
+        run({"type": "button_up", "name": "PAD-1"})
+        run({"type": "turn", "name": "QLINK1", "steps": 70})
+        run({"type": "dial", "delta": 70})
+        run({"type": "touch_down", "x": 10, "y": 20})
+        run({"type": "touch_move", "x": 11, "y": 21})
+        run({"type": "touch_up"})
+        self.assertEqual(app.conn.calls, [
+            ("button", "PAD-1", 80, None),
+            ("button", "PAD-1", None, "down"),
+            ("button", "PAD-1", None, "up"),
+            ("button", "QLINK1-TOUCH", None, "down"),
+            ("turn", "QLINK1", 64), ("turn", "QLINK1", 6),
+            ("button", "QLINK1-TOUCH", None, "up"),
+            ("dial", 63), ("dial", 7),
+            ("touch_down", 10, 20), ("touch_move", 11, 21), ("touch_up",),
+        ])
 
     def test_expander_button_label_tracks_layout(self):
         class FakeButton:
