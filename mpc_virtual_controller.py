@@ -1699,26 +1699,52 @@ class App:
 
     # ------------------------------------------------------------- UI
     def _build_toolbar(self):
-        bar = tk.Frame(self.root, bg=TOOLBAR_BG, height=34)
-        bar.pack(fill=tk.X, side=tk.TOP)
-        bar.pack_propagate(False)
-        tk.Label(bar, text="%s  v%s" % (APP_NAME.upper(), APP_VERSION), bg=TOOLBAR_BG, fg=ACCENT,
-                 font=("Segoe UI", 11, "bold")).pack(side=tk.LEFT, padx=10)
-        self.link_label = tk.Label(bar, text="●", bg=TOOLBAR_BG, fg=GREEN, font=("Segoe UI", 12))
+        self.toolbar = tk.Frame(self.root, bg=TOOLBAR_BG)
+        self.toolbar.pack(fill=tk.X, side=tk.TOP)
+        self.tb_main = tk.Frame(self.toolbar, bg=TOOLBAR_BG)
+        self.tb_buttons = tk.Frame(self.toolbar, bg=TOOLBAR_BG)
+        tk.Label(self.tb_main, text="%s  v%s" % (APP_NAME.upper(), APP_VERSION), bg=TOOLBAR_BG, fg=ACCENT,
+                 font=("Segoe UI", 11, "bold")).pack(side=tk.LEFT, padx=10, pady=4)
+        self.link_label = tk.Label(self.tb_main, text="?", bg=TOOLBAR_BG, fg=GREEN, font=("Segoe UI", 12))
         self.link_label.pack(side=tk.RIGHT, padx=(4, 10))
-        for text, cmd in (("Diagnostics", self.open_diagnostics),
-                          ("Settings", self.open_settings),
-                          ("Q-Link modes", self.open_qlink_modes),
-                          ("All buttons", self.open_all_buttons),
-                          ("Big screen", self.open_big_screen),
-                          ("Expander", self.toggle_expander),
+        self.tb_hint = tk.Label(self.tb_main, text="right-click holds ? F11 fullscreen",
+                                bg=TOOLBAR_BG, fg=DIM, font=("Segoe UI", 8))
+        self.tb_hint.pack(side=tk.RIGHT, padx=10)
+        for text, cmd in (("OBS", self.open_obs),
                           ("Full screen", self.toggle_fullscreen),
-                          ("OBS", self.open_obs)):
-            tk.Button(bar, text=text, bg="#272727", fg="#e8e8e8", activebackground="#444444",
-                      activeforeground="#ffffff", relief=tk.FLAT, font=("Segoe UI", 9),
-                      command=cmd).pack(side=tk.RIGHT, padx=3, pady=5)
-        tk.Label(bar, text="right-click holds · F11 fullscreen",
-                 bg=TOOLBAR_BG, fg=DIM, font=("Segoe UI", 8)).pack(side=tk.RIGHT, padx=10)
+                          ("Expander", self.toggle_expander),
+                          ("Big screen", self.open_big_screen),
+                          ("All buttons", self.open_all_buttons),
+                          ("Q-Link modes", self.open_qlink_modes),
+                          ("Settings", self.open_settings),
+                          ("Diagnostics", self.open_diagnostics)):
+            tk.Button(self.tb_buttons, text=text, bg="#272727", fg="#e8e8e8",
+                      activebackground="#444444", activeforeground="#ffffff", relief=tk.FLAT,
+                      font=("Segoe UI", 9), command=cmd).pack(side=tk.LEFT, padx=2, pady=3)
+        self._toolbar_compact = None
+        self.root.bind("<Configure>", self._toolbar_configure, add="+")
+        self._apply_toolbar_layout(False)
+
+    def _toolbar_configure(self, event):
+        if event.widget is not self.root:
+            return
+        compact = event.width < 1050
+        if compact != self._toolbar_compact:
+            self._toolbar_compact = compact
+            self._apply_toolbar_layout(compact)
+
+    def _apply_toolbar_layout(self, compact):
+        try:
+            self.tb_main.pack_forget()
+            self.tb_buttons.pack_forget()
+        except Exception:
+            pass
+        if compact:
+            self.tb_main.pack(side=tk.TOP, fill=tk.X)
+            self.tb_buttons.pack(side=tk.TOP, fill=tk.X)
+        else:
+            self.tb_buttons.pack(side=tk.RIGHT)
+            self.tb_main.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
     def _build_canvas(self):
         self.canvas = tk.Canvas(self.root, bg=BG, highlightthickness=0, bd=0)

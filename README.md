@@ -81,6 +81,9 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   `config.json`; a one-click **Colorblind palette** sets blue / amber / white.
   The app cannot tell a human mouse click from an automated click at
   OS level; the screen/panel split is by zone.
+- Responsive toolbar: on windows narrower than ~1050 px the toolbar buttons wrap
+  onto a second row so OBS, Full screen, Expander, Big screen, All buttons,
+  Q-Link modes, Settings and Diagnostics all stay visible.
 - Settings (host address, skin, click trail options), Diagnostics (health report,
   button capture, profile upload), full button list and Q-Link modes windows.
 - Standalone Windows exe (bundles Python/Tkinter/Pillow); no console window.
