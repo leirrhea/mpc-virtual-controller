@@ -5108,7 +5108,11 @@ class App:
             RoundButton(bf, "Save", save_step, primary=True, bg=BG, width=100, height=32).pack(side=tk.RIGHT)
             RoundButton(bf, "Cancel", ed.destroy, bg=BG, width=92, height=32).pack(side=tk.RIGHT, padx=(0, 8))
             ed.bind("<Return>", lambda e: save_step())
-            ed.bind("<Escape>", lambda e: ed.destroy())
+
+            def cancel_editor(event=None):
+                ed.destroy()
+                return "break"
+            ed.bind("<Escape>", cancel_editor)
             try:
                 ed.update_idletasks()
                 ew, eh = max(360, ed.winfo_reqwidth()), ed.winfo_reqheight()
@@ -5135,6 +5139,7 @@ class App:
                 pass
             self._macro_ui_refresh = None
             self._close_popup("macros", w)
+            return "break"
 
         macro_lb.bind("<<ListboxSelect>>", on_select)
         step_lb.bind("<Double-Button-1>", lambda e: edit_selected())
