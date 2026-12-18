@@ -80,6 +80,9 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   `audio: playing (MPC relay)`. This makes desktop sound work on NAT-isolated VMs
   where LAN multicast cannot reach the PC. Wait a few seconds after launch for the
   fallback to connect before playing.
+- **Pad LED updates:** the live USB monitor updates only the pad tiles whose colour
+  changed, coalesces disk state writes, and the UI poll runs at ~60 Hz, so pad flashes
+  during fast note playback track the MPC instead of rebuilding all 16 pads per event.
 - **Click trail for demos/OBS:** Settings → *Click trail* adds an `Enable trail`
   switch with three independent layers: **Computer touch trail** (MPC touchscreen
   clicks/drags, cyan), **Human touch trail** (buttons, pads, knobs and data dial
@@ -173,7 +176,7 @@ Covers the usbmon binary/hex USB-MIDI parser (multi-pad 64-byte URBs, split SysE
 bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the button
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
-button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment and expander button labels. 34 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates and expander button labels. 35 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).

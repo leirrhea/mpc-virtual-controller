@@ -120,6 +120,25 @@ class UsbMidiParsingTests(unittest.TestCase):
         self.assertEqual(app.hw_msg_map[("cc", 19, 1)], "QLINK1")
         self.assertEqual(app.led_names[0], "QLINK-BANK")
 
+    def test_usbmon_pad_update_only_redraws_changed(self):
+        app = DummyApp()
+        app.pad_colors = {1: (0, 0, 0), 2: (0, 0, 0)}
+        app._set_qlink_bank = lambda bank: None
+        app._update_pads = lambda changed: app.__dict__.setdefault("pads_updates", []).append(set(changed))
+        app.saves = 0
+
+        def schedule_save():
+            app.saves += 1
+        app._schedule_save_pad_colors = schedule_save
+        # Pad 1 lights red, pad 2 stays black: only pad 1 should be redrawn.
+        m.App._handle_usbmon_events(app, [("pads", [(1, 127, 0, 0), (2, 0, 0, 0)])])
+        self.assertEqual(app.pads_updates, [{1}])
+        self.assertEqual(app.saves, 1)
+        # The same colours again must not trigger another redraw/save.
+        m.App._handle_usbmon_events(app, [("pads", [(1, 127, 0, 0)])])
+        self.assertEqual(app.pads_updates, [{1}])
+        self.assertEqual(app.saves, 1)
+
     def test_usb_trail_suppresses_late_listener_copy(self):
         app = DummyApp()
         app._local_action_times = {}

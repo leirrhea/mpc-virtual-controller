@@ -2252,6 +2252,7 @@ class App:
         self._hw_trail_last = {}
         self._hw_fast_last = {}
         self.pad_colors = {}
+        self._pad_save_job = None
         self._knob_angles = [0.0, 0.0, 0.0, 0.0]
         self._dial_angle = 0.0
         self._screen_touch_down = False
@@ -2846,10 +2847,9 @@ class App:
         if not HAVE_PIL or not self._scale:
             return
         self.canvas.delete("pads")
-        self._pad_items = []
-        self._pad_photos = []
+        self._pad_items = {}
+        self._pad_photos = {}
         sc = self._scale
-        outside = self._scale <= 0
         for p in self.pads:
             x, y, w, h = p["rect"]
             w_px = max(8, int(round(w * sc)))
@@ -2858,10 +2858,10 @@ class App:
             photo = pad_tile_photo(rgb, w_px, h_px)
             if photo is None:
                 continue
-            self._pad_photos.append(photo)
             cx, cy = self._px(x, y)
             item = self.canvas.create_image(cx, cy, anchor="nw", image=photo, tags=("pads",))
-            self._pad_items.append(item)
+            self._pad_items[p["num"]] = item
+            self._pad_photos[p["num"]] = photo
         try:
             self.canvas.tag_raise("screen")
             self.canvas.tag_raise("latched")
@@ -2869,6 +2869,48 @@ class App:
             self.canvas.tag_raise("trail")
         except Exception:
             pass
+
+    def _update_pads(self, changed=None):
+        """Update only the changed pad tiles instead of rebuilding all 16 images."""
+        if not HAVE_PIL or not self._scale:
+            return
+        items = getattr(self, "_pad_items", None)
+        if not isinstance(items, dict) or len(items) != len(self.pads):
+            self._layout_pads()
+            return
+        sc = self._scale
+        changed = set(changed) if changed is not None else None
+        for p in self.pads:
+            pid = p["num"]
+            if changed is not None and pid not in changed:
+                continue
+            item = items.get(pid)
+            if item is None:
+                continue
+            x, y, w, h = p["rect"]
+            w_px = max(8, int(round(w * sc)))
+            h_px = max(8, int(round(h * sc)))
+            rgb = self.pad_colors.get(pid, (0, 0, 0))
+            photo = pad_tile_photo(rgb, w_px, h_px)
+            if photo is None:
+                continue
+            try:
+                self.canvas.itemconfigure(item, image=photo)
+                self._pad_photos[pid] = photo
+            except Exception:
+                pass
+
+    def _schedule_save_pad_colors(self):
+        if getattr(self, "_pad_save_job", None) is not None:
+            return
+        try:
+            self._pad_save_job = self.root.after(200, self._flush_save_pad_colors)
+        except Exception:
+            pass
+
+    def _flush_save_pad_colors(self):
+        self._pad_save_job = None
+        self._save_pad_colors()
 
     def _layout_button_leds(self):
         """Draw the lit overlays for buttons whose MPC LED CC state is active (2..7)."""
@@ -3218,7 +3260,7 @@ class App:
             return False
 
     def _handle_usbmon_events(self, events):
-        pads_changed = False
+        changed_pids = set()
         leds_changed = False
         for e in events:
             if e[0] == "bank":
@@ -3236,15 +3278,15 @@ class App:
                            min(255, int(round(b * 255 / 127.0))))
                     if self.pad_colors.get(pid) != rgb:
                         self.pad_colors[pid] = rgb
-                        pads_changed = True
+                        changed_pids.add(pid)
             elif e[0] == "hw":
                 kind, number, channel, value = e[1], e[2], e[3], e[4]
                 name = getattr(self, "hw_msg_map", {}).get((kind, number, channel), "")
                 if name:
                     self._trigger_hardware_trail(name, fast=True)
-        if pads_changed:
-            self._save_pad_colors()
-            self._layout_pads()
+        if changed_pids:
+            self._update_pads(changed_pids)
+            self._schedule_save_pad_colors()
         if leds_changed:
             self._save_button_leds()
             self._layout_button_leds()
@@ -4034,7 +4076,7 @@ class App:
             self._audio_badge_next = now + 1.0
             self._update_audio_badge()
         if not self._closing:
-            self.root.after(30, self._poll_ui)
+            self.root.after(16, self._poll_ui)
 
     # --------------------------------------------------------- fullscreen
     def toggle_fullscreen(self):
