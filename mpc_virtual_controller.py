@@ -1257,6 +1257,8 @@ class _WinWaveStream:
         self.chunks = 0
         self.last_write = 0.0
         self.target = 0
+        self.chunk_ms = 0.0
+        self.play_end = 0.0
 
     def _open(self, nch, rate):
         w = _load_winmm()
@@ -1282,6 +1284,8 @@ class _WinWaveStream:
         self.target -= self.target % (nch * 2)
         if self.target < nch * 2:
             self.target = nch * 2
+        self.chunk_ms = self.target * 1000.0 / float(rate * nch * 2)
+        self.play_end = 0.0
         self.buffer.clear()
         self.error = None
 
@@ -1290,14 +1294,14 @@ class _WinWaveStream:
             return
         w = _WINMM
         keep = []
-        for hdr, buf in self.pending:
+        for hdr, buf, end in self.pending:
             if hdr.dwFlags & self.WHDR_DONE:
                 try:
                     w.waveOutUnprepareHeader(self.handle, ctypes.byref(hdr), ctypes.sizeof(hdr))
                 except Exception:
                     pass
             else:
-                keep.append((hdr, buf))
+                keep.append((hdr, buf, end))
         self.pending = keep
 
     def _write_chunk(self, chunk, stop):
@@ -1327,11 +1331,22 @@ class _WinWaveStream:
                 except Exception:
                     pass
                 return
-            self.pending.append((hdr, buf))
+            now = time.monotonic()
+            start = max(now, self.play_end)
+            self.play_end = start + self.chunk_ms / 1000.0
+            self.pending.append((hdr, buf, self.play_end))
             self.chunks += 1
-            self.last_write = time.monotonic()
+            self.last_write = now
         except Exception as e:
             self.error = "waveOut error: %s" % e
+
+    def queued_ms(self):
+        """Estimated audio currently buffered between arriving records and the speaker."""
+        now = time.monotonic()
+        q = max(0.0, self.play_end - now) * 1000.0
+        if self.rate and self.nch:
+            q += len(self.buffer) * 1000.0 / float(self.rate * self.nch * 2)
+        return q
 
     def feed_record(self, rec, stop):
         if len(rec) < 16 or rec[:2] != b"LA":
@@ -1386,7 +1401,7 @@ class _WinWaveStream:
             except Exception:
                 pass
             self._reap()
-            for hdr, buf in self.pending:
+            for hdr, buf, end in self.pending:
                 try:
                     w.waveOutUnprepareHeader(h, ctypes.byref(hdr), ctypes.sizeof(hdr))
                 except Exception:
@@ -1414,6 +1429,7 @@ class DesktopAudioPlayer:
         self._nch = 0
         self._last_audio = 0.0
         self._last_error = None
+        self._latency_ms = 0.0
 
     def enable(self):
         with self._lock:
@@ -1452,6 +1468,10 @@ class DesktopAudioPlayer:
     def close(self):
         self.disable(wait=True)
 
+    def latency_ms(self):
+        """Estimated output latency: buffer + waveOut device/audio-engine latency."""
+        return max(0.0, float(self._latency_ms)) + 20.0
+
     def status(self):
         with self._lock:
             enabled = self._enabled
@@ -1460,7 +1480,7 @@ class DesktopAudioPlayer:
         playing = bool(enabled and (time.monotonic() - self._last_audio) < 1.0)
         return {"enabled": enabled, "running": running, "playing": playing,
                 "rate": self._rate, "nch": self._nch, "error": self._last_error,
-                "last_audio": self._last_audio}
+                "last_audio": self._last_audio, "latency_ms": round(self.latency_ms(), 1)}
 
     def _run(self, q, stop):
         stream = _WinWaveStream()
@@ -1471,6 +1491,7 @@ class DesktopAudioPlayer:
                     rec = q.get(timeout=0.25)
                 except queue.Empty:
                     stream._reap()
+                    self._latency_ms = stream.queued_ms()
                     if stream.error:
                         self._last_error = stream.error
                     continue
@@ -1487,6 +1508,7 @@ class DesktopAudioPlayer:
                 if stream.nch:
                     self._nch = stream.nch
                 stream._reap()
+                self._latency_ms = stream.queued_ms()
         finally:
             stream.close()
             with self._lock:
@@ -2216,6 +2238,7 @@ class App:
         self.trail_screen = bool(_cfg.get("trail_screen", True))
         self.trail_controls = bool(_cfg.get("trail_controls", True))
         self.trail_hardware = bool(_cfg.get("trail_hardware", True))
+        self.trail_sync = bool(_cfg.get("trail_sync", True))
         self.trail_colors = {
             "screen": _trail_color(_cfg.get("trail_color_screen"), DEFAULT_TRAIL_COLORS["screen"]),
             "controls": _trail_color(_cfg.get("trail_color_controls"), DEFAULT_TRAIL_COLORS["controls"]),
@@ -3742,8 +3765,25 @@ class App:
         except Exception:
             pass
 
+    def _trail_sync_delay_ms(self):
+        """Delay trail marks to match the current desktop audio output latency."""
+        if not getattr(self, "trail_sync", True):
+            return 0.0
+        if not getattr(self, "desktop_audio_enabled", True):
+            return 0.0
+        player = getattr(self, "audio_player", None)
+        if player is None:
+            return 0.0
+        try:
+            st = player.status()
+            if not (st.get("enabled") and st.get("playing") and not st.get("error")):
+                return 0.0
+            return max(0.0, min(220.0, float(player.latency_ms())))
+        except Exception:
+            return 0.0
+
     def _add_trail(self, x, y, kind):
-        """Start an inward-collapsing click/touch cue on the panel (app and OBS view)."""
+        """Queue an inward-collapsing click/touch cue, aligned to audio when enabled."""
         if not self.trail_enabled:
             return
         if kind == "screen":
@@ -3764,8 +3804,21 @@ class App:
             if lk == kind and now - lt < 0.04 and abs(x - lx) < 3 and abs(y - ly) < 3:
                 return
         self._trail_last = (now, x, y, kind)
+        delay_ms = self._trail_sync_delay_ms()
+        if delay_ms >= 12.0:
+            try:
+                self.root.after(int(round(delay_ms)), lambda: self._spawn_trail(x, y, color))
+                return
+            except Exception:
+                pass
+        self._spawn_trail(x, y, color)
+
+    def _spawn_trail(self, x, y, color):
+        if getattr(self, "_closing", False) or not self.trail_enabled:
+            return
         self._trail_seq += 1
         tag = "trail%d" % self._trail_seq
+        now = time.monotonic()
         try:
             scale = max(0.8, min(1.8, self._scale or 1.0))
             r0 = 26.0 * scale
@@ -4533,6 +4586,7 @@ class App:
         trail_screen_var = tk.BooleanVar(value=self.trail_screen)
         trail_controls_var = tk.BooleanVar(value=self.trail_controls)
         trail_hardware_var = tk.BooleanVar(value=self.trail_hardware)
+        trail_sync_var = tk.BooleanVar(value=getattr(self, "trail_sync", True))
 
         def trail_changed():
             self.trail_enabled = bool(trail_var.get())
@@ -4548,6 +4602,18 @@ class App:
             self.set_status("Click trail: %s" % ("on" if self.trail_enabled else "off"))
 
         RoundCheck(body, "Enable trail", trail_var, trail_changed, bg=CARD_BG).pack(anchor="w", pady=(0, 4))
+
+        def trail_sync_changed():
+            self.trail_sync = bool(trail_sync_var.get())
+            c = load_config()
+            c["trail_sync"] = self.trail_sync
+            save_config(c)
+            self.set_status("Trail audio sync: %s" % ("on" if self.trail_sync else "off"))
+
+        RoundCheck(body, "Align trails with audio output", trail_sync_var,
+                   trail_sync_changed, bg=CARD_BG).pack(anchor="w", pady=(0, 1))
+        tk.Label(body, text="Delays each mark by the current audio buffering so it lands with the sound (turn off for instant marks).",
+                 bg=CARD_BG, fg=MUTED, font=("Segoe UI", 8)).pack(anchor="w", pady=(0, 4))
         tk.Frame(body, bg=CARD_EDGE, height=1).pack(fill=tk.X, pady=(2, 5))
 
         swatch_labels = {}
@@ -4622,6 +4688,7 @@ class App:
             c["trail_screen"] = self.trail_screen
             c["trail_controls"] = self.trail_controls
             c["trail_hardware"] = self.trail_hardware
+            c["trail_sync"] = getattr(self, "trail_sync", True)
             c["trail_color_screen"] = self.trail_colors["screen"]
             c["trail_color_controls"] = self.trail_colors["controls"]
             c["trail_color_hardware"] = self.trail_colors["hardware"]

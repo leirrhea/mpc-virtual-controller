@@ -535,6 +535,8 @@ class AudioAndToolbarTests(unittest.TestCase):
         app._scale = 1.0
         app.canvas = FakeCanvas()
         app.root = FakeRoot()
+        app._trail_sync_delay_ms = lambda: 0.0
+        app._spawn_trail = types.MethodType(m.App._spawn_trail, app)
 
         m.App._add_trail(app, 100, 100, "hardware")
         self.assertEqual(len(app._trail_anims), 1)
@@ -566,6 +568,53 @@ class AudioAndToolbarTests(unittest.TestCase):
         m.App._trail_tick(app)
         self.assertEqual(app._trail_anims, [])
         self.assertEqual(len(app.canvas.deleted), 2)
+
+    def test_trail_sync_schedules_mark_for_audio_latency(self):
+        class FakeCanvas:
+            def __init__(self):
+                self.next_id = 1
+
+            def create_oval(self, *coords, **kw):
+                i = self.next_id
+                self.next_id += 1
+                return i
+
+            def tag_raise(self, tag):
+                pass
+
+        class FakeRoot:
+            def __init__(self):
+                self.calls = []
+
+            def after(self, ms, fn):
+                self.calls.append((ms, fn))
+                return len(self.calls)
+
+        class Dummy:
+            pass
+
+        app = Dummy()
+        app.trail_enabled = True
+        app.trail_screen = True
+        app.trail_controls = True
+        app.trail_hardware = True
+        app.trail_colors = dict(m.DEFAULT_TRAIL_COLORS)
+        app._trail_last = None
+        app._trail_seq = 0
+        app._trail_anims = []
+        app._trail_tick_job = None
+        app._closing = False
+        app._scale = 1.0
+        app.canvas = FakeCanvas()
+        app.root = FakeRoot()
+        app._trail_sync_delay_ms = lambda: 80.0
+        app._spawn_trail = types.MethodType(m.App._spawn_trail, app)
+
+        m.App._add_trail(app, 100, 100, "hardware")
+        self.assertEqual(app._trail_anims, [])
+        self.assertEqual(app.root.calls[0][0], 80)
+        app.root.calls[0][1]()
+        self.assertEqual(len(app._trail_anims), 1)
 
     def test_expander_button_label_tracks_layout(self):
         class FakeButton:
