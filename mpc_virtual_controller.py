@@ -4359,6 +4359,7 @@ class App:
         if w is not None:
             try:
                 if w.winfo_exists():
+                    w.deiconify()
                     w.lift()
                     w.focus_set()
                     return w, False
@@ -4462,7 +4463,7 @@ class App:
             return
         self._macro_recording = idx
         self._macro_record_last_t = 0.0
-        self.set_status("Recording macro '%s' - use the controls, then click Stop recording" %
+        self.set_status("Recording macro '%s' - use the controls, then click Macros to stop" %
                         self.macros[idx].get("name", ""))
         self._macro_ui_call()
 
@@ -4955,6 +4956,10 @@ class App:
                 if not self.macros:
                     new_macro()
                 self._macro_start_recording(self.macro_selected)
+                try:
+                    w.withdraw()
+                except Exception:
+                    pass
             update_controls()
 
         def play_click():
