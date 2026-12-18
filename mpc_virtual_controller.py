@@ -36,7 +36,7 @@ import urllib.parse
 import urllib.request
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
-from tkinter import colorchooser, messagebox
+from tkinter import colorchooser, font as tkfont, messagebox
 
 try:
     from PIL import Image, ImageDraw, ImageFont, ImageTk
@@ -1151,6 +1151,73 @@ class ScrollFrame(tk.Frame):
 _FONT_CACHE = {}
 
 
+class ToolbarButton(tk.Canvas):
+    """Small rounded toolbar button drawn on a Canvas (hover/pressed states, optional accent)."""
+
+    def __init__(self, parent, text, command, accent=False):
+        self.command = command
+        self.text = text
+        self.accent = accent
+        self._hover = False
+        self._pressed = False
+        self._font = tkfont.Font(family="Segoe UI", size=9)
+        self._w = max(34, self._font.measure(text) + 22)
+        self._h = 26
+        super().__init__(parent, width=self._w, height=self._h, bg=TOOLBAR_BG,
+                         highlightthickness=0, bd=0, cursor="hand2", takefocus=0)
+        self._draw()
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+
+    def _palette(self):
+        if self._pressed:
+            return "#e07a00", "#ffb347", "#1b1206"
+        if self.accent:
+            if self._hover:
+                return "#3a2a14", "#ffb347", "#ffe2b3"
+            return "#2a1f11", "#9a6522", "#ffc66d"
+        if self._hover:
+            return "#2b3038", "#5d6675", "#ffffff"
+        return "#1c1f24", "#363b44", "#e8e8e8"
+
+    def _draw(self):
+        self.delete("all")
+        fill, outline, fg = self._palette()
+        w, h = int(self["width"]), int(self["height"])
+        x0, y0, x1, y1, r = 1, 1, w - 1, h - 1, 7
+        pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1,
+               x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
+        self.create_polygon(pts, smooth=True, splinesteps=24, fill=fill,
+                            outline=outline, width=1)
+        self.create_text(w / 2.0, h / 2.0, text=self.text,
+                         font=self._font, fill=fg)
+
+    def _on_enter(self, _event=None):
+        self._hover = True
+        self._draw()
+
+    def _on_leave(self, _event=None):
+        self._hover = False
+        self._pressed = False
+        self._draw()
+
+    def _on_press(self, _event=None):
+        self._pressed = True
+        self._draw()
+
+    def _on_release(self, event=None):
+        was_pressed = self._pressed
+        self._pressed = False
+        self._draw()
+        if was_pressed and event is not None and 0 <= event.x <= int(self["width"]) and 0 <= event.y <= int(self["height"]):
+            try:
+                self.command()
+            except Exception:
+                pass
+
+
 def _panel_font(size, bold=True):
     if not HAVE_PIL:
         return None
@@ -1705,9 +1772,9 @@ class App:
         self.tb_buttons = tk.Frame(self.toolbar, bg=TOOLBAR_BG)
         tk.Label(self.tb_main, text="%s  v%s" % (APP_NAME.upper(), APP_VERSION), bg=TOOLBAR_BG, fg=ACCENT,
                  font=("Segoe UI", 11, "bold")).pack(side=tk.LEFT, padx=10, pady=4)
-        self.link_label = tk.Label(self.tb_main, text="?", bg=TOOLBAR_BG, fg=GREEN, font=("Segoe UI", 12))
+        self.link_label = tk.Label(self.tb_main, text="\u25cf", bg=TOOLBAR_BG, fg=GREEN, font=("Segoe UI", 12))
         self.link_label.pack(side=tk.RIGHT, padx=(4, 10))
-        self.tb_hint = tk.Label(self.tb_main, text="right-click holds ? F11 fullscreen",
+        self.tb_hint = tk.Label(self.tb_main, text="right-click holds \u00b7 F11 fullscreen",
                                 bg=TOOLBAR_BG, fg=DIM, font=("Segoe UI", 8))
         self.tb_hint.pack(side=tk.RIGHT, padx=10)
         for text, cmd in (("OBS", self.open_obs),
@@ -1718,9 +1785,8 @@ class App:
                           ("Q-Link modes", self.open_qlink_modes),
                           ("Settings", self.open_settings),
                           ("Diagnostics", self.open_diagnostics)):
-            tk.Button(self.tb_buttons, text=text, bg="#272727", fg="#e8e8e8",
-                      activebackground="#444444", activeforeground="#ffffff", relief=tk.FLAT,
-                      font=("Segoe UI", 9), command=cmd).pack(side=tk.LEFT, padx=2, pady=3)
+            ToolbarButton(self.tb_buttons, text, cmd, accent=(text == "OBS")).pack(
+                side=tk.LEFT, padx=2, pady=4)
         self._toolbar_compact = None
         self.root.bind("<Configure>", self._toolbar_configure, add="+")
         self._apply_toolbar_layout(False)
