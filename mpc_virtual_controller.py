@@ -4209,8 +4209,17 @@ class App:
     def _escape(self, event=None):
         if self._fullscreen:
             self.toggle_fullscreen()
-        else:
-            self.on_close()
+            return "break"
+        try:
+            fw = self.root.focus_get()
+            if fw is not None and fw.winfo_toplevel() is not self.root:
+                return "break"
+        except Exception:
+            pass
+        if getattr(self, "_popups", None):
+            return "break"
+        self.on_close()
+        return "break"
 
     # ---------------------------------------------------------- actions
     def submit(self, fn, done=None):
@@ -4381,6 +4390,10 @@ class App:
             w.geometry(geometry)
         w.protocol("WM_DELETE_WINDOW", lambda k=key, ww=w: self._close_popup(k, ww))
         self._popups[key] = w
+        try:
+            w.after(20, w.focus_force)
+        except Exception:
+            pass
         return w, True
 
     def _close_popup(self, key, w):
