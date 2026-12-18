@@ -5,7 +5,9 @@
  * couple per URB. The binary API delivers the whole transfer (len_cap bytes).
  *
  * Modes:
- *   usbmon_reader                     stream every data-carrying submission:
+ *   usbmon_reader                     stream every data-carrying submission to the panel
+ *                                     (LEDs/pads) and every completion from the panel
+ *                                     (physical buttons/pads/knobs/encoders):
  *                                       <type> <xfer> <epnum> <devnum> <status> <length> <hexdata>
  *   usbmon_reader --daemon [FILE]     keep running in the background, tracking the MPC's
  *                                     front-panel LED CCs and pad RGB colours in FILE
@@ -173,7 +175,9 @@ int main(int argc, char **argv) {
         if (hdr.type == '@' || hdr.len_cap == 0) continue;
         if (hdr.len_cap > sizeof(data)) continue;
         if (hdr.xfer_type != 3) continue;                        /* bulk only (panel MIDI) */
-        if (hdr.type == 'S' && (hdr.epnum & 0x80) == 0) {
+        int is_out = hdr.type == 'S' && (hdr.epnum & 0x80) == 0;
+        int is_in = hdr.type == 'C' && (hdr.epnum & 0x80) != 0 && hdr.status == 0;
+        if (is_out) {
             if (daemon) {
                 for (uint32_t i = 0; i + 3 < hdr.len_cap; i += 4)
                     handle_packet(data[i], data[i + 1], data[i + 2], data[i + 3]);
@@ -184,6 +188,12 @@ int main(int argc, char **argv) {
                 printf("\n");
                 fflush(stdout);
             }
+        } else if (is_in && !daemon) {
+            printf("%c %u %u %u %d %u ", hdr.type, hdr.xfer_type, hdr.epnum, hdr.devnum,
+                   hdr.status, hdr.len_cap);
+            for (uint32_t i = 0; i < hdr.len_cap; i++) printf("%02x", data[i]);
+            printf("\n");
+            fflush(stdout);
         }
     }
     close(fd);

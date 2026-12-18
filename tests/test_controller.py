@@ -97,11 +97,40 @@ class UsbMidiParsingTests(unittest.TestCase):
         self.assertEqual(ev1, [])
         self.assertEqual(ev2, [("pads", [(15, 19, 19, 0)])])
 
-    def test_inbound_callback_ignored(self):
-        # CIN line from the panel (type C, ep 0x81): not processed by binary_line
+    def test_inbound_sysex_heartbeat_ignored(self):
+        # The panel's periodic SysEx heartbeat has no button/knob message in it.
         state = {"sysex": bytearray()}
         line = "C 3 129 2 0 20 14f0477f1456530014050630145e6a0115f70000"
         self.assertEqual(m.App._usbmon_binary_line(line, state), [])
+
+    def test_inbound_hardware_button_and_knob_events(self):
+        # Note on (channel 1), Q-Link CC 19, and pad 1 on channel 10.
+        data = bytes.fromhex("0990247f" + "0bb01301" + "0999257f")
+        self.assertEqual(m.App._usbmidi_input_events(data), [
+            ("note", 36, 1, 127), ("cc", 19, 1, 1), ("note", 37, 10, 127)])
+        line = "C 3 129 2 0 12 " + data.hex()
+        self.assertEqual(m.App._usbmon_binary_line(line, {}), [
+            ("hw", "note", 36, 1, 127), ("hw", "cc", 19, 1, 1), ("hw", "note", 37, 10, 127)])
+
+    def test_profile_maps_hardware_messages(self):
+        app = DummyApp()
+        m.App._build_led_names(app)
+        self.assertEqual(app.hw_msg_map[("note", 37, 10)], "PAD-1")
+        self.assertEqual(app.hw_msg_map[("cc", 19, 1)], "QLINK1")
+        self.assertEqual(app.led_names[0], "QLINK-BANK")
+
+    def test_usb_trail_suppresses_late_listener_copy(self):
+        app = DummyApp()
+        app._local_action_times = {}
+        app._hw_fast_last = {}
+        app._hw_trail_last = {}
+        app._trail_point_for_control = lambda name: (100, 100)
+        app._is_recent_local_action = lambda name: False
+        trails = []
+        app._add_trail = lambda x, y, kind: trails.append((x, y, kind))
+        m.App._trigger_hardware_trail(app, "PAD-1", fast=True)
+        m.App._trigger_hardware_trail(app, "PAD-1", fast=False)
+        self.assertEqual(trails, [(100, 100, "hardware")])
 
     def test_heartbeat_sysex_ignored(self):
         state = {"sysex": bytearray()}

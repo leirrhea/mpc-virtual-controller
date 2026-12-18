@@ -2225,6 +2225,7 @@ class App:
         self._trail_last = None
         self._local_action_times = {}
         self._hw_trail_last = {}
+        self._hw_fast_last = {}
         self.pad_colors = {}
         self._knob_angles = [0.0, 0.0, 0.0, 0.0]
         self._dial_angle = 0.0
@@ -2286,8 +2287,9 @@ class App:
 
     # ------------------------------------------------------------- model
     def _build_led_names(self):
-        """Map the MPC's button-LED CC numbers (channel-0 CC = button note) to profile names."""
+        """Map the MPC's button-LED CC numbers and control-surface messages to profile names."""
         self.led_names = {}
+        self.hw_msg_map = {}
         try:
             with open(PROFILE_PATH, encoding="utf-8") as f:
                 for line in f:
@@ -2296,13 +2298,28 @@ class App:
                         continue
                     name, rhs = line.split("=", 1)
                     parts = rhs.split()
-                    if len(parts) != 2 or parts[1] != "1" or parts[0].startswith("cc"):
+                    if len(parts) != 2:
                         continue
+                    name = name.strip()
+                    tok = parts[0]
                     try:
-                        note = int(parts[0])
+                        channel = int(parts[1])
                     except ValueError:
                         continue
-                    self.led_names[note] = name.strip()
+                    if tok.startswith("cc"):
+                        try:
+                            number = int(tok[2:])
+                        except ValueError:
+                            continue
+                        self.hw_msg_map[("cc", number, channel)] = name
+                    else:
+                        try:
+                            note = int(tok)
+                        except ValueError:
+                            continue
+                        self.hw_msg_map[("note", note, channel)] = name
+                        if channel == 1:
+                            self.led_names[note] = name
         except Exception:
             pass
 
@@ -3053,19 +3070,36 @@ class App:
         return events
 
     @staticmethod
+    def _usbmidi_input_events(data):
+        """Decode USB-MIDI packets from the control surface into ('kind', number, ch, value)."""
+        out = []
+        for i in range(0, len(data) - 3, 4):
+            b0, b1, b2, b3 = data[i], data[i + 1], data[i + 2], data[i + 3]
+            cin = b0 & 0x0F
+            if cin == 0x0B and (b1 & 0xF0) == 0xB0:
+                out.append(("cc", b2, (b1 & 0x0F) + 1, b3))
+            elif cin == 0x09 and (b1 & 0xF0) == 0x90 and b3 > 0:
+                out.append(("note", b2, (b1 & 0x0F) + 1, b3))
+        return out
+
+    @staticmethod
     def _usbmon_binary_line(line, state):
-        """Parse one line from the usbmon_reader helper: '<type> <xfer> <ep> <dev> <status> <len> <hex>'."""
+        """Parse one usbmon_reader line: OUT (S) LED/pad writes or IN (C) hardware controls."""
         parts = line.split()
         if len(parts) < 7:
             return []
-        typ, ep = parts[0], int(parts[2])
-        if typ != "S" or (ep & 0x80):
-            return []
+        typ = parts[0]
         try:
+            ep = int(parts[2])
+            status = int(parts[4])
             data = bytes.fromhex(parts[6])
         except Exception:
             return []
-        return App._usbmidi_events(data, state)
+        if typ == "S" and not (ep & 0x80):
+            return App._usbmidi_events(data, state)
+        if typ == "C" and (ep & 0x80) and status == 0:
+            return [("hw",) + ev for ev in App._usbmidi_input_events(data)]
+        return []
 
     def _apply_state_dump(self, text):
         """Apply the daemon's cached LED/pad state (lines 'L cc val' / 'P id r g b')."""
@@ -3178,6 +3212,11 @@ class App:
                     if self.pad_colors.get(pid) != rgb:
                         self.pad_colors[pid] = rgb
                         pads_changed = True
+            elif e[0] == "hw":
+                kind, number, channel, value = e[1], e[2], e[3], e[4]
+                name = getattr(self, "hw_msg_map", {}).get((kind, number, channel), "")
+                if name:
+                    self._trigger_hardware_trail(name, fast=True)
         if pads_changed:
             self._save_pad_colors()
             self._layout_pads()
@@ -3244,6 +3283,29 @@ class App:
                         (m.group(6) or "").strip()))
         return out
 
+    def _trigger_hardware_trail(self, name, fast=False, now=None):
+        """Draw the hardwire trail marker for one physical control event."""
+        if not name:
+            return
+        now = time.monotonic() if now is None else now
+        if self._is_recent_local_action(name):
+            return
+        base = name[:-6] if name.endswith("-TOUCH") else name
+        if base != name and self._is_recent_local_action(base):
+            return
+        if fast:
+            self._hw_fast_last[name] = now
+        elif now - self._hw_fast_last.get(name, 0.0) < 1.4:
+            return  # the live USB tap already showed this press; skip the 1 s listener copy
+        last = self._hw_trail_last.get(name, 0.0)
+        if now - last < 0.06:
+            return
+        pt = self._trail_point_for_control(name)
+        if not pt:
+            return
+        self._hw_trail_last[name] = now
+        self._add_trail(pt[0], pt[1], "hardware")
+
     def _handle_hardware_events(self, events):
         now = time.monotonic()
         for kind, number, action, value, name in events:
@@ -3253,23 +3315,10 @@ class App:
                 continue
             if kind == "cc" and action != "value":
                 continue
-            if self._is_recent_local_action(name):
-                continue
-            if kind == "cc":
-                base = name[:-6] if name.endswith("-TOUCH") else name
-                if self._is_recent_local_action(base):
-                    continue
-            last = self._hw_trail_last.get(name, 0.0)
-            if now - last < 0.06:
-                continue
-            pt = self._trail_point_for_control(name)
-            if not pt:
-                continue
-            self._hw_trail_last[name] = now
-            self._add_trail(pt[0], pt[1], "hardware")
+            self._trigger_hardware_trail(name, fast=False, now=now)
 
     def _hardware_listen_loop(self):
-        """Listen for real hardware presses/knob turns through mpc-addin-remote's button_listen."""
+        """Fallback listener for real hardware controls; the live USB tap draws trails first."""
         while not self._closing:
             if not (self.trail_enabled and self.trail_hardware):
                 time.sleep(0.4)
@@ -4506,7 +4555,7 @@ class App:
             sw.pack(side=tk.RIGHT, padx=(0, 8))
             sw.bind("<ButtonPress-1>", lambda e, k=key, t=label: pick_trail_color(k, t))
             swatch_labels[key] = sw
-        tk.Label(body, text="Colours save to config.json. Hardware trail reads physical controls via the add-in.",
+        tk.Label(body, text="Colours save to config.json. Hardware trail reads physical controls via the USB monitor.",
                  bg=CARD_BG, fg=MUTED, font=("Segoe UI", 8)).pack(anchor="w", pady=(5, 5))
         pal_row = tk.Frame(body, bg=CARD_BG)
         pal_row.pack(anchor="w")
