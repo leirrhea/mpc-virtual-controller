@@ -12,7 +12,10 @@ The MPC audio receiver for MPC TOOLS. It joins the Ableton Link session on your 
   pip install ziglang==0.17.0.post0
   sh linkaudio/build.sh
   ```
-- `bin/`: the built programs that MPC TOOLS carries.
+- `bin/`: the built programs that MPC TOOLS carries. `bin/linkaudio-rx-armv7` is
+  the same `main.cpp` built static for armv7 Linux (musl) for MPC Virtual
+  Controller's SSH fallback when LAN multicast is unavailable; `build_armv7.sh`
+  reproduces it with zig.
 
 ## How MPC TOOLS talks to it
 

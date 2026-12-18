@@ -4,6 +4,8 @@ Run:  python -m unittest discover -s tests -v
 """
 import io
 import os
+import queue
+import struct
 import sys
 import tempfile
 import threading
@@ -224,6 +226,8 @@ class DiscoveryAndAddinTests(unittest.TestCase):
         self.assertEqual(pick([("a", "Someone", "Synth")]), "a")
         self.assertEqual(pick([]), "")
         self.assertTrue(m.linkaudio_helper_source() is None or os.path.exists(m.linkaudio_helper_source()))
+        self.assertIsNotNone(m.linkaudio_remote_helper_path())
+        self.assertTrue(os.path.exists(m.linkaudio_remote_helper_path()))
 
     def test_parse_button_listen(self):
         text = ("3 message(s) from the device's controls in 1000 ms:\n"
@@ -396,6 +400,81 @@ class LayoutAndStateTests(unittest.TestCase):
                 continue
             for s in bad:
                 self.assertNotIn(s, txt, "%s in %s" % (s, os.path.basename(p)))
+
+
+class AudioAndToolbarTests(unittest.TestCase):
+    def test_wave_stream_parses_stereo_record(self):
+        class FakeStream(m._WinWaveStream):
+            def __init__(self):
+                super().__init__()
+                self.written = []
+
+            def _open(self, nch, rate):
+                self.handle = 1
+                self.nch, self.rate = nch, rate
+                self.target = max(nch * 2 * 32, int(rate * nch * 2 * 0.04))
+                self.target -= self.target % (nch * 2)
+                self.buffer.clear()
+
+            def _write_chunk(self, chunk, stop):
+                self.written.append(chunk)
+                self.chunks += 1
+
+            def close(self):
+                self.handle = None
+                self.buffer.clear()
+
+        st = FakeStream()
+        rate, nch, frames = 48000, 2, 2048
+        payload = struct.pack("<%dh" % (frames * nch), *([0] * (frames * nch)))
+        hdr = b"LA" + bytes([nch, 0]) + struct.pack("<H", frames) + b"\0\0" + struct.pack("<II", rate, 1)
+        st.feed_record(hdr + payload, threading.Event())
+        self.assertEqual((st.rate, st.nch), (48000, 2))
+        self.assertGreaterEqual(st.chunks, 1)
+        self.assertEqual(st.written[0], payload[:st.target])
+
+    def test_desktop_audio_player_subscribes_and_stops(self):
+        class FakeReceiver:
+            def __init__(self):
+                self.q = queue.Queue()
+                self.subs = 0
+
+            def subscribe(self):
+                self.subs += 1
+                return self.q
+
+            def unsubscribe(self, q):
+                self.subs -= 1
+
+        fr = FakeReceiver()
+        p = m.DesktopAudioPlayer(fr)
+        try:
+            p.enable()
+            self.assertTrue(p.status()["enabled"])
+            self.assertEqual(fr.subs, 1)
+            p.set_enabled(False)
+            p.close()
+            self.assertFalse(p.status()["enabled"])
+            self.assertEqual(fr.subs, 0)
+        finally:
+            p.close()
+
+    def test_expander_button_label_tracks_layout(self):
+        class FakeButton:
+            def __init__(self):
+                self.text = ""
+
+            def set_text(self, text):
+                self.text = text
+
+        app = DummyApp()
+        app.expander_btn = FakeButton()
+        app.layout_mode = "square"
+        m.App._sync_expander_label(app)
+        self.assertEqual(app.expander_btn.text, "Expand")
+        app.layout_mode = "wide"
+        m.App._sync_expander_label(app)
+        self.assertEqual(app.expander_btn.text, "Contract")
 
 
 if __name__ == "__main__":

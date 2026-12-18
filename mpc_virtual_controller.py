@@ -841,6 +841,19 @@ def linkaudio_helper_source():
     return p if os.path.exists(p) else None
 
 
+def linkaudio_remote_helper_path():
+    """Path of the armv7 Linux receiver uploaded to the MPC for NAT/VM networks."""
+    if getattr(sys, "frozen", False):
+        p = os.path.join(_BUNDLE, "linkaudio-rx-armv7")
+        if os.path.exists(p):
+            return p
+    p = os.path.join(HERE, "third_party", "linkaudio", "bin", "linkaudio-rx-armv7")
+    return p if os.path.exists(p) else None
+
+
+REMOTE_LINK_AUDIO_PATH = "/tmp/mvc-linkaudio-rx-armv7"
+
+
 def linkaudio_helper_path():
     """Stable path for linkaudio-rx.exe (same path each run, so Windows Firewall asks once)."""
     src = linkaudio_helper_source()
@@ -874,7 +887,7 @@ def linkaudio_helper_path():
 class LinkAudioReceiver:
     """Run linkaudio-rx (GPL helper) and fan its PCM records out to local /audio/stream clients."""
 
-    def __init__(self):
+    def __init__(self, remote_host=None, remote_user="root"):
         self._lock = threading.Lock()
         self._subs = set()
         self._proc = None
@@ -886,6 +899,14 @@ class LinkAudioReceiver:
         self.rate = 0
         self.nch = 0
         self.last_audio = 0.0
+        self.remote_host = remote_host
+        self.remote_user = remote_user or "root"
+        self.via = "local"
+        self.remote_error = ""
+        self._watchdog_started = False
+        self._local_ok_since = 0.0
+        self._fallback_retry_at = 0.0
+        self._deploying = False
 
     @staticmethod
     def pick_channel(channels):
@@ -903,6 +924,7 @@ class LinkAudioReceiver:
         with self._lock:
             self._subs.add(q)
             self._ensure_started_locked()
+            self._ensure_watchdog_locked()
         return q
 
     def unsubscribe(self, q):
@@ -913,7 +935,8 @@ class LinkAudioReceiver:
         with self._lock:
             return {"running": self._proc is not None and self._proc.poll() is None,
                     "peers": self.peers, "source": self.source, "channels": len(self._channels),
-                    "rate": self.rate, "nch": self.nch}
+                    "rate": self.rate, "nch": self.nch, "via": self.via,
+                    "remote_error": self.remote_error}
 
     def _ensure_started_locked(self):
         if self._proc is not None and self._proc.poll() is None:
@@ -927,9 +950,129 @@ class LinkAudioReceiver:
         except Exception:
             return
         self._proc = p
+        self.via = "local"
         self._current = ""
+        self._local_ok_since = time.monotonic()
+        self._fallback_retry_at = 0.0
         threading.Thread(target=self._read_status, args=(p,), daemon=True).start()
         threading.Thread(target=self._read_audio, args=(p,), daemon=True).start()
+
+    def _ensure_watchdog_locked(self):
+        if self._watchdog_started or not self.remote_host or self._stop:
+            return
+        self._watchdog_started = True
+        if not self._local_ok_since:
+            self._local_ok_since = time.monotonic()
+        threading.Thread(target=self._remote_watchdog, daemon=True).start()
+
+    def _remote_ssh_target(self):
+        return "%s@%s" % (self.remote_user or "root", self.remote_host)
+
+    def _launch_remote_receiver(self):
+        """Upload/run the armv7 receiver on the MPC; used when local LAN multicast sees no peers."""
+        if not self.remote_host:
+            return None
+        src = linkaudio_remote_helper_path()
+        if not src:
+            self.remote_error = "MPC-side receiver helper is missing"
+            return None
+        try:
+            local_size = os.path.getsize(src)
+        except Exception:
+            return None
+        target = self._remote_ssh_target()
+        try:
+            cmd = ("echo ARCH:$(uname -m); echo SEND:$(pidof mpcLinkAudio 2>/dev/null); "
+                   "echo SIZE:$(stat -c %%s %s 2>/dev/null || echo 0)" % REMOTE_LINK_AUDIO_PATH)
+            r = subprocess.run(["ssh", *SSH_OPTS, target, cmd], capture_output=True,
+                               timeout=12, creationflags=_no_window())
+            text = (r.stdout or b"").decode("utf-8", "replace")
+            info = {}
+            for line in text.splitlines():
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    info[k.strip()] = v.strip()
+            arch = info.get("ARCH", "")
+            if not (arch.startswith("armv7") or arch.startswith("armv8l")):
+                self.remote_error = "MPC-side receiver needs an armv7 MPC (found %s)" % (arch or "unknown")
+                return None
+            if not info.get("SEND"):
+                self.remote_error = "MPC LINK AUDIO is not running on the MPC"
+                return None
+            if info.get("SIZE") != str(local_size):
+                with open(src, "rb") as f:
+                    blob = f.read()
+                up = subprocess.run(["ssh", *SSH_OPTS, target,
+                                     "cat > %s && chmod +x %s" % (REMOTE_LINK_AUDIO_PATH, REMOTE_LINK_AUDIO_PATH)],
+                                    input=blob, capture_output=True, timeout=45,
+                                    creationflags=_no_window())
+                if up.returncode != 0:
+                    self.remote_error = "could not upload the MPC-side receiver"
+                    return None
+            return subprocess.Popen(["ssh", *SSH_OPTS, target, "exec " + REMOTE_LINK_AUDIO_PATH],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, creationflags=_no_window())
+        except Exception as e:
+            self.remote_error = "MPC-side receiver failed: %s" % e
+            return None
+
+    def _remote_watchdog(self):
+        while not self._stop:
+            time.sleep(0.5)
+            try:
+                now = time.monotonic()
+                with self._lock:
+                    if self._stop or self.via != "local":
+                        return
+                    active = self._proc is not None and self._proc.poll() is None
+                    if self.peers > 0 or self._channels:
+                        self._local_ok_since = now
+                        continue
+                    if not active or self._deploying or now < self._fallback_retry_at:
+                        continue
+                    if now - self._local_ok_since < 5.0:
+                        continue
+                    self._deploying = True
+                p = self._launch_remote_receiver()
+                old = None
+                with self._lock:
+                    self._deploying = False
+                    if p is None:
+                        self._fallback_retry_at = time.monotonic() + 15.0
+                        continue
+                    if self._stop:
+                        try:
+                            p.terminate()
+                        except Exception:
+                            pass
+                        return
+                    old = self._proc
+                    self._proc = p
+                    self.via = "remote"
+                    self.remote_error = ""
+                    self._channels = []
+                    self._current = ""
+                    self.peers = 0
+                    self.source = ""
+                    self.rate = 0
+                    self.nch = 0
+                if old is not None:
+                    try:
+                        self._send(old, "quit")
+                    except Exception:
+                        pass
+                    try:
+                        old.terminate()
+                    except Exception:
+                        pass
+                threading.Thread(target=self._read_status, args=(p,), daemon=True).start()
+                threading.Thread(target=self._read_audio, args=(p,), daemon=True).start()
+                return
+            except Exception as e:
+                with self._lock:
+                    self._deploying = False
+                    self.remote_error = "MPC-side receiver failed: %s" % e
+                time.sleep(1.0)
 
     def _send(self, p, line):
         try:
@@ -954,6 +1097,8 @@ class LinkAudioReceiver:
         while not self._stop:
             raw = p.stderr.readline()
             if not raw:
+                break
+            if p is not self._proc:
                 break
             line = raw.decode("utf-8", "replace").strip()
             if line.startswith("peers "):
@@ -988,6 +1133,8 @@ class LinkAudioReceiver:
         while not self._stop:
             hdr = self._read_exact(out, 16)
             if hdr is None:
+                break
+            if p is not self._proc:
                 break
             if hdr[0:2] != b"LA":
                 continue
@@ -1032,6 +1179,319 @@ class LinkAudioReceiver:
                     p.kill()
                 except Exception:
                     pass
+
+
+class _WAVEFORMATEX(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [
+        ("wFormatTag", ctypes.c_uint16),
+        ("nChannels", ctypes.c_uint16),
+        ("nSamplesPerSec", ctypes.c_uint32),
+        ("nAvgBytesPerSec", ctypes.c_uint32),
+        ("nBlockAlign", ctypes.c_uint16),
+        ("wBitsPerSample", ctypes.c_uint16),
+        ("cbSize", ctypes.c_uint16),
+    ]
+
+
+class _WAVEHDR(ctypes.Structure):
+    _fields_ = [
+        ("lpData", ctypes.c_void_p),
+        ("dwBufferLength", ctypes.c_uint32),
+        ("dwBytesRecorded", ctypes.c_uint32),
+        ("dwUser", ctypes.c_size_t),
+        ("dwFlags", ctypes.c_uint32),
+        ("dwLoops", ctypes.c_uint32),
+        ("lpNext", ctypes.c_void_p),
+        ("reserved", ctypes.c_size_t),
+    ]
+
+
+_WINMM = None
+_WINMM_ERROR = None
+
+
+def _load_winmm():
+    global _WINMM, _WINMM_ERROR
+    if _WINMM is not None or _WINMM_ERROR:
+        return _WINMM
+    try:
+        w = ctypes.WinDLL("winmm")
+        u32 = ctypes.c_uint32
+        w.waveOutOpen.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint,
+                                  ctypes.POINTER(_WAVEFORMATEX), ctypes.c_void_p,
+                                  ctypes.c_void_p, ctypes.c_uint]
+        w.waveOutOpen.restype = ctypes.c_uint
+        w.waveOutPrepareHeader.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WAVEHDR), ctypes.c_uint]
+        w.waveOutPrepareHeader.restype = ctypes.c_uint
+        w.waveOutWrite.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WAVEHDR), ctypes.c_uint]
+        w.waveOutWrite.restype = ctypes.c_uint
+        w.waveOutUnprepareHeader.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WAVEHDR), ctypes.c_uint]
+        w.waveOutUnprepareHeader.restype = ctypes.c_uint
+        w.waveOutReset.argtypes = [ctypes.c_void_p]
+        w.waveOutReset.restype = ctypes.c_uint
+        w.waveOutClose.argtypes = [ctypes.c_void_p]
+        w.waveOutClose.restype = ctypes.c_uint
+        w.waveOutSetVolume.argtypes = [ctypes.c_void_p, u32]
+        w.waveOutSetVolume.restype = ctypes.c_uint
+        _WINMM = w
+    except Exception as e:
+        _WINMM_ERROR = str(e)
+    return _WINMM
+
+
+class _WinWaveStream:
+    """Stream 16-bit PCM to the Windows default output device using winmm waveOut."""
+
+    WHDR_DONE = 0x00000001
+    CALLBACK_NULL = 0x00000000
+    WAVE_MAPPER = 0xFFFFFFFF
+
+    def __init__(self):
+        self.handle = None
+        self.pending = []
+        self.buffer = bytearray()
+        self.nch = 0
+        self.rate = 0
+        self.error = None
+        self.chunks = 0
+        self.last_write = 0.0
+        self.target = 0
+
+    def _open(self, nch, rate):
+        w = _load_winmm()
+        if w is None:
+            self.error = _WINMM_ERROR or "winmm unavailable"
+            return
+        h = ctypes.c_void_p()
+        fmt = _WAVEFORMATEX()
+        fmt.wFormatTag = 1  # WAVE_FORMAT_PCM
+        fmt.nChannels = nch
+        fmt.nSamplesPerSec = rate
+        fmt.wBitsPerSample = 16
+        fmt.nBlockAlign = nch * 2
+        fmt.nAvgBytesPerSec = rate * fmt.nBlockAlign
+        fmt.cbSize = 0
+        rc = w.waveOutOpen(ctypes.byref(h), self.WAVE_MAPPER, ctypes.byref(fmt), None, None, self.CALLBACK_NULL)
+        if rc != 0:
+            self.error = "waveOutOpen failed (code %d)" % rc
+            return
+        self.handle = h
+        self.nch, self.rate = nch, rate
+        self.target = max(nch * 2 * 32, int(rate * nch * 2 * 0.04))
+        self.target -= self.target % (nch * 2)
+        if self.target < nch * 2:
+            self.target = nch * 2
+        self.buffer.clear()
+        self.error = None
+
+    def _reap(self):
+        if self.handle is None:
+            return
+        w = _WINMM
+        keep = []
+        for hdr, buf in self.pending:
+            if hdr.dwFlags & self.WHDR_DONE:
+                try:
+                    w.waveOutUnprepareHeader(self.handle, ctypes.byref(hdr), ctypes.sizeof(hdr))
+                except Exception:
+                    pass
+            else:
+                keep.append((hdr, buf))
+        self.pending = keep
+
+    def _write_chunk(self, chunk, stop):
+        w = _WINMM
+        self._reap()
+        while len(self.pending) >= 4:
+            if stop.is_set():
+                return
+            time.sleep(0.004)
+            self._reap()
+        if stop.is_set() or self.handle is None or w is None:
+            return
+        try:
+            buf = ctypes.create_string_buffer(chunk, len(chunk))
+            hdr = _WAVEHDR()
+            hdr.lpData = ctypes.cast(buf, ctypes.c_void_p)
+            hdr.dwBufferLength = len(chunk)
+            rc = w.waveOutPrepareHeader(self.handle, ctypes.byref(hdr), ctypes.sizeof(hdr))
+            if rc != 0:
+                self.error = "waveOutPrepareHeader failed (code %d)" % rc
+                return
+            rc = w.waveOutWrite(self.handle, ctypes.byref(hdr), ctypes.sizeof(hdr))
+            if rc != 0:
+                self.error = "waveOutWrite failed (code %d)" % rc
+                try:
+                    w.waveOutUnprepareHeader(self.handle, ctypes.byref(hdr), ctypes.sizeof(hdr))
+                except Exception:
+                    pass
+                return
+            self.pending.append((hdr, buf))
+            self.chunks += 1
+            self.last_write = time.monotonic()
+        except Exception as e:
+            self.error = "waveOut error: %s" % e
+
+    def feed_record(self, rec, stop):
+        if len(rec) < 16 or rec[:2] != b"LA":
+            return
+        nch = rec[2]
+        frames = struct.unpack_from("<H", rec, 4)[0]
+        rate = struct.unpack_from("<I", rec, 8)[0]
+        size = nch * frames * 2
+        if nch < 1 or rate < 8000 or size <= 0 or len(rec) < 16 + size:
+            return
+        payload = rec[16:16 + size]
+        if nch > 2:
+            # Keep the first two channels (Link Audio Main is stereo).
+            try:
+                arr = struct.unpack("<%dh" % (nch * frames), payload)
+                out = []
+                for i in range(0, len(arr), nch):
+                    out.append(arr[i])
+                    out.append(arr[i + 1])
+                payload = struct.pack("<%dh" % len(out), *out)
+                nch = 2
+            except Exception:
+                return
+        if self.handle is None or self.nch != nch or self.rate != rate:
+            self.close()
+            self._open(nch, rate)
+            if self.handle is None:
+                return
+        self.buffer.extend(payload)
+        block = nch * 2
+        while len(self.buffer) >= self.target:
+            cut = self.target - (self.target % block)
+            if cut <= 0:
+                cut = self.target
+            chunk = bytes(self.buffer[:cut])
+            del self.buffer[:cut]
+            self._write_chunk(chunk, stop)
+            if stop.is_set():
+                return
+
+    def close(self):
+        w = _WINMM
+        h = self.handle
+        if h is None:
+            self.pending = []
+            self.buffer.clear()
+            self.handle = None
+            return
+        if w is not None:
+            try:
+                w.waveOutReset(h)
+            except Exception:
+                pass
+            self._reap()
+            for hdr, buf in self.pending:
+                try:
+                    w.waveOutUnprepareHeader(h, ctypes.byref(hdr), ctypes.sizeof(hdr))
+                except Exception:
+                    pass
+            self.pending = []
+            try:
+                w.waveOutClose(h)
+            except Exception:
+                pass
+        self.handle = None
+        self.buffer.clear()
+
+
+class DesktopAudioPlayer:
+    """Play the Link Audio receiver stream directly through the PC's default output device."""
+
+    def __init__(self, receiver):
+        self.receiver = receiver
+        self._lock = threading.Lock()
+        self._enabled = False
+        self._q = None
+        self._stop = None
+        self._thread = None
+        self._rate = 0
+        self._nch = 0
+        self._last_audio = 0.0
+        self._last_error = None
+
+    def enable(self):
+        with self._lock:
+            if self._enabled:
+                return
+            self._enabled = True
+            stop = threading.Event()
+            q = self.receiver.subscribe()
+            self._q, self._stop = q, stop
+            t = threading.Thread(target=self._run, args=(q, stop), daemon=True)
+            self._thread = t
+        t.start()
+
+    def disable(self, wait=False):
+        with self._lock:
+            self._enabled = False
+            stop, q, t = self._stop, self._q, self._thread
+            self._stop = self._q = self._thread = None
+        if stop is not None:
+            stop.set()
+        if q is not None:
+            self.receiver.unsubscribe(q)
+            try:
+                q.put_nowait(None)
+            except Exception:
+                pass
+        if wait and t is not None and t is not threading.current_thread():
+            t.join(timeout=2.0)
+
+    def set_enabled(self, enabled):
+        if enabled:
+            self.enable()
+        else:
+            self.disable(wait=False)
+
+    def close(self):
+        self.disable(wait=True)
+
+    def status(self):
+        with self._lock:
+            enabled = self._enabled
+            t = self._thread
+            running = bool(t is not None and t.is_alive())
+        playing = bool(enabled and (time.monotonic() - self._last_audio) < 1.0)
+        return {"enabled": enabled, "running": running, "playing": playing,
+                "rate": self._rate, "nch": self._nch, "error": self._last_error,
+                "last_audio": self._last_audio}
+
+    def _run(self, q, stop):
+        stream = _WinWaveStream()
+        self._last_error = None
+        try:
+            while not stop.is_set():
+                try:
+                    rec = q.get(timeout=0.25)
+                except queue.Empty:
+                    stream._reap()
+                    if stream.error:
+                        self._last_error = stream.error
+                    continue
+                if rec is None or stop.is_set():
+                    break
+                before = stream.chunks
+                stream.feed_record(rec, stop)
+                if stream.error:
+                    self._last_error = stream.error
+                if stream.chunks != before:
+                    self._last_audio = time.monotonic()
+                if stream.rate:
+                    self._rate = stream.rate
+                if stream.nch:
+                    self._nch = stream.nch
+                stream._reap()
+        finally:
+            stream.close()
+            with self._lock:
+                if self._thread is threading.current_thread():
+                    self._thread = None
 
 
 def make_obs_server(app, port=OBS_PORT):
@@ -1785,7 +2245,11 @@ class App:
         self._obs_png = None
         self._obs_server = None
         self._obs_url = None
-        self.audio = LinkAudioReceiver()
+        self.audio = LinkAudioReceiver(remote_host=self.conn.host,
+                                       remote_user=getattr(self.conn, "user", "root"))
+        self.desktop_audio_enabled = bool(_cfg.get("audio", True))
+        self.audio_player = DesktopAudioPlayer(self.audio)
+        self._audio_badge_next = 0.0
         self._obs_capture_lock = threading.Lock()
         self._top_hwnd = None
 
@@ -1816,6 +2280,8 @@ class App:
         threading.Thread(target=self._screen_loop, daemon=True).start()
         threading.Thread(target=self._led_monitor_loop, daemon=True).start()
         threading.Thread(target=self._hardware_listen_loop, daemon=True).start()
+        if self.desktop_audio_enabled:
+            self.audio_player.enable()
         self.root.after(2000, self._keepalive)
 
     # ------------------------------------------------------------- model
@@ -2056,19 +2522,33 @@ class App:
         self.tb_hint = tk.Label(self.tb_main, text="right-click holds \u00b7 F11 fullscreen",
                                 bg=TOOLBAR_BG, fg=DIM, font=("Segoe UI", 8))
         self.tb_hint.pack(side=tk.RIGHT, padx=10)
+        self.expander_btn = None
         for text, cmd in (("OBS", self.open_obs),
                           ("Full screen", self.toggle_fullscreen),
-                          ("Expander", self.toggle_expander),
+                          ("Expand", self.toggle_expander),
                           ("Big screen", self.open_big_screen),
                           ("All buttons", self.open_all_buttons),
                           ("Q-Link modes", self.open_qlink_modes),
                           ("Settings", self.open_settings),
                           ("Diagnostics", self.open_diagnostics)):
-            ToolbarButton(self.tb_buttons, text, cmd, accent=(text == "OBS")).pack(
-                side=tk.LEFT, padx=2, pady=4)
+            if text == "Expand":
+                self.expander_btn = ToolbarButton(self.tb_buttons, text, cmd,
+                                                  width=82)
+                self.expander_btn.pack(side=tk.LEFT, padx=2, pady=4)
+            else:
+                ToolbarButton(self.tb_buttons, text, cmd, accent=(text == "OBS")).pack(
+                    side=tk.LEFT, padx=2, pady=4)
+        self._sync_expander_label()
         self._toolbar_compact = None
         self.root.bind("<Configure>", self._toolbar_configure, add="+")
         self._apply_toolbar_layout(False)
+
+    def _sync_expander_label(self):
+        try:
+            if self.expander_btn is not None:
+                self.expander_btn.set_text("Contract" if self.layout_mode == "wide" else "Expand")
+        except Exception:
+            pass
 
     def _toolbar_configure(self, event):
         if event.widget is not self.root:
@@ -2108,7 +2588,12 @@ class App:
         self.status_var = tk.StringVar(value="Connected to %s · addin %s" % (self.conn.host, self.info.get("version", "?")))
         self.status_label = tk.Label(bar, textvariable=self.status_var, bg="#0a0a0c", fg="#a9b0ba",
                                      font=("Segoe UI", 8), anchor="w", padx=10, pady=3)
-        self.status_label.pack(fill=tk.X)
+        self.status_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.audio_status_var = tk.StringVar(value="audio: starting")
+        self.audio_status_label = tk.Label(bar, textvariable=self.audio_status_var, bg="#0a0a0c",
+                                           fg=MUTED, font=("Segoe UI", 8), anchor="e",
+                                           padx=10, pady=3)
+        self.audio_status_label.pack(side=tk.RIGHT)
 
     # ------------------------------------------------------- panel renderer
     def _render_panel_base(self):
@@ -3394,6 +3879,10 @@ class App:
                 self.link_label.configure(fg=ERR)
             except Exception:
                 pass
+        now = time.monotonic()
+        if now >= self._audio_badge_next:
+            self._audio_badge_next = now + 1.0
+            self._update_audio_badge()
         if not self._closing:
             self.root.after(30, self._poll_ui)
 
@@ -3562,6 +4051,8 @@ class App:
             rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
             rw, rh = self.root.winfo_width(), self.root.winfo_height()
             wl, wt, ww, wh = _work_area(self.root)
+            pw = min(pw, ww - 16)
+            ph = min(ph, wh - 50)
             x = max(wl + 8, min(wl + ww - pw - 8, rx + (rw - pw) // 2))
             y = max(wt + 8, min(wt + wh - ph - 42, ry + (rh - ph) // 2))
             w.geometry("%dx%d+%d+%d" % (pw, ph, x, y))
@@ -3750,7 +4241,8 @@ class App:
             self._do_resize()
         except Exception:
             pass
-        self.set_status("Layout: %s" % ("widescreen (expander)" if mode == "wide" else "square panel"))
+        self._sync_expander_label()
+        self.set_status("Layout: %s" % ("widescreen (expanded)" if mode == "wide" else "square panel"))
 
     def apply_skin(self, key):
         if key not in SKINS:
@@ -3774,20 +4266,89 @@ class App:
                 self._layout_dynamic()
                 self._update_screen_photo()
 
+    def _audio_status_text(self):
+        player = getattr(self, "audio_player", None)
+        rec = getattr(self, "audio", None)
+        if player is None or rec is None:
+            return "Desktop playback is not available."
+        st = player.status()
+        rs = rec.status()
+        if not st.get("enabled"):
+            return "Desktop playback is off."
+        if st.get("error"):
+            return "Audio device error: %s" % st["error"]
+        via = rs.get("via", "local")
+        via_note = " via the MPC-side receiver (SSH)" if via == "remote" else ""
+        if st.get("playing"):
+            src = rs.get("source") or "Link Audio"
+            rate = st.get("rate") or rs.get("rate") or 0
+            nch = st.get("nch") or rs.get("nch") or 0
+            return "Playing %s%s (%d Hz, %d ch) on the Windows default output." % (src, via_note, rate, nch)
+        if not rs.get("running"):
+            return "Waiting for the Link Audio receiver to start..."
+        peers = rs.get("peers", 0)
+        channels = rs.get("channels", 0)
+        if peers == 0:
+            msg = ("Waiting for Link Audio peers (0 found). MPC LINK AUDIO must be on and this PC "
+                   "must share the MPC's LAN with multicast allowed.")
+            if rs.get("remote_error"):
+                msg += " " + str(rs["remote_error"]).rstrip(".") + "."
+            return msg
+        if channels == 0:
+            return "Link Audio peers: %d; waiting for channels..." % peers
+        src = rs.get("source")
+        if src:
+            return "Subscribed to %s%s; waiting for audio samples..." % (src, via_note)
+        return "Link Audio peers: %d; waiting for MPC Main..." % peers
+
+    def _audio_badge(self):
+        player = getattr(self, "audio_player", None)
+        rec = getattr(self, "audio", None)
+        if player is None or rec is None:
+            return "audio: n/a", MUTED
+        st = player.status()
+        rs = rec.status()
+        if not st.get("enabled"):
+            return "audio: off", MUTED
+        if st.get("error"):
+            return "audio: device error", ERR
+        if st.get("playing"):
+            return ("audio: playing (MPC relay)" if rs.get("via") == "remote" else "audio: playing"), GREEN
+        if not rs.get("running"):
+            return "audio: starting", MUTED
+        if rs.get("peers", 0) == 0:
+            return "audio: no Link Audio peers", ACCENT
+        if rs.get("channels", 0) == 0:
+            return "audio: waiting for channels", ACCENT
+        if rs.get("source"):
+            return "audio: waiting for samples", ACCENT
+        return "audio: connected", ACCENT
+
+    def _update_audio_badge(self):
+        try:
+            text, color = self._audio_badge()
+            self.audio_status_var.set(text)
+            self.audio_status_label.configure(fg=color)
+        except Exception:
+            pass
+
     def open_settings(self):
-        w, new = self._toplevel("settings", "Settings", "660x790")
+        w, new = self._toplevel("settings", "Settings", "660x860")
         if not new:
             return
         for child in w.winfo_children():
             child.destroy()
         cfg = load_config()
         self._dialog_header(w, "Application", "Settings",
-                            "Connection, panel skin, and click-trail layers. Changes are saved in config.json.")
+                            "Connection, audio, panel skin, and click-trail layers. Changes are saved in config.json.")
         footer = tk.Frame(w, bg=BG)
         footer.pack(side=tk.BOTTOM, fill=tk.X, padx=18, pady=(8, 14))
+        content = ScrollFrame(w, bg=BG)
+        content.pack(fill=tk.BOTH, expand=True)
+        cards_parent = content.inner
 
         # ---- Connection card
-        card, body = _ui_card(w, "Connection", {"fill": "x", "padx": 18, "pady": (0, 10)})
+        card, body = _ui_card(cards_parent, "Connection", {"fill": "x", "padx": 18, "pady": (0, 10)})
         tk.Label(body, text="MPC address (IP or hostname)", bg=CARD_BG, fg=FG,
                  font=("Segoe UI", 9)).pack(anchor="w")
         host_var = tk.StringVar(value=cfg.get("host", self.conn.host))
@@ -3796,8 +4357,33 @@ class App:
         tk.Label(body, text="Applied on the next start (the current connection stays open).",
                  bg=CARD_BG, fg=MUTED, font=("Segoe UI", 8)).pack(anchor="w")
 
+        # ---- Audio card
+        card, body = _ui_card(cards_parent, "Audio", {"fill": "x", "padx": 18, "pady": (0, 10)})
+        audio_var = tk.BooleanVar(value=bool(getattr(self, "desktop_audio_enabled", True)))
+        audio_status_var = tk.StringVar(value=self._audio_status_text())
+
+        def audio_changed():
+            self.desktop_audio_enabled = bool(audio_var.get())
+            try:
+                self.audio_player.set_enabled(self.desktop_audio_enabled)
+            except Exception:
+                pass
+            c = load_config()
+            c["audio"] = self.desktop_audio_enabled
+            save_config(c)
+            self.set_status("Desktop audio: %s" % ("on" if self.desktop_audio_enabled else "off"))
+            audio_status_var.set(self._audio_status_text())
+
+        RoundCheck(body, "Play MPC audio on this PC", audio_var, audio_changed,
+                   bg=CARD_BG).pack(anchor="w")
+        tk.Label(body, textvariable=audio_status_var, bg=CARD_BG, fg=DIM,
+                 justify=tk.LEFT, wraplength=560, font=("Segoe UI", 8)).pack(anchor="w", pady=(4, 2))
+        tk.Label(body, text="Plays through the Windows default output device. Source: MPC LINK AUDIO over the local network.",
+                 bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
+                 font=("Segoe UI", 8)).pack(anchor="w")
+
         # ---- Panel skin card
-        card, body = _ui_card(w, "Panel skin", {"fill": "x", "padx": 18, "pady": (0, 10)})
+        card, body = _ui_card(cards_parent, "Panel skin", {"fill": "x", "padx": 18, "pady": (0, 10)})
         skin_var = tk.StringVar(value=self.skin_key)
         swatches = {"red": "#a51e25", "blue": "#1e4aa8", "gold": "#b98d3a",
                     "black": "#2b2c2f", "renaissance": "#d6d4cb", "colorblind": "#1f273a"}
@@ -3843,7 +4429,7 @@ class App:
                  bg=CARD_BG, fg=MUTED, font=("Segoe UI", 8)).pack(anchor="w", pady=(4, 0))
 
         # ---- Click trail card
-        card, body = _ui_card(w, "Click trail", {"fill": "x", "padx": 18, "pady": (0, 10)})
+        card, body = _ui_card(cards_parent, "Click trail", {"fill": "x", "padx": 18, "pady": (0, 10)})
         tk.Label(body, text="Shown in the app and in the OBS controller view.",
                  bg=CARD_BG, fg=MUTED, font=("Segoe UI", 8)).pack(anchor="w", pady=(0, 4))
         trail_var = tk.BooleanVar(value=self.trail_enabled)
@@ -3871,6 +4457,7 @@ class App:
 
         def save_trail_colors():
             c = load_config()
+            c["audio"] = self.desktop_audio_enabled
             c["trail_color_screen"] = self.trail_colors["screen"]
             c["trail_color_controls"] = self.trail_colors["controls"]
             c["trail_color_hardware"] = self.trail_colors["hardware"]
@@ -3952,6 +4539,22 @@ class App:
         RoundButton(footer, "Close", lambda: self._close_popup("settings", w),
                     bg=BG, width=96, height=32).pack(side=tk.RIGHT, padx=(0, 8))
 
+        def _bind_wheel(widget):
+            widget.bind("<MouseWheel>", lambda e: content.canvas.yview_scroll(int(-e.delta / 120), "units"), add="+")
+            for ch in widget.winfo_children():
+                _bind_wheel(ch)
+        _bind_wheel(w)
+
+        def refresh_audio_status():
+            try:
+                if not w.winfo_exists():
+                    return
+                audio_status_var.set(self._audio_status_text())
+                w.after(800, refresh_audio_status)
+            except Exception:
+                pass
+        refresh_audio_status()
+
     def open_diagnostics(self):
         w, new = self._toplevel("diag", "MPC diagnostics", "940x700")
         if not new:
@@ -3989,7 +4592,7 @@ class App:
         self._diag_text.configure(yscrollcommand=vs.set)
         self._diag_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         vs.pack(side=tk.RIGHT, fill=tk.Y, padx=(6, 0))
-        self._diag_show("Captures are saved in %s\n" % CAPTURE_DIR)
+        self._diag_show("Captures are saved in %s\n\nAudio: %s\n" % (CAPTURE_DIR, self._audio_status_text()))
 
     def _diag_show(self, text, save_prefix=None):
         try:
@@ -4113,6 +4716,10 @@ class App:
                 self._obs_server.shutdown()
                 self._obs_server.server_close()
                 self._obs_server = None
+        except Exception:
+            pass
+        try:
+            self.audio_player.close()
         except Exception:
             pass
         try:

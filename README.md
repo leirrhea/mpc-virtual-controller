@@ -64,11 +64,22 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   - `http://localhost:6721/obs?view=screen` — clean 1280×800 MPC screen only.
   If port 6721 is busy the dialog shows the next free port. `--obs` opens the same
   dialog/server at launch.
-  **Sound:** the `/obs` page plays the MPC audio through Web Audio. On the MPC, run
-  HAKAI and enable **MPC LINK AUDIO**; the app bundles the separate GPL `linkaudio-rx`
-  receiver, auto-selects the `MPC Main` channel, and the OBS Browser source must have
-  **Control audio via OBS** ticked. On first use allow `linkaudio-rx` through Windows
-  Firewall. Without a Link Audio sender the page stays silent.
+  **Desktop audio:** the app also plays the MPC Main Link Audio stream directly
+  through the Windows default output device (enabled by default; toggle in
+  Settings -> Audio, saved as `audio` in config.json). The bottom status bar shows
+  `audio: playing`, `audio: no Link Audio peers`, or `audio: device error`.
+  **Sound in OBS/browser:** the `/obs` page plays the same stream through Web Audio.
+  On the MPC enable **MPC LINK AUDIO**; the app bundles the separate GPL
+  `linkaudio-rx` receiver and auto-selects the `MPC Main` channel. For OBS tick
+  **Control audio via OBS** in the Browser source. On first use allow
+  `linkaudio-rx` through Windows Firewall on Private networks. Link Audio uses LAN
+  multicast, so a PC on the same LAN normally uses the local receiver. If no peer
+  appears within about 5 s while MPC LINK AUDIO is running on an armv7 MPC, the app
+  falls back automatically: it uploads its bundled armv7 receiver to `/tmp` over
+  SSH and streams the PCM back over that SSH connection. The status bar then shows
+  `audio: playing (MPC relay)`. This makes desktop sound work on NAT-isolated VMs
+  where LAN multicast cannot reach the PC. Wait a few seconds after launch for the
+  fallback to connect before playing.
 - **Click trail for demos/OBS:** Settings → *Click trail* adds an `Enable trail`
   switch with three independent layers: **Computer touch trail** (MPC touchscreen
   clicks/drags, cyan), **Human touch trail** (buttons, pads, knobs and data dial
@@ -82,12 +93,13 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   The app cannot tell a human mouse click from an automated click at
   OS level; the screen/panel split is by zone.
 - Responsive toolbar: on windows narrower than ~1050 px the toolbar buttons wrap
-  onto a second row so OBS, Full screen, Expander, Big screen, All buttons,
+  onto a second row so OBS, Full screen, Expand/Contract, Big screen, All buttons,
   Q-Link modes, Settings and Diagnostics all stay visible.
 - **Redesigned windows:** Settings, OBS output, Diagnostics, the MPC address
   chooser, All buttons and Q-Link modes share card sections, rounded buttons with
-  hover/pressed states, custom checkboxes and dark scrollbars. Windows open centred
-  in the desktop work area so the bottom status bar stays above the Windows taskbar.
+  hover/pressed states, custom checkboxes and dark scrollbars. Settings scrolls when
+  needed. Windows open centred in the desktop work area so the bottom status bar
+  stays above the Windows taskbar.
 - Settings (host address, skin, click trail options), Diagnostics (health report,
   button capture, profile upload), full button list and Q-Link modes windows.
 - Standalone Windows exe (bundles Python/Tkinter/Pillow); no console window.
@@ -117,8 +129,9 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
    address (IP or hostname). It is stored in `config.json` next to the exe and reused.
    Command line: `MPC Virtual Controller.exe --host <mpc-ip> [--user root] [--obs]`;
    `--version` prints the version; `MPC_HOST` / `MPC_SSH_USER` env vars also work.
-4. Toolbar: `Settings` (MPC address, panel skins), `Diagnostics`, `Q-Link modes`,
-   `All buttons`, `Big screen`, `Expander`, `Full screen`, `OBS`.
+4. Toolbar: `Settings` (MPC address, audio, panel skins), `Diagnostics`,
+   `Q-Link modes`, `All buttons`, `Big screen`, `Expand` (changes to `Contract`
+   when the wide layout is active), `Full screen`, `OBS`.
 
 State files created next to the exe (delete to reset): `config.json`,
 `qlink_bank.txt`, `pad_colors.json`, `button_leds.json`, `captures/`.
@@ -153,7 +166,7 @@ Covers the usbmon binary/hex USB-MIDI parser (multi-pad 64-byte URBs, split SysE
 bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the button
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
-button-listener parsing and Link Audio channel selection. 26 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+button-listener parsing, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle and expander button labels. 29 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).
