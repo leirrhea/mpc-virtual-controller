@@ -8,7 +8,7 @@ and LEDs, while the MPC keeps running standalone.
 Unofficial companion tool; not affiliated with or endorsed by Akai Professional /
 inMusic.
 
-Current release: **1.0.0** ([v1.0.0](https://github.com/leirrhea/mpc-virtual-controller/releases/tag/v1.0.0), first public stable version).
+Current release: **1.0.1** ([v1.0.1](https://github.com/leirrhea/mpc-virtual-controller/releases/tag/v1.0.1)). See [CHANGELOG.md](CHANGELOG.md) for what changed.
 
 ## Screenshots
 

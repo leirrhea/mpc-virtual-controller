@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.1 (unreleased)
+## 1.0.1 - 2026-12-19
 
 Desktop companion for Akai MPC One / MPC One+ / other MPC OS 3.x units with a
 compatible button profile. Tested on an MPC One+ (Gen1, MPC OS 3.11.0.12) with
