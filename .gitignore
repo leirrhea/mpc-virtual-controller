@@ -30,3 +30,4 @@ docs/reference/
 __pycache__/
 *.pyc
 .venv/
+.venv-win/

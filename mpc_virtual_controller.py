@@ -62,7 +62,9 @@ def _res(name):
     return os.path.join(HERE, name)
 
 
-PROFILE_PATH = _res("buttons.conf")
+PROFILE_PATH = _res("buttons.conf")       # MPC One profile; other models use devices/<model>/buttons.conf
+DEVICES_DIR = _res("devices")
+MODELS = {"one": "MPC One / One+", "live3": "MPC Live III", "force": "Force"}
 META_PATH = _res("profile_meta.json")
 ICON_PATH = _res("mpc_icon.ico")
 USBMON_BIN_PATH = _res("usbmon_reader")
@@ -80,7 +82,7 @@ ADDIN_FRESH_SECONDS = 240
 SSH_OPTS = [
     "-o", "BatchMode=yes",
     "-o", "StrictHostKeyChecking=no",
-    "-o", "UserKnownHostsFile=NUL",
+    "-o", "UserKnownHostsFile=" + os.devnull,
     "-o", "ConnectTimeout=8",
     "-o", "ExitOnForwardFailure=yes",
     "-o", "ServerAliveInterval=15",
@@ -201,8 +203,17 @@ SKINS = {
         "label": (255, 236, 150),
         "housing": ((36, 42, 54), (10, 13, 20), (140, 155, 180)),
     },
+    "cream": {
+        "name": "Cream Retro (Live III)",
+        "top": (236, 228, 208), "bottom": (214, 204, 180), "outline": (120, 110, 90),
+        "inner": (250, 245, 230), "shadow": (168, 158, 134),
+        "ring": (196, 186, 162), "ring_outline": (110, 100, 82),
+        "label": (58, 54, 48),
+        "sub": (120, 112, 98),          # Shift functions printed below the caps
+        "grille": ((92, 88, 82), (70, 67, 62), (50, 48, 44)),
+    },
 }
-SKIN_ORDER = ("red", "blue", "gold", "black", "renaissance", "colorblind")
+SKIN_ORDER = ("red", "blue", "gold", "black", "renaissance", "colorblind", "cream")
 
 DEFAULT_TRAIL_COLORS = {
     "screen": "#2fd8ff",      # computer touch on the MPC touchscreen
@@ -644,15 +655,25 @@ def check_or_load_addin(host, user="root", force=False, timeout=150.0):
 class MPCConnection:
     """SSH tunnel + HTTP client for mpc-addin-remote."""
 
-    def __init__(self, host, user="root"):
+    def __init__(self, host, user="root", direct=False):
         self.host = host
         self.user = user
+        self.direct = direct         # talk to host:6720 straight away (addin listening on the LAN), no SSH tunnel
         self.local_port = None
         self._ssh = None
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def connect(self, force_addin=False):
         self.close()
+        if self.direct:
+            # the addin listens on the network (bind=0.0.0.0): plain HTTP to <host>:6720, no SSH tunnel
+            self.local_port = REMOTE_PORT
+            try:
+                return json.loads(self.get("/info", timeout=4.0))
+            except Exception as e:
+                self.local_port = None
+                raise RuntimeError("No MPC Remote add-in answered at %s:%d (--direct needs bind=0.0.0.0 in its "
+                                   "settings): %s" % (self.host, REMOTE_PORT, e))
         state, detail = check_or_load_addin(self.host, self.user, force=force_addin)
         if state == "busy":
             raise AddinNeedsRestart(
@@ -716,12 +737,14 @@ class MPCConnection:
         self.local_port = None
 
     def alive(self):
+        if self.direct:
+            return self.local_port is not None
         return self._ssh is not None and self._ssh.poll() is None
 
     def _request(self, path, data=None, headers=None, timeout=5.0):
         if not self.local_port:
             raise RuntimeError("not connected")
-        url = "http://127.0.0.1:%d%s" % (self.local_port, path)
+        url = "http://%s:%d%s" % (self.host if self.direct else "127.0.0.1", self.local_port, path)
         req = urllib.request.Request(url, data=data, headers=headers or {})
         try:
             with self._opener.open(req, timeout=timeout) as r:
@@ -767,6 +790,10 @@ class MPCConnection:
             return "ok"
         return self.get("/dial?" + urllib.parse.urlencode({"delta": delta}))
 
+    def set_value(self, name, value):
+        """An absolute controller (Force crossfader): the addin's /set (LED-hook build)."""
+        return self.get("/set?" + urllib.parse.urlencode({"name": name, "value": max(0, min(127, int(value)))}))
+
     def touch_down(self, x, y):
         return self.get("/down?" + urllib.parse.urlencode({"x": int(x), "y": int(y)}))
 
@@ -799,12 +826,13 @@ class MPCConnection:
                            creationflags=_no_window())
         return (r.stdout or "") + (("\n[stderr]\n" + r.stderr) if r.stderr.strip() else "")
 
-    def upload_profile(self):
+    def upload_profile(self, profile_path=None):
+        PROFILE_PATH = profile_path or globals()["PROFILE_PATH"]
         if not os.path.exists(PROFILE_PATH):
             raise RuntimeError("buttons.conf is missing beside the script")
         remote = "/data/mpc-addins/remote/buttons.conf"
         base = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
-                "-o", "UserKnownHostsFile=NUL", "-o", "ConnectTimeout=8", "-o", "LogLevel=ERROR"]
+                "-o", "UserKnownHostsFile=" + os.devnull, "-o", "ConnectTimeout=8", "-o", "LogLevel=ERROR"]
         r = subprocess.run(["scp", *base, PROFILE_PATH, "%s@%s:%s.new" % (self.user, self.host, remote)],
                            capture_output=True, text=True, timeout=25, creationflags=_no_window())
         if r.returncode:
@@ -2502,6 +2530,10 @@ def _panel_font(size, bold=True):
         candidates += ["C:/Windows/Fonts/segoeuib.ttf", "C:/Windows/Fonts/seguisb.ttf", "C:/Windows/Fonts/arialbd.ttf"]
     else:
         candidates += ["C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf"]
+    # the same fonts seen from WSL, then common Linux fonts (offline renders, Linux runs)
+    candidates += [c.replace("C:/", "/mnt/c/") for c in candidates]
+    candidates += ["/usr/share/fonts/truetype/dejavu/DejaVuSans%s.ttf" % ("-Bold" if bold else ""),
+                   "DejaVuSans%s.ttf" % ("-Bold" if bold else "")]
     font = None
     for path in candidates:
         if os.path.exists(path):
@@ -2529,7 +2561,8 @@ def _draw_round_gradient(img, box, radius, top, bottom, outline, outline_w, shad
     d = ImageDraw.Draw(img)
     if shadow:
         off = max(2, int(round(h * 0.055)))
-        d.rounded_rectangle((x0, y0 + off, x1, y1 + off), radius=radius, fill=(74, 11, 15, 255))
+        sc = tuple(shadow) if isinstance(shadow, (tuple, list)) else (74, 11, 15)   # True = the red panel's shadow
+        d.rounded_rectangle((x0, y0 + off, x1, y1 + off), radius=radius, fill=sc + (255,))
     tile = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     td = ImageDraw.Draw(tile)
     for yy in range(h):
@@ -2626,6 +2659,77 @@ def pad_tile_photo(rgb, w_px, h_px):
     return photo
 
 
+def led7(rgb):
+    """A 7-bit colour from the surface sysex as 8-bit; a gamma lifts the low values (the Force shows empty
+    clip slots at a few percent of the track colour) without turning dim colours into full ones."""
+    if not any(rgb):
+        return None
+    # LEDs look much brighter than their PWM value: MPC's "white" is only 25/127 but reads as white on the pads
+    return tuple(min(255, int(round(255.0 * 1.35 * (max(0, int(c)) / 127.0) ** 0.4))) for c in rgb)
+
+
+_ZONE_CACHE = {}
+
+
+def pad_zone_image(zones, num, w_px, h_px):
+    """A Live III / Force pad: grey cap, pad number, and its LEDs (1 = whole edge, 4 = the four corners)."""
+    key = (tuple(zones), num, int(w_px), int(h_px))
+    if key in _ZONE_CACHE:
+        return _ZONE_CACHE[key]
+    if len(_ZONE_CACHE) > 400:              # colours change all the time: keep the cache bounded (both pad styles)
+        _ZONE_CACHE.clear()
+    S = 3
+    W, H = max(9, int(round(w_px)) * S), max(9, int(round(h_px)) * S)
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    m = min(W, H)
+    rad = max(2, int(0.05 * m))
+    d.rounded_rectangle((0, 0, W - 1, H - 1), radius=rad, fill=(20, 20, 22, 255))
+    ring = max(2, int(0.075 * m))
+    inset = max(1, int(0.03 * m))
+    off = (58, 58, 62)
+    if len(zones) == 4:
+        # corners: 0 bottom-left, 1 bottom-right, 2 top-right, 3 top-left is a guess to check on the device
+        aw, ah = int(W * 0.40), int(H * 0.40)
+        x0, y0, x1, y1 = inset, inset, W - 1 - inset, H - 1 - inset
+        boxes = {   # each corner = a horizontal and a vertical arm
+            3: [(x0, y0, x0 + aw, y0 + ring), (x0, y0, x0 + ring, y0 + ah)],
+            2: [(x1 - aw, y0, x1, y0 + ring), (x1 - ring, y0, x1, y0 + ah)],
+            1: [(x1 - aw, y1 - ring, x1, y1), (x1 - ring, y1 - ah, x1, y1)],
+            0: [(x0, y1 - ring, x0 + aw, y1), (x0, y1 - ah, x0 + ring, y1)],
+        }
+        for z, rects in boxes.items():
+            col = zones[z] or off
+            for r in rects:
+                d.rectangle(r, fill=col + (255,))
+    else:
+        # Force: the whole pad lights up; unlit pads are the grey cap
+        col = zones[0]
+        fill = col if col else (62, 62, 66)
+        d.rounded_rectangle((inset, inset, W - 1 - inset, H - 1 - inset), radius=rad, fill=fill + (255,))
+        d.rounded_rectangle((inset, inset, W - 1 - inset, H - 1 - inset), radius=rad, outline=(10, 10, 10, 255),
+                            width=max(1, int(0.02 * m)))
+        out = img.resize((max(1, int(w_px)), max(1, int(h_px))), _LANCZOS)
+        _ZONE_CACHE[key] = out
+        return out
+    cap = inset + ring + max(1, int(0.02 * m))
+    d.rounded_rectangle((cap, cap, W - 1 - cap, H - 1 - cap), radius=max(1, rad // 2), fill=(74, 74, 78, 255))
+    if num is not None:
+        f = _panel_font(max(6, int(0.10 * m)), True)
+        d.text((cap + int(0.05 * m), cap + int(0.03 * m)), "%02d" % num, font=f, fill=(200, 200, 200, 255))
+    out = img.resize((max(1, int(w_px)), max(1, int(h_px))), _LANCZOS)
+    _ZONE_CACHE[key] = out
+    return out
+
+
+def lit_overlay_image(rgb, alpha, w_px, h_px, radius_px):
+    img = Image.new("RGBA", (max(1, int(w_px)), max(1, int(h_px))), (0, 0, 0, 0))
+    ImageDraw.Draw(img).rounded_rectangle((0, 0, img.width - 1, img.height - 1), radius=max(1, int(radius_px)),
+                                          fill=tuple(rgb) + (int(alpha),), outline=tuple(rgb) + (255,),
+                                          width=max(1, int(round(min(w_px, h_px) * 0.06))))
+    return img
+
+
 _LED_TILE_CACHE = {}
 
 
@@ -2714,8 +2818,17 @@ def button_led_photo(rgb, w_px, h_px, radius_px):
 
 # ---------------------------------------------------------------------------
 class App:
-    def __init__(self, root, conn, info, buttons, knobs, meta):
+    model = "one"            # class defaults, so partly built instances (tests, tools) act as the MPC One
+    device_layout = None
+    profile_path = None
+
+    def __init__(self, root, conn, info, buttons, knobs, meta, model="one"):
         self.root = root
+        self.model = model if model in MODELS else "one"
+        self.profile_path = PROFILE_PATH if getattr(self, "model", "one") == "one" else os.path.join(DEVICES_DIR, self.model, "buttons.conf")
+        self.knob_names = dict(KNOB_NAMES)     # knob index -> turn name; device models replace these
+        self.touch_names = dict(TOUCH_NAMES)   # knob index -> touch-note button name
+        self.device_layout = None
         self.conn = conn
         self.info = info
         self.meta = meta
@@ -2798,7 +2911,7 @@ class App:
         self._pad_pending = {}
         self._pad_drawn_at = {}
         self._pad_pump_jobs = {}
-        self._knob_angles = [0.0, 0.0, 0.0, 0.0]
+        self._knob_angles = [0.0] * 8
         self._dial_angle = 0.0
         self._screen_touch_down = False
         self._screen_last_xy = (0, 0)
@@ -2854,11 +2967,16 @@ class App:
         self._poll_ui()
         threading.Thread(target=self._qlink_worker, daemon=True).start()
         threading.Thread(target=self._screen_loop, daemon=True).start()
-        threading.Thread(target=self._led_monitor_loop, daemon=True).start()
-        threading.Thread(target=self._hardware_listen_loop, daemon=True).start()
+        if getattr(self, "model", "one") == "one":      # usbmon LED/pad mirroring is MPC One specific (Live III kernels have no usbmon)
+            threading.Thread(target=self._led_monitor_loop, daemon=True).start()
+            threading.Thread(target=self._hardware_listen_loop, daemon=True).start()
+        else:                                           # Live III / Force: the addin's /leds and /input
+            threading.Thread(target=self._device_led_loop, daemon=True).start()
         if self.desktop_audio_enabled:
             self.audio_player.enable()
         self.root.after(2000, self._keepalive)
+        if getattr(self, "device_layout", None):
+            self.root.after(1500, self._check_profile)
 
     # ------------------------------------------------------------- model
     def _build_led_names(self):
@@ -2866,7 +2984,7 @@ class App:
         self.led_names = {}
         self.hw_msg_map = {}
         try:
-            with open(PROFILE_PATH, encoding="utf-8") as f:
+            with open(getattr(self, "profile_path", None) or PROFILE_PATH, encoding="utf-8") as f:
                 for line in f:
                     line = line.strip()
                     if not line or line.startswith("#") or "=" not in line:
@@ -2908,6 +3026,9 @@ class App:
             self.button_defs.append(b)
             self.button_rects[name] = (x, y, w, h)
 
+        if getattr(self, "model", "one") != "one":
+            self._build_model_device(add_btn)
+            return
         if getattr(self, "layout_mode", "square") == "wide":
             self._build_model_wide(add_btn)
             return
@@ -3011,6 +3132,223 @@ class App:
         self.bank_pos = (901.0, 326.0)
         self.bank_rules = ((822.0, 868.0), (934.0, 980.0))
         self.housing_rect = (581.0, 876.0, 403.0, 65.0)
+
+    def _build_model_device(self, add_btn):
+        """Live III / Force: geometry from devices/<model>/layout.json (see tools/ and docs/LIVE3_FORCE.md)."""
+        with open(os.path.join(DEVICES_DIR, self.model, "layout.json"), encoding="utf-8") as f:
+            lay = json.load(f)
+        self.device_layout = lay
+        self.design_w, self.design_h = int(round(lay["design"][0])), int(round(lay["design"][1]))
+        self.screen_rect = tuple(lay["screen"])
+        self.bezel = tuple(lay["bezel"])
+        for b in lay["buttons"]:
+            x, y, w, h = b["rect"]
+            add_btn(b["name"], b.get("label"), x, y, w, h, style=b.get("style", "light"),
+                    latch_default=(b["name"] == "SHIFT"), cap_label=b.get("cap_label"), sub=b.get("sub"))
+            self.button_defs[-1].update(label_pos=b.get("label_pos", "cap"), sub_pos=b.get("sub_pos", "cap"),
+                                        led=b.get("led"))
+        self.pads = []
+        for p in lay["pads"]:
+            self.pads.append({"name": p["name"], "num": p["num"], "colour": "#000000", "rgb": (0, 0, 0),
+                              "rect": tuple(p["rect"])})
+            self.button_rects[p["name"]] = tuple(p["rect"])
+        self.knob_centers = [tuple(k["center"]) for k in lay["knobs"]]
+        self.knob_r = lay["knobs"][0]["r"]
+        self.knob_hit_r = self.knob_r * 1.15
+        self.knob_names = {i: k["name"] for i, k in enumerate(lay["knobs"])}
+        self.touch_names = {i: k["touch"] for i, k in enumerate(lay["knobs"])}
+        self._knob_angles = [0.0] * len(self.knob_centers)
+        try:
+            with open(os.path.join(DEVICES_DIR, self.model, "leds.json"), encoding="utf-8") as f:
+                self.led_map = json.load(f)
+        except Exception:
+            self.led_map = {}
+        self.pad_zone_count = 4 if self.model == "live3" else 1
+        # physical input (the addin's /input): (kind, channel, number) -> profile name
+        self.input_names = {}
+        try:
+            with open(self.profile_path, encoding="ascii") as f:
+                for line in f:
+                    line = line.split("#", 1)[0].strip()
+                    if "=" not in line:
+                        continue
+                    name, rhs = (t.strip() for t in line.split("=", 1))
+                    parts = rhs.split()
+                    ch = int(parts[1]) if len(parts) > 1 else 1
+                    if parts[0].startswith("cc"):
+                        self.input_names[("cc", ch, int(parts[0][2:]))] = name
+                    else:
+                        self.input_names[("note", ch, int(parts[0]))] = name
+        except Exception:
+            pass
+        self.pad_zones, self.seq_colours, self.dev_button_leds = {}, {}, {}
+        self.qlink_dot_values, self.strip_light_values = [], []
+        self.dial_center = tuple(lay["dial"]["center"])
+        # layout r = outer ring; the renderer draws the ring at 67/49.5 of dial_r
+        self.dial_r = lay["dial"]["r"] * 49.5 / 67.0
+        self.dial_hit_r = lay["dial"]["r"]
+        self.led_centers = [tuple(l["center"]) for l in lay.get("qlink_leds", [])]
+        self.led_r = lay["qlink_leds"][0]["r"] if lay.get("qlink_leds") else 4.0
+        px, py, pw, ph = lay["panel"]
+        self.caption_pos = (px + pw / 2.0, py + 18.0) if self.model == "live3" else (px + pw / 2.0, py + 30.0)
+        self.caption_size = 14
+        self.caption_text = ""          # the real panels print the model name elsewhere; keep the top clear
+        self.brand_pos = self.brand_sub_pos = None
+        self.brand_size = 0
+        self.bank_pos = None
+        self.bank_rules = ()
+        self.housing_rect = None
+
+    DEVICE_TEXT = {"REC": (235, 64, 64), "OVERDUB": (235, 64, 64), "STOP": (244, 150, 40),
+                   "PLAY": (84, 204, 96), "PLAY-START": (84, 204, 96)}
+
+    def device_label_colour(self, name, level):
+        """Colour of a cap's printed name: level None = no LED behind it, 0 unlit, 1 dim, 2 bright."""
+        full = self.DEVICE_TEXT.get(name, (236, 236, 232))
+        if level is None:
+            return full
+        k = (0.5 if name not in self.DEVICE_TEXT else 0.62, 0.78, 1.0)[max(0, min(2, level))]
+        return tuple(int(c * k) for c in full)
+
+    @staticmethod
+    def device_led_level(value):
+        """MPC's LED value as 0 off / 1 dim / 2 bright. Seen on the Live III: 0, 1, 2, 3, 4, 5, 7; 3, 5 and 7 show
+        as bright (STOP when stopped, MAIN in Main mode, TC on) - a reading to confirm against the panel."""
+        if value <= 0:
+            return 0
+        return 2 if value in (3, 5, 7) or value >= 8 else 1
+
+    def _draw_device_label(self, d, R, b, ox, oy, colour):
+        """The name printed on a cap, at design offset (ox, oy) and scale R; used for the panel and the lit text."""
+        x, y, w, h = b["x"] - ox, b["y"] - oy, b["w"], b["h"]
+        col = tuple(colour) + (255,)
+        def fit(text, size, maxw):
+            while size > 3.2:
+                f = _panel_font(size * R, True)
+                if d.textlength(text, font=f) <= maxw * R:
+                    return f
+                size -= 0.3
+            return _panel_font(3.2 * R, True)
+        label = b.get("label")
+        lp = b.get("label_pos", "cap")
+        if label is None:
+            cl = b.get("cap_label") or ""
+            if cl:
+                f = fit(cl, min(12.0, h * 0.62), w - 4)
+                if cl in ("+", "\u2212"):
+                    d.text(((x + w / 2) * R, (y + h / 2) * R), cl, font=f, fill=col, anchor="mm")
+                else:
+                    d.text(((x + 3.0) * R, (y + 1.0) * R), cl, font=f, fill=col, anchor="la")
+        elif lp == "center":
+            d.text(((x + w / 2) * R, (y + h / 2) * R), label, font=fit(label, 7.0, w - 4), fill=col, anchor="mm")
+        elif lp == "cap":
+            words = label.split()
+            size = min(5.6, h * 0.22)
+            f = fit(label, size, w - 5)
+            if len(words) > 1 and f.size < 4.0 * R and h > 18:   # too small on one line: use two lines
+                half = (len(words) + 1) // 2
+                l1, l2 = " ".join(words[:half]), " ".join(words[half:])
+                f = fit(max(l1, l2, key=len), size, w - 5)
+                d.text(((x + 2.5) * R, (y + 2.0) * R), l1, font=f, fill=col, anchor="la")
+                d.text(((x + 2.5) * R, (y + 2.0) * R + f.size * 1.05), l2, font=f, fill=col, anchor="la")
+            else:
+                d.text(((x + 2.5) * R, (y + 2.0) * R), label, font=f, fill=col, anchor="la")
+
+    def device_lit_label_image(self, b, level, sc):
+        """The cap's name lit (dim or bright, with a soft glow when bright), cap-sized, transparent elsewhere."""
+        from PIL import ImageFilter
+        pad = 3
+        W, H = int(b["w"] * sc) + 2 * pad, int(b["h"] * sc) + 2 * pad
+        txt = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        self._draw_device_label(ImageDraw.Draw(txt), sc, b, b["x"] - pad / sc, b["y"] - pad / sc,
+                                self.device_label_colour(b["name"], level))
+        if level < 2:
+            return txt
+        glow = txt.filter(ImageFilter.GaussianBlur(max(1.0, sc * 1.2)))
+        out = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        out.alpha_composite(glow)
+        out.alpha_composite(glow)
+        out.alpha_composite(txt)
+        return out
+
+    def _draw_device_cap(self, img, d, R, rect_px, b, sk, lbl):
+        """Live III / Force caps as printed on the hardware: black caps, name in white at the top left,
+        Shift function in red at the bottom; step numbers above and step functions below their caps."""
+        x, y, w, h = b["x"], b["y"], b["w"], b["h"]
+        radius = min(4.0, h * 0.18) * R
+        if b["style"] == "dark" and b.get("cap_label") == "":
+            top, bot = (30, 30, 32), (12, 12, 14)          # Force track-assign bars
+        else:
+            top, bot = (58, 58, 60), (26, 26, 28)
+        _draw_round_gradient(img, rect_px(x, y, w, h), radius, top, bot, (6, 6, 6), 1.2 * R,
+                             shadow=tuple(int(c * 0.55) for c in sk["bottom"]))
+        white = (236, 236, 232, 255)
+        red = (226, 58, 52, 255)
+        def fit(text, size, maxw):
+            while size > 3.2:
+                f = _panel_font(size * R, True)
+                if d.textlength(text, font=f) <= maxw * R:
+                    return f
+                size -= 0.3
+            return _panel_font(3.2 * R, True)
+        label, sub = b.get("label"), b.get("sub")
+        lp, sp = b.get("label_pos", "cap"), b.get("sub_pos", "cap")
+        if b.get("led") == "bar":                          # step buttons: unlit LED window in the cap
+            d.rounded_rectangle(rect_px(x + w * 0.2, y + h * 0.3, w * 0.6, h * 0.3), radius=1.2 * R,
+                                fill=(16, 16, 16, 255))
+        if lp == "above":
+            d.text(((x + w / 2) * R, (y - 4.0) * R), label, font=fit(label, 5.4, w), fill=lbl + (255,), anchor="mm")
+        else:
+            lit_able = b["name"] in getattr(self, "led_map", {}).get("cc", {})
+            self._draw_device_label(d, R, b, 0.0, 0.0, self.device_label_colour(b["name"], 0 if lit_able else None))
+        if sub:
+            if sp == "below":
+                d.text(((x + w / 2) * R, (y + h + 4.2) * R), sub, font=fit(sub, 4.6, w + 14),
+                       fill=sk.get("sub", lbl) + (255,), anchor="mm")
+            elif sp == "right":
+                d.text(((x + w - 2.5) * R, (y + h - 2.0) * R), sub, font=fit(sub, 5.0, w - 5), fill=red, anchor="rd")
+            else:
+                d.text(((x + 2.5) * R, (y + h - 2.0) * R), sub, font=fit(sub, min(5.0, h * 0.2), w - 5), fill=red,
+                       anchor="ld")
+
+    def _render_device_extras(self, img, d, R, rect_px, sk, lbl):
+        """Non-interactive parts of the Live III / Force panels: volume knob, OLED strip, touch strip,
+        crossfader, speaker grille."""
+        lay = getattr(self, "device_layout", None)
+        if not lay:
+            return
+        if lay.get("grille"):
+            gt, gb, go = sk.get("grille", ((30, 30, 32), (18, 18, 20), (60, 60, 62)))
+            _draw_round_gradient(img, rect_px(*lay["grille"]), 10 * R, gt, gb, go, 1.5 * R, shadow=False)
+        if lay.get("oled_strip"):
+            _draw_round_gradient(img, rect_px(*lay["oled_strip"]), 6 * R, (24, 24, 24), (12, 12, 12),
+                                 (60, 60, 60), 1.5 * R, shadow=False)
+        for o in lay.get("oleds", []):
+            d.rectangle(rect_px(*o["rect"]), fill=(0, 0, 0, 255), outline=(70, 70, 70, 255), width=R)
+        for key in ("touch_strip", "rate_lights"):
+            if lay.get(key):
+                _draw_round_gradient(img, rect_px(*lay[key]["rect"]), 5 * R, (36, 36, 38), (20, 20, 22),
+                                     (70, 70, 72), 1.5 * R, shadow=False)
+        if lay.get("rate_lights") and getattr(self, "led_map", {}).get("strip_lights"):
+            x, y, w, h = lay["rate_lights"]["rect"]       # the strip's 25 light sockets, light 1 at the bottom
+            n = len(self.led_map["strip_lights"])
+            r = min(w * 0.11, h / n * 0.3)
+            for i in range(n):
+                cy = y + h - (i + 0.5) * h / n
+                _ellipse(d, (x + w * 0.22) * R, cy * R, r * R, fill=(58, 20, 18, 255))
+        if lay.get("crossfader"):
+            cf = lay["crossfader"]
+            d.rounded_rectangle(rect_px(*cf["rect"]), radius=3 * R, fill=(10, 10, 10, 255))
+            d.text((rect_px(*cf["rect"])[0] - 8 * R, rect_px(*cf["rect"])[1] + 2 * R), "A",
+                   font=_panel_font(7 * R, True), fill=lbl + (255,), anchor="rm")
+            d.text((rect_px(*cf["rect"])[2] + 8 * R, rect_px(*cf["rect"])[1] + 2 * R), "B",
+                   font=_panel_font(7 * R, True), fill=lbl + (255,), anchor="lm")   # the cap is drawn live
+        if lay.get("volume"):
+            (cx, cy), r = lay["volume"]["center"], lay["volume"]["r"]
+            _ellipse(d, cx * R, cy * R, r * R, fill=(25, 25, 25, 255), outline=(108, 108, 108, 255), width=2 * R)
+            _ellipse(d, cx * R, cy * R, r * 0.7 * R, fill=(50, 50, 50, 255))
+            d.text((cx * R, (cy + r + 7) * R), "VOLUME", font=_panel_font(7 * R, True), fill=lbl + (255,),
+                   anchor="mm")
 
     def _build_model_wide(self, add_btn):
         """Widescreen ("expander") layout: 2000 x 900 design px; big screen centred, controls at the sides."""
@@ -3246,8 +3584,14 @@ class App:
 
         # screen bezel + inner display area (the live screen image is drawn dynamically)
         bx, by, bw, bh = self.bezel
-        _draw_round_gradient(img, rect_px(bx, by, bw, bh), 12 * R, (26, 26, 26), (12, 12, 12),
-                             (65, 65, 65), 2 * R, shadow=False)
+        if getattr(self, "device_layout", None):   # Live III / Force: a thin square frame around the picture
+            sx0, sy0, sw0, sh0 = self.screen_rect
+            bx, by, bw, bh = sx0 - 3.0, sy0 - 3.0, sw0 + 6.0, sh0 + 6.0
+            _draw_round_gradient(img, rect_px(bx, by, bw, bh), 1.5 * R, (26, 26, 26), (12, 12, 12),
+                                 (65, 65, 65), 1.2 * R, shadow=False)
+        else:
+            _draw_round_gradient(img, rect_px(bx, by, bw, bh), 12 * R, (26, 26, 26), (12, 12, 12),
+                                 (65, 65, 65), 2 * R, shadow=False)
         sx, sy, sw_, sh_ = self.screen_rect
         d.rectangle(rect_px(sx, sy, sw_, sh_), fill=(0, 0, 0, 255))
 
@@ -3274,10 +3618,12 @@ class App:
             _ellipse(d, lx * R, ly * R, (self.led_r + 1.1) * R,
                      fill=tuple(int(c * 0.8) for c in sk["outline"]) + (255,),
                      outline=tuple(int(c * 0.75) for c in sk["top"]) + (255,), width=1.5 * R)
-        bpx, bpy = self.bank_pos
-        d.text((bpx * R, bpy * R), "BANK", font=F(9.0), fill=lbl + (255,), anchor="mm")
-        for xa, xb in self.bank_rules:
-            d.line((xa * R, bpy * R, xb * R, bpy * R), fill=lbl + (255,), width=max(1, int(1.4 * R)))
+        if self.bank_pos:
+            bpx, bpy = self.bank_pos
+            d.text((bpx * R, bpy * R), "BANK", font=F(9.0), fill=lbl + (255,), anchor="mm")
+            for xa, xb in self.bank_rules:
+                d.line((xa * R, bpy * R, xb * R, bpy * R), fill=lbl + (255,), width=max(1, int(1.4 * R)))
+        self._render_device_extras(img, d, R, rect_px, sk, lbl)
 
         # housing behind the transport row (optional per layout)
         _ht, _hb, _ho = sk.get("housing", ((20, 20, 20), (8, 8, 8), (52, 52, 52)))
@@ -3300,7 +3646,11 @@ class App:
             style = b["style"]
             top, bot, outl = cap_styles[style]
             radius = min(7.0, h * 0.28) * R
-            _draw_round_gradient(img, rect_px(x, y, w, h), radius, top, bot, outl, 1.5 * R, shadow=True)
+            if getattr(self, "model", "one") == "one":
+                _draw_round_gradient(img, rect_px(x, y, w, h), radius, top, bot, outl, 1.5 * R, shadow=True)
+            if getattr(self, "model", "one") != "one":
+                self._draw_device_cap(img, d, R, rect_px, b, sk, lbl)
+                continue
             if b["label"] is not None:
                 lines = b["label"].split("\n")
                 for k, line in enumerate(lines):
@@ -3327,7 +3677,7 @@ class App:
 
         # pads: the coloured LED tiles are dynamic canvas images; the static base carries the labels
         pfont = F(8.4)
-        for p in self.pads:
+        for p in (self.pads if getattr(self, "model", "one") == "one" else ()):
             x, y, w, h = p["rect"]
             d.text(((x + w / 2) * R, (y + h + 8.0) * R), "PAD %d" % p["num"], font=pfont,
                    fill=lbl + (255,), anchor="mm")
@@ -3385,6 +3735,9 @@ class App:
         self._layout_pads()
         self._layout_button_leds()
         self._layout_dynamic()
+        if getattr(self, "device_layout", None):
+            self._layout_oleds()
+            self._draw_fader()
         self._update_screen_photo()
 
     def _px(self, x, y):
@@ -3397,7 +3750,7 @@ class App:
                 data = json.load(f)
             for k, v in data.items():
                 pid = int(k)
-                if 1 <= pid <= 16 and isinstance(v, list) and len(v) == 3:
+                if 1 <= pid <= 64 and isinstance(v, list) and len(v) == 3:
                     rgb = tuple(max(0, min(255, int(c))) for c in v)
                     self.pad_colors[pid] = rgb
                     pad_note_peak(rgb)
@@ -3439,8 +3792,13 @@ class App:
             x, y, w, h = p["rect"]
             w_px = max(8, int(round(w * sc)))
             h_px = max(8, int(round(h * sc)))
-            rgb = self.pad_colors.get(p["num"], (0, 0, 0))
-            photo = pad_tile_photo(rgb, w_px, h_px)
+            if getattr(self, "device_layout", None):
+                zones = self.pad_zones.get(p["name"]) or [None] * self.pad_zone_count
+                photo = ImageTk.PhotoImage(pad_zone_image(zones, p["num"] if len(self.pads) <= 16 else None,
+                                                          w_px, h_px))
+            else:
+                rgb = self.pad_colors.get(p["num"], (0, 0, 0))
+                photo = pad_tile_photo(rgb, w_px, h_px)
             if photo is None:
                 continue
             cx, cy = self._px(x, y)
@@ -3551,6 +3909,9 @@ class App:
         self.canvas.delete("btleds")
         self._btn_led_photos = []
         sc = self._scale
+        if getattr(self, "device_layout", None):
+            self._layout_device_leds(sc)
+            return
         for name, val in self.button_leds.items():
             rgb = led_colour(val, name)
             rect = self.button_rects.get(name)
@@ -3577,6 +3938,267 @@ class App:
         except Exception:
             pass
 
+    LIT = {"REC": (255, 60, 50), "OVERDUB": (255, 60, 50), "STOP": (255, 150, 30), "PLAY": (70, 230, 90),
+           "PLAY-START": (70, 230, 90)}
+
+    def _layout_device_leds(self, sc):
+        """Live III / Force: lit buttons (MPC's LED value 1 dim, 2+ bright) and the step buttons' colour LEDs."""
+        defs = {b["name"]: b for b in self.button_defs}
+        for name, val in self.dev_button_leds.items():
+            b = defs.get(name)
+            level = self.device_led_level(val)
+            if not b or level <= 0 or b.get("label_pos") == "above":
+                continue
+            photo = ImageTk.PhotoImage(self.device_lit_label_image(b, level, sc))
+            self._btn_led_photos.append(photo)
+            X, Y = self._px(b["x"], b["y"])
+            self.canvas.create_image(X - 3, Y - 3, anchor="nw", image=photo, tags=("btleds",))
+        for name, rgb in self.seq_colours.items():
+            rect = self.button_rects.get(name)
+            if not rect or rgb is None:
+                continue
+            x, y, w, h = rect
+            if defs.get(name, {}).get("led") != "bar":     # a colour button: the cap lights up, text stays readable
+                img = Image.new("RGBA", (max(1, int(w * sc)), max(1, int(h * sc))), (0, 0, 0, 0))
+                ImageDraw.Draw(img).rounded_rectangle((0, 0, img.width - 1, img.height - 1),
+                                                      radius=max(1, int(min(4.0, h * 0.18) * sc)),
+                                                      fill=tuple(rgb) + (150,))
+                photo = ImageTk.PhotoImage(img)
+                self._btn_led_photos.append(photo)
+                X, Y = self._px(x, y)
+                self.canvas.create_image(X, Y, anchor="nw", image=photo, tags=("btleds",))
+                continue
+            X0, Y0 = self._px(x + w * 0.2, y + h * 0.3)
+            X1, Y1 = self._px(x + w * 0.8, y + h * 0.6)
+            self.canvas.create_rectangle(X0, Y0, X1, Y1, fill="#%02x%02x%02x" % rgb, outline="", tags=("btleds",))
+        for i, val in enumerate(self.qlink_dot_values):
+            if val > 0 and i < len(self.led_centers):
+                cx, cy = self.led_centers[i]
+                r = self.led_r
+                k = 0.45 + 0.55 * min(1.0, val / 3.0) if val <= 3 else 0.45 + 0.55 * min(1.0, val / 127.0)
+                X0, Y0 = self._px(cx - r, cy - r)
+                X1, Y1 = self._px(cx + r, cy + r)
+                self.canvas.create_oval(X0, Y0, X1, Y1, fill="#%02x%02x%02x" % (int(255 * k), int(40 * k), int(30 * k)),
+                                        outline="", tags=("btleds",))
+        rl = self.device_layout.get("rate_lights")
+        if rl and self.strip_light_values:
+            x, y, w, h = rl["rect"]
+            n = len(self.strip_light_values)
+            r = min(w * 0.11, h / n * 0.3)
+            for i, val in enumerate(self.strip_light_values):        # light 1 at the bottom
+                if val <= 0:
+                    continue
+                cy = y + h - (i + 0.5) * h / n
+                cx = x + w * 0.22
+                k = 0.35 + 0.65 * min(1.0, val / 127.0)
+                X0, Y0 = self._px(cx - r, cy - r)
+                X1, Y1 = self._px(cx + r, cy + r)
+                self.canvas.create_oval(X0, Y0, X1, Y1, fill="#%02x%02x%02x" % (int(255 * k), int(36 * k), int(28 * k)),
+                                        outline="", tags=("btleds",))
+        try:
+            self.canvas.tag_raise("latched")
+            self.canvas.tag_raise("press")
+        except Exception:
+            pass
+
+    NO_PANEL_ROUTES = ("This MPC Remote add-in has no panel-state routes: buttons, pads and knobs work, but the "
+                       "lights, Q-Link displays, crossfader, touch strip and hardware trail need mpc-addin-remote with "
+                       "/leds, /input, /oleds and /set (jacob-sabella/mpc-addin-remote#12)")
+
+    def _device_led_loop(self):
+        """Live III / Force: poll the addin's /leds, /input and /oleds and mirror the panel."""
+        st = {"leds": None, "oled": None, "pos": None, "input": True,
+              "oleds": bool(getattr(self, "device_layout", None) and self.device_layout.get("oleds"))}
+        while not self._closing:
+            wait = self._poll_device_state(st)
+            if wait is None:
+                return
+            time.sleep(wait)
+
+    def _poll_device_state(self, st):
+        """One polling round. Returns the seconds to wait before the next, or None to stop (no such routes)."""
+        if st["oleds"]:
+            try:
+                oj = json.loads(self.conn.get("/oleds", timeout=3.0))
+                if oj.get("serial") != st["oled"]:
+                    st["oled"] = oj.get("serial")
+                    self.post(lambda oj=oj: self._apply_oleds(oj))
+            except Exception as e:
+                if "404" in str(e):
+                    st["oleds"] = False
+        if st["input"]:
+            try:
+                q = "/input" if st["pos"] is None else "/input?since=%d" % st["pos"]
+                ij = json.loads(self.conn.get(q, timeout=3.0))
+                st["pos"] = ij.get("pos", st["pos"])
+                if ij.get("events"):
+                    self.post(lambda ev=ij["events"]: self._apply_input(ev))
+            except Exception as e:
+                if "404" in str(e):
+                    st["input"] = False
+        try:
+            js = json.loads(self.conn.get("/leds", timeout=3.0))
+        except Exception as e:
+            if "404" in str(e):
+                self.panel_routes = False
+                self.post(lambda: self.set_status(self.NO_PANEL_ROUTES, error=True))
+                return None
+            return 1.0
+        self.panel_routes = True
+        if js.get("serial") != st["leds"]:
+            st["leds"] = js.get("serial")
+            self.post(lambda js=js: self._apply_device_leds(js))
+        return 0.12
+
+    def _apply_input(self, events):
+        """Live III / Force: physical presses and turns from the addin's /input. Presses draw the hardware
+        click trail (Settings > Click trail); turns spin the knobs and the data wheel."""
+        knob_index = {n: i for i, n in self.knob_names.items()}
+        now = time.monotonic()
+        for st, d1, d2 in events:
+            kind, ch = st >> 4, (st & 15) + 1
+            if kind in (8, 9):
+                name = self.input_names.get(("note", ch, d1))
+                if name and kind == 9 and d2 > 0 and self.trail_enabled and self.trail_hardware:
+                    self._trigger_hardware_trail(name, fast=True, now=now)
+            elif kind == 11:
+                name = self.input_names.get(("cc", ch, d1))
+                delta = d2 if d2 <= 0x40 else d2 - 0x80
+                if name in knob_index:
+                    i = knob_index[name]
+                    self._knob_angles[i] = (self._knob_angles[i] + delta * 5.0) % 360.0
+                    self._update_knob_pointer(i)
+                elif name == "WHEEL":
+                    self._dial_angle = (self._dial_angle + delta * 12.0) % 360.0
+                    self._update_dial_pointer()
+                if name and self.trail_enabled and self.trail_hardware:
+                    self._trigger_hardware_trail(name, fast=True, now=now)
+
+    def _apply_oleds(self, oj):
+        """The Force's Q-Link displays: 4 pages x 128 column bytes each (bit 0 = top row) -> 128 x 32 pictures."""
+        pics = []
+        for hexs in oj.get("pages", []):
+            raw = bytes.fromhex(hexs.strip())
+            img = Image.new("L", (128, 32), 0)
+            px = img.load()
+            for p in range(4):
+                for x in range(128):
+                    v = raw[p * 128 + x] if p * 128 + x < len(raw) else 0
+                    if v:
+                        for b in range(8):
+                            if v >> b & 1:
+                                px[x, p * 8 + b] = 235
+            pics.append(img)
+        self.oled_pics = pics
+        self._layout_oleds()
+
+    def _fader_to(self, bx):
+        cf = self.device_layout["crossfader"]
+        tx, ty, tw, th = cf["rect"]
+        v = int(round(max(0.0, min(1.0, (bx - tx) / tw)) * 127))
+        if v == getattr(self, "fader_value", None):
+            return
+        self.fader_value = v
+        self._draw_fader()
+        self.set_status("Crossfader %d" % v)
+        self._fader_pending = v
+        if not getattr(self, "_fader_busy", False):
+            self._fader_busy = True
+            self.submit(self._fader_send, self._fader_sent)
+
+    def _fader_send(self):
+        v = self._fader_pending
+        self.conn.set_value("CROSSFADER", v)
+        return v
+
+    def _fader_sent(self, sent, err):
+        self._fader_busy = False
+        if err is not None:
+            self.set_status(self.NO_PANEL_ROUTES if "404" in str(err) else "Crossfader failed: %s" % err, error=True)
+        elif self._fader_pending != sent:          # moved on while sending: send the latest
+            self._fader_busy = True
+            self.submit(self._fader_send, self._fader_sent)
+
+    def _strip_to(self, by):
+        """Touch strip: bottom = 0, top = 16383 (Akai's docs leave the direction open), MSB then LSB."""
+        tx, ty, tw, th = self.device_layout["touch_strip"]["rect"]
+        pos = int(round(max(0.0, min(1.0, (ty + th - by) / th)) * 16383))
+        pos &= 0x3FF0                                  # MPC uses the top 10 bits only
+        if pos == getattr(self, "strip_value", None):
+            return
+        self.strip_value = pos
+        self.canvas.delete("strip")
+        X0, Y = self._px(tx, ty + th - pos / 16383.0 * th)
+        X1, _ = self._px(tx + tw, ty)
+        self.canvas.create_line(X0 + 2, Y, X1 - 2, Y, fill="#f2eadc", width=max(2, int(self._scale * 1.5)),
+                                tags=("strip",))
+        self._strip_pending = pos
+        if not getattr(self, "_strip_busy", False):
+            self._strip_busy = True
+            self.submit(self._strip_send, self._strip_sent)
+
+    def _strip_send(self):
+        v = self._strip_pending
+        self.conn.set_value("TOUCH-STRIP", v >> 7)
+        self.conn.set_value("TOUCH-STRIP-LSB", v & 127)
+        return v
+
+    def _strip_sent(self, sent, err):
+        self._strip_busy = False
+        if err is not None:
+            self.set_status(self.NO_PANEL_ROUTES if "404" in str(err) else "Touch strip failed: %s" % err, error=True)
+        elif self._strip_pending != sent:
+            self._strip_busy = True
+            self.submit(self._strip_send, self._strip_sent)
+
+    def _draw_fader(self):
+        cf = (getattr(self, "device_layout", None) or {}).get("crossfader")
+        if not cf or not self._scale:
+            return
+        self.canvas.delete("fader")
+        tx, ty, tw, th = cf["rect"]
+        cx, cy, cw, ch = cf["cap"]
+        v = getattr(self, "fader_value", 64)
+        x0 = tx + v / 127.0 * tw - cw / 2.0
+        X0, Y0 = self._px(x0, cy)
+        X1, Y1 = self._px(x0 + cw, cy + ch)
+        self.canvas.create_rectangle(X0, Y0, X1, Y1, fill="#4a4a4c", outline="#0c0c0c",
+                                     width=max(1, int(self._scale)), tags=("fader",))
+        XM, _ = self._px(x0 + cw / 2.0, cy)
+        self.canvas.create_line(XM, Y0 + 3, XM, Y1 - 3, fill="#d8d8d8", width=max(1, int(self._scale)), tags=("fader",))
+
+    def _layout_oleds(self):
+        if not HAVE_PIL or not self._scale or not getattr(self, "oled_pics", None):
+            return
+        self.canvas.delete("oleds")
+        self._oled_photos = []
+        for pic, o in zip(self.oled_pics, self.device_layout.get("oleds", [])):
+            x, y, w, h = o["rect"]
+            W, H = max(1, int(w * self._scale)), max(1, int(h * self._scale))
+            # 128 x 32 is 4:1; the drawn window is wider: keep the aspect, centred
+            k = min(W / 128.0, H / 32.0)
+            # pixel text: blow up with hard edges first, then smooth down to the window, so it stays crisp
+            big = pic.resize((512, 128), Image.NEAREST)
+            img = big.resize((max(1, int(128 * k)), max(1, int(32 * k))), _LANCZOS).convert("RGB")
+            photo = ImageTk.PhotoImage(img)
+            self._oled_photos.append(photo)
+            X, Y = self._px(x + w / 2.0, y + h / 2.0)
+            self.canvas.create_image(X, Y, anchor="center", image=photo, tags=("oleds",))
+
+    def _apply_device_leds(self, js):
+        cc = js.get("cc", {})
+        rgb = js.get("rgb", {})
+        m = self.led_map
+        self.dev_button_leds = {name: int(cc.get("1:%d" % n, 0)) for name, n in m.get("cc", {}).items()}
+        self.pad_zones = {name: [led7(rgb[str(i)]) if str(i) in rgb else None for i in ids]
+                          for name, ids in m.get("pad_ids", {}).items()}
+        self.seq_colours = {name: led7(rgb[str(i)]) if str(i) in rgb else None
+                            for name, i in m.get("seq_ids", {}).items()}
+        self.qlink_dot_values = [int(cc.get("1:%d" % n, 0)) for n in m.get("qlink_dots", [])]
+        self.strip_light_values = [int(cc.get("1:%d" % n, 0)) for n in m.get("strip_lights", [])]
+        self._layout_pads()
+        self._layout_button_leds()
+
     def _layout_dynamic(self):
         if not self._scale:
             return
@@ -3592,7 +4214,7 @@ class App:
         sk = self.skin
         sock_fill = "#%02x%02x%02x" % tuple(int(c * 0.8) for c in sk["outline"])
         sock_outl = "#%02x%02x%02x" % tuple(int(c * 0.75) for c in sk["top"])
-        for i in range(4):
+        for i in range(len(self.led_centers)):
             lx, ly = self._px(*self.led_centers[i])
             r = max(2.0, self.led_r * sc)
             item = self.canvas.create_oval(lx - r, ly - r, lx + r, ly + r, fill=sock_fill,
@@ -3700,7 +4322,7 @@ class App:
             r = data[i + 1] & 0x7F
             g = data[i + 2] & 0x7F
             b = data[i + 3] & 0x7F
-            if 1 <= pid <= 16:
+            if 1 <= pid <= 64:
                 out.append((pid, r, g, b))
         return out or None
 
@@ -3824,7 +4446,7 @@ class App:
                     pid, r, g, b = (int(x) for x in parts[1:5])
                 except ValueError:
                     continue
-                if 1 <= pid <= 16:
+                if 1 <= pid <= 64:
                     rgb = (min(255, int(round(r * 255 / 127.0))),
                            min(255, int(round(g * 255 / 127.0))),
                            min(255, int(round(b * 255 / 127.0))))
@@ -3960,8 +4582,16 @@ class App:
             return None
         base = name[:-6] if name.endswith("-TOUCH") else name
         for idx, kn in KNOB_NAMES.items():
-            if base == kn:
+            if base == kn and getattr(self, "model", "one") == "one":
                 cx, cy = self.knob_centers[idx]
+                return self._px(cx, cy)
+        if getattr(self, "device_layout", None):          # Live III / Force names: QLINKn (touch), QLINKn-TURN
+            for idx in range(len(self.knob_centers)):
+                if name in (self.knob_names.get(idx), self.touch_names.get(idx)):
+                    cx, cy = self.knob_centers[idx]
+                    return self._px(cx, cy)
+            if name == "WHEEL":
+                cx, cy = self.dial_center
                 return self._px(cx, cy)
         if base in ("DIAL", "CURSOR-CENTRE", "CURSOR-CENTRE-2"):
             cx, cy = self.dial_center
@@ -4145,7 +4775,8 @@ class App:
                 continue
             gen = getattr(self, "_screen_gen", 0)
             half, fps = self._screen_stream_params()
-            url = "http://127.0.0.1:%d/stream?half=%d&fps=%d" % (port, half, fps)
+            host = self.conn.host if getattr(self.conn, "direct", False) else "127.0.0.1"
+            url = "http://%s:%d/stream?half=%d&fps=%d" % (host, port, half, fps)
             resp = None
             try:
                 # No read timeout: /stream intentionally sends nothing while the screen is unchanged.
@@ -4268,7 +4899,7 @@ class App:
                 im = im.convert("RGBA")
             self._last_frame_pil = im
             self._last_frame_png = data
-            if im.size == (1280, 800):
+            if im.size == (1280, 800) and getattr(self, "model", "one") == "one":
                 bank = self._detect_qlink_bank(im)
                 if bank:
                     self._set_qlink_bank(bank)
@@ -4432,6 +5063,17 @@ class App:
         for i, (cx, cy) in enumerate(self.knob_centers):
             if (bx - cx) ** 2 + (by - cy) ** 2 <= self.knob_hit_r ** 2:
                 return ("knob", i)
+        ts = (getattr(self, "device_layout", None) or {}).get("touch_strip")
+        if ts and "TOUCH-STRIP" in getattr(self, "available", ()):
+            tx, ty, tw, th = ts["rect"]
+            if tx <= bx <= tx + tw and ty <= by <= ty + th:
+                return ("strip", None)
+        cf = (getattr(self, "device_layout", None) or {}).get("crossfader")
+        if cf:
+            tx, ty, tw, th = cf["rect"]
+            ch = cf["cap"][3]
+            if tx - 6 <= bx <= tx + tw + 6 and ty + th / 2 - ch / 2 <= by <= ty + th / 2 + ch / 2:
+                return ("fader", None)
         dx, dy = self.dial_center
         if (bx - dx) ** 2 + (by - dy) ** 2 <= self.dial_hit_r ** 2:
             return ("dial", None)
@@ -4638,7 +5280,15 @@ class App:
             self._knob_drag = {"i": i, "last_y": by, "accum": 0.0}
             self._flash_circle(self.knob_centers[i], self.knob_r)
             self.qlink_down(i)
-            self.set_status("Q-Link %d (%s)" % (i + 1, KNOB_NAMES[i]))
+            self.set_status("Q-Link %d (%s)" % (i + 1, self.knob_names[i]))
+        elif kind == "fader":
+            self._drag = "fader"
+            self._fader_to(bx)
+        elif kind == "strip":
+            self._drag = "strip"
+            if "TOUCH-STRIP-PRESS" in self.available:
+                self.submit(lambda: self.conn.button("TOUCH-STRIP-PRESS", action="down"))
+            self._strip_to(by)
         elif kind == "dial":
             self._drag = "dial"
             self._dial_drag = {"last_y": by, "accum": 0.0, "moved": 0}
@@ -4686,6 +5336,10 @@ class App:
                 self.set_status("Q-Link %d: %s%d  (hold and drag up/down)" % (
                     i + 1, "+" if steps > 0 else "", steps))
                 self.qlink_turn(i, steps)
+        elif self._drag == "fader":
+            self._fader_to(bx)
+        elif self._drag == "strip":
+            self._strip_to(by)
         elif self._drag == "dial" and self._dial_drag:
             d = self._dial_drag
             dy = d["last_y"] - by
@@ -4705,6 +5359,10 @@ class App:
         self._drag = None
         if drag == "screen":
             self._touch_up()
+        elif drag == "strip":
+            self.canvas.delete("strip")
+            if "TOUCH-STRIP-PRESS" in self.available:
+                self.submit(lambda: self.conn.button("TOUCH-STRIP-PRESS", action="up"))
         elif drag == "knob" and self._knob_drag:
             i = self._knob_drag["i"]
             self._knob_drag = None
@@ -4712,7 +5370,7 @@ class App:
         elif drag == "dial" and self._dial_drag:
             d = self._dial_drag
             self._dial_drag = None
-            if d["moved"] == 0:
+            if d["moved"] == 0 and "CURSOR-CENTRE" in self.available:
                 self.tap_button("CURSOR-CENTRE", hold=100)
 
     def _canvas_right(self, event):
@@ -4904,21 +5562,21 @@ class App:
                 kind = op[0]
                 if kind == "down":
                     idx = op[1]
-                    self.conn.button(TOUCH_NAMES[idx], action="down")
+                    self.conn.button(self.touch_names[idx], action="down")
                     self._ql_sent_touch.add(idx)
                 elif kind == "turn":
                     idx, total = op[1], op[2]
-                    touch = TOUCH_NAMES[idx]
+                    touch = self.touch_names[idx]
                     if idx not in self._ql_sent_touch:
                         self.conn.button(touch, action="down")
                         self._ql_sent_touch.add(idx)
                     while total:
                         step = max(-64, min(64, total))
-                        self.conn.turn(KNOB_NAMES[idx], step)
+                        self.conn.turn(self.knob_names[idx], step)
                         total -= step
                 elif kind == "up":
                     idx = op[1]
-                    self.conn.button(TOUCH_NAMES[idx], action="up")
+                    self.conn.button(self.touch_names[idx], action="up")
                     self._ql_sent_touch.discard(idx)
             except Exception as e:
                 self.post(lambda e=e: self.set_status("Q-Link failed: %s" % e, error=True))
@@ -5847,6 +6505,9 @@ class App:
                     bg=BG, width=110, height=32).pack()
 
     def toggle_expander(self):
+        if getattr(self, "model", "one") != "one":
+            self.set_status("Expand/Contract is for the MPC One panel only")
+            return
         self.set_layout("square" if self.layout_mode == "wide" else "wide")
 
     def set_layout(self, mode):
@@ -6092,7 +6753,7 @@ class App:
         card, body = _ui_card(cards_parent, "Panel skin", {"fill": "x", "padx": 18, "pady": (0, 10)})
         skin_var = tk.StringVar(value=self.skin_key)
         swatches = {"red": "#a51e25", "blue": "#1e4aa8", "gold": "#b98d3a",
-                    "black": "#2b2c2f", "renaissance": "#d6d4cb", "colorblind": "#1f273a"}
+                    "black": "#2b2c2f", "renaissance": "#d6d4cb", "colorblind": "#1f273a", "cream": "#e6dcc4"}
         grid = tk.Frame(body, bg=CARD_BG)
         grid.pack(fill=tk.X)
         grid.grid_columnconfigure(0, weight=1, uniform="skin")
@@ -6390,6 +7051,54 @@ class App:
                 self.set_status("Health report complete.")
         self.submit(lambda: self.conn.ssh_run(cmd), done)
 
+    def profile_missing(self):
+        """Names of this model's buttons.conf that the MPC's addin does not know (not uploaded yet, or a profile
+        for another model)."""
+        want = []
+        try:
+            with open(self.profile_path, encoding="ascii") as f:
+                for line in f:
+                    line = line.split("#", 1)[0].strip()
+                    if "=" in line:
+                        want.append(line.split("=", 1)[0].strip())
+        except Exception:
+            return []
+        have = set(self.buttons) | set(self.knobs or [])
+        return [n for n in want if n not in have]
+
+    def _check_profile(self):
+        """Live III / Force: offer to upload the model's button profile when the addin lacks it."""
+        if self._closing:
+            return
+        missing = self.profile_missing()
+        if not missing:
+            return
+        title = MODELS.get(self.model, self.model)
+        if not messagebox.askyesno(
+                APP_NAME,
+                "The MPC Remote add-in on %s doesn't have the %s button profile yet (%d of its controls are "
+                "missing, e.g. %s).\n\nUpload it now? This replaces /data/mpc-addins/remote/buttons.conf on the "
+                "MPC (over SSH). You can also do it later from Diagnostics." % (
+                    self.conn.host, title, len(missing), ", ".join(missing[:3])), parent=self.root):
+            self.set_status("%s profile not uploaded: some buttons won't work (Diagnostics > Upload profile)" % title)
+            return
+        self.set_status("Uploading the %s profile..." % title)
+
+        def done(text, err):
+            if err is not None:
+                self.set_status("Profile upload failed: %s" % err, error=True)
+                return
+            try:
+                self.buttons = self.conn.list_buttons()
+                self.available = set(self.buttons)
+                self.knobs = self.conn.list_knobs()
+            except Exception:
+                pass
+            left = self.profile_missing()
+            self.set_status(text + (" All %s controls are available." % title if not left else
+                                    " Still missing: %s" % ", ".join(left[:4])), error=bool(left))
+        self.submit(lambda: self.conn.upload_profile(self.profile_path), done)
+
     def upload_profile(self):
         self.set_status("Uploading buttons.conf...")
 
@@ -6405,7 +7114,7 @@ class App:
                     self._diag_show(text + "\nButtons: %d\nKnobs: %s" % (len(self.buttons), ", ".join(self.knobs)))
                 except Exception as e:
                     self._diag_show(text + "\n(reload failed: %s)" % e)
-        self.submit(self.conn.upload_profile, done)
+        self.submit(lambda: self.conn.upload_profile(self.profile_path or PROFILE_PATH), done)
 
     # ------------------------------------------------------------- close
     def on_close(self):
@@ -6427,7 +7136,7 @@ class App:
                 self.conn.button(name, action="up")
             for idx in list(self._qlink_active):
                 try:
-                    self.conn.button(TOUCH_NAMES[idx], action="up")
+                    self.conn.button(self.touch_names[idx], action="up")
                 except Exception:
                     pass
         except Exception:
@@ -6519,10 +7228,20 @@ def main(argv=None):
     ap.add_argument("--user", default=os.environ.get("MPC_SSH_USER", "root"), help="SSH user (default root)")
     ap.add_argument("--obs", action="store_true",
                     help="open the OBS output dialog/server at launch (same as the OBS toolbar button)")
+    ap.add_argument("--model", choices=sorted(MODELS), default=None,
+                    help="panel to show: one, live3 or force (default: saved config, else one)")
+    ap.add_argument("--direct", action="store_true", default=None,
+                    help="reach the addin at <host>:6720 over the network instead of through an SSH tunnel")
     ap.add_argument("--version", action="version", version="%s %s" % (APP_NAME, APP_VERSION))
     args = ap.parse_args(argv)
 
     cfg = load_config()
+    model = args.model or os.environ.get("MPC_MODEL") or cfg.get("model") or "one"
+    direct = bool(args.direct if args.direct is not None else cfg.get("direct", False))
+    if model != cfg.get("model") or direct != cfg.get("direct", False):
+        cfg["model"] = model
+        cfg["direct"] = direct
+        save_config(cfg)
     host = args.host or os.environ.get("MPC_HOST") or cfg.get("host")
     root = tk.Tk()
     root.withdraw()
@@ -6539,7 +7258,7 @@ def main(argv=None):
         save_config(cfg)
 
     meta = _load_meta()
-    conn = MPCConnection(host, args.user)
+    conn = MPCConnection(host, args.user, direct=direct)
     try:
         info = connect_mpc(root, conn)
         if info is None:
@@ -6568,7 +7287,7 @@ def main(argv=None):
         print("connect failed: %s" % e, file=sys.stderr)
         return 1
     root.deiconify()
-    app = App(root, conn, info, buttons, knobs, meta)
+    app = App(root, conn, info, buttons, knobs, meta, model=model)
     if args.obs:
         root.after(250, app.open_obs)
     try:

@@ -173,6 +173,14 @@ Diagnostics shows the add-in's effective cap when `/info` reports `max_fps` and
 warns if it is below 30; older add-ins that do not report the field are shown as
 unknown/default (10 fps).
 
+## MPC Live III and Force
+
+`--model live3` and `--model force` show those panels instead of the MPC One, with their own button
+profiles, lights and (Force) Q-Link displays and crossfader. `--direct` connects to the addin over the
+network without an SSH tunnel (plain HTTP; trusted networks only). Lights, displays, the crossfader and
+the touch strip need mpc-addin-remote with the routes from jacob-sabella/mpc-addin-remote#12. See
+[docs/LIVE3_FORCE.md](docs/LIVE3_FORCE.md).
+
 ## Requirements
 
 - Windows 10/11 x64 (with built-in OpenSSH `ssh.exe` / `scp.exe` in PATH).

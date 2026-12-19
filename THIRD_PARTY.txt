@@ -26,9 +26,12 @@ Not bundled - required on the MPC or used as reference:
 - MPC TOOLS by PotentialBreakfast (MIT) - reference for the first-run MPC network
   discovery and the temporary add-in loader used on newer firmware:
   https://github.com/PotentialBreakfast/mpc-tools
-- inmusic-software/mpc-sdk controller-mode MIDI maps/docs - source of the
-  MPC One+ button notes and LED CC numbers in buttons.conf:
+- inmusic-software/mpc-sdk (MIT) controller-mode MIDI maps/docs - source of the
+  MPC One+, MPC Live III and Force button notes and LED CC numbers
+  (buttons.conf, devices/*/buttons.conf, devices/*/leds.json):
   https://github.com/inmusic-software/mpc-sdk
+- Akai MPC Live III / MPC XL and Force user guides - their top-panel drawings
+  were measured for devices/*/layout.json; only the numbers are included.
 - Linux usbmon binary API (/dev/usbmon1) and USB-MIDI protocol.
 - Akai Professional / inMusic MPC OS: target platform only; no Akai software,
   DLLs, artwork or trademarks are included. "MPC" and "Akai" are their owners'
