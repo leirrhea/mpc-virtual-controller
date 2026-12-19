@@ -5,7 +5,8 @@ Windows PC, with the Force's own screen live in the middle. Everything you click
 the Force as if you had pressed it on the hardware, and the Force's lights, pad colours
 and knob displays come back to the panel.
 
-**Status: fully tested on a real Akai Force** (MPC OS 3.9.1 with MockbaMod), December 2026:
+**Status: fully tested on a real Akai Force** (MPC OS 3.9.1 with MockbaMod), December 2026, version 0.1.4
+(`Force Virtual Controller.exe`):
 every button, pad, Q-Link, the data dial, the crossfader, NAVIGATE and the arrows, the lights and the
 screen.
 
