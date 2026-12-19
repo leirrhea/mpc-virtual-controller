@@ -1073,7 +1073,7 @@ class LinkAudioReceiver:
         return channels[0][0] if channels else ""
 
     def subscribe(self):
-        q = queue.Queue(maxsize=1500)
+        q = queue.Queue(maxsize=256)      # ~0.7 s at 44.1 kHz stereo; the player trims tighter
         with self._lock:
             self._subs.add(q)
             self._ensure_started_locked()
@@ -1869,11 +1869,15 @@ class _AsioStream:
 class DesktopAudioPlayer:
     """Play the Link Audio receiver stream directly through a Windows output."""
 
+    MAX_BACKLOG_MS = 60.0
+    KEEP_BACKLOG_MS = 15.0
+
     def __init__(self, receiver, device=""):
         self.receiver = receiver
         self._device = device or ""
         self._lock = threading.Lock()
         self._enabled = False
+        self._trimmed = 0
         self._q = None
         self._stop = None
         self._thread = None
@@ -1941,10 +1945,38 @@ class DesktopAudioPlayer:
             t = self._thread
             running = bool(t is not None and t.is_alive())
         playing = bool(enabled and (time.monotonic() - self._last_audio) < 1.0)
+        with self._lock:
+            q = self._q
+        try:
+            qsize = q.qsize() if q is not None else 0
+        except Exception:
+            qsize = 0
         return {"enabled": enabled, "running": running, "playing": playing,
                 "rate": self._rate, "nch": self._nch, "error": self._last_error,
                 "last_audio": self._last_audio, "latency_ms": round(self.latency_ms(), 1),
-                "device": self._device}
+                "device": self._device, "queue": qsize, "trimmed": self._trimmed}
+
+    def _trim_backlog(self, q, rec_ms):
+        """Drop stale queued records if a burst/reconnect built up audible delay."""
+        if rec_ms <= 0:
+            return
+        try:
+            qs = q.qsize()
+        except Exception:
+            return
+        if qs * rec_ms <= self.MAX_BACKLOG_MS:
+            return
+        keep = max(1, int(self.KEEP_BACKLOG_MS / rec_ms))
+        dropped = 0
+        while qs > keep:
+            try:
+                q.get_nowait()
+                dropped += 1
+                qs -= 1
+            except Exception:
+                break
+        if dropped:
+            self._trimmed += 1
 
     def _run(self, q, stop, device=""):
         device = device or ""
@@ -1965,6 +1997,11 @@ class DesktopAudioPlayer:
                     continue
                 if rec is None or stop.is_set():
                     break
+                if len(rec) >= 16 and rec[:2] == b"LA":
+                    frames = struct.unpack_from("<H", rec, 4)[0]
+                    rate = struct.unpack_from("<I", rec, 8)[0]
+                    if rate > 0:
+                        self._trim_backlog(q, frames * 1000.0 / rate)
                 before = stream.chunks
                 stream.feed_record(rec, stop)
                 if stream.error:

@@ -5,6 +5,10 @@
 - Toolbar: `Expand` now reads `Expand: Off` / `Expand: On` and stays lit while the
   expanded layout is active. The `Big screen` button is hidden while Fast screen is
   enabled (the 640x400 stream gives it no extra detail).
+- Audio latency fix: the Link Audio player now trims stale queued records when the
+  backlog exceeds ~60 ms (keeping ~15 ms), and the subscriber queue is capped at
+  256 records instead of 1500 (~4 s), so bursts/reconnects can no longer leave
+  playback seconds behind the MPC.
 - Link Audio SSH fallback now auto-reconnects when the SSH relay or the MPC-side
   receiver exits (network drop, MPC restart): it relaunches with backoff and shows
   `audio: reconnecting (MPC relay)` until samples flow again. Dead local helpers

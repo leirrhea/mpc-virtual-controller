@@ -856,6 +856,23 @@ class AudioAndToolbarTests(unittest.TestCase):
         finally:
             p.close()
 
+    def test_desktop_audio_player_trims_stale_backlog(self):
+        p = m.DesktopAudioPlayer(None)
+        q = queue.Queue(maxsize=256)
+        for i in range(100):
+            q.put(i)
+        p._trim_backlog(q, 2.7)
+        self.assertLessEqual(q.qsize(), 6)
+        self.assertEqual(q.get_nowait(), 95)     # oldest dropped, newest kept
+        self.assertEqual(p._trimmed, 1)
+        # A normal short queue is left alone.
+        q2 = queue.Queue(maxsize=256)
+        for i in range(4):
+            q2.put(i)
+        p._trim_backlog(q2, 2.7)
+        self.assertEqual(q2.qsize(), 4)
+        self.assertEqual(p._trimmed, 1)
+
     def test_trail_animation_restarts_big_and_collapses(self):
         class FakeCanvas:
             def __init__(self):
