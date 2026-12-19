@@ -652,6 +652,48 @@ def pad_zone_image(zones, num, w_px, h_px):
     return out
 
 
+TOUCH_COLOUR = (255, 196, 40)        # the press mark: amber, like screen-recording apps
+
+
+def touch_overlay_image(w_px, h_px, mark, trail, now):
+    """Press marks over a w x h picture of the 1280 x 800 MPC screen: a filled dot while touching, a fading
+    trail while dragging, a ripple that grows and fades after letting go. None when nothing is showing."""
+    if not mark:
+        return None
+    x, y, down, t = mark
+    k = w_px / 1280.0
+    S = 2                                                   # drawn at 2x, then smoothed down
+    img = Image.new("RGBA", (int(w_px) * S, int(h_px) * S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    r = 30 * k * S                                          # finger-sized dot
+    pts = [(px * k * S, py * k * S, pt) for px, py, pt in trail if now - pt <= 0.35]
+    for (x0, y0, t0), (x1, y1, t1) in zip(pts, pts[1:]):    # the trail: thick, fading with age
+        a = max(0.0, 1.0 - (now - t1) / 0.35)
+        d.line((x0, y0, x1, y1), fill=TOUCH_COLOUR + (int(150 * a),), width=max(2, int(r * 0.9 * a)))
+    cx, cy = x * k * S, y * k * S
+    edge = max(2, int(2 * k * S))                           # a dark edge keeps it visible on bright screens
+    if down:
+        e = r + edge * 2
+        d.ellipse((cx - e, cy - e, cx + e, cy + e), outline=(0, 0, 0, 150), width=edge)
+        d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=TOUCH_COLOUR + (150,), outline=(255, 255, 255, 235),
+                  width=max(2, int(3 * k * S)))
+        d.ellipse((cx - r * .28, cy - r * .28, cx + r * .28, cy + r * .28), fill=(255, 255, 255, 235))
+    else:
+        age = now - t
+        if age > 0.45 and not pts:
+            return None
+        if age <= 0.45:                                     # ripple
+            f = age / 0.45
+            rr = r * (1.0 + 1.3 * f)
+            a = int(220 * (1.0 - f))
+            w5 = max(2, int(5 * k * S))
+            d.ellipse((cx - rr - w5, cy - rr - w5, cx + rr + w5, cy + rr + w5), outline=(0, 0, 0, a // 2), width=edge)
+            d.ellipse((cx - rr, cy - rr, cx + rr, cy + rr), outline=TOUCH_COLOUR + (a,), width=w5)
+            d.ellipse((cx - r * (1 - f), cy - r * (1 - f), cx + r * (1 - f), cy + r * (1 - f)),
+                      fill=TOUCH_COLOUR + (int(120 * (1 - f)),))
+    return img.resize((int(w_px), int(h_px)), _LANCZOS)
+
+
 def lit_overlay_image(rgb, alpha, w_px, h_px, radius_px):
     img = Image.new("RGBA", (max(1, int(w_px)), max(1, int(h_px))), (0, 0, 0, 0))
     ImageDraw.Draw(img).rounded_rectangle((0, 0, img.width - 1, img.height - 1), radius=max(1, int(radius_px)),
@@ -759,6 +801,7 @@ class App:
         self.rscreen_password = rscreen_password
         self.show_presses = load_config().get("show_presses", True)
         self.touch_mark = None           # (x, y, down, time) in MPC screen pixels
+        self.touch_trail = collections.deque(maxlen=40)
         self.model = model if model in MODELS else "one"
         self.profile_path = PROFILE_PATH if getattr(self, "model", "one") == "one" else os.path.join(DEVICES_DIR, self.model, "buttons.conf")
         self.knob_names = dict(KNOB_NAMES)     # knob index -> turn name; device models replace these
@@ -1891,12 +1934,12 @@ class App:
             img.paste(self._last_frame_pil.convert("RGB").resize((int(sw * sc), int(sh * sc)), Image.BILINEAR,
                                                                  reducing_gap=2.0), R(sx, sy))
         m = getattr(self, "touch_mark", None)
-        if m and getattr(self, "show_presses", True) and (m[2] or time.monotonic() - m[3] <= 0.3):
+        if m and getattr(self, "show_presses", True):
             sx, sy, sw, sh = self.screen_rect
-            cx, cy = R(sx + m[0] / 1280.0 * sw, sy + m[1] / 800.0 * sh)
-            r = max(6, int(18 * sw / 1280.0 * sc * 2.2))
-            d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=(255, 255, 255), width=3)
-            d.ellipse((cx - r // 3, cy - r // 3, cx + r // 3, cy + r // 3), fill=(255, 255, 255))
+            ov = touch_overlay_image(int(sw * sc), int(sh * sc), m, list(getattr(self, "touch_trail", ())),
+                                     time.monotonic())
+            if ov is not None:
+                img.alpha_composite(ov, R(sx, sy))
         for p in self.pads:
             x, y, w, h = p["rect"]
             zones = self.pad_zones.get(p["name"]) or [None] * self.pad_zone_count
@@ -2721,29 +2764,37 @@ class App:
 
     # ------------------------------------------------------- touch helpers
     def _set_touch_mark(self, x, y, down):
-        self.touch_mark = (x, y, down, time.monotonic())
+        now = time.monotonic()
+        if down and (self.touch_mark is None or not self.touch_mark[2]):
+            self.touch_trail.clear()
+        self.touch_mark = (x, y, down, now)
+        if down:
+            self.touch_trail.append((x, y, now))
         self._draw_touch_mark()
-        if not down:
-            self.root.after(350, self._draw_touch_mark)
 
     def _draw_touch_mark(self):
+        """Redraw the press marks; keeps itself running while a ripple or trail is fading."""
         try:
             self.canvas.delete("tmark")
         except Exception:
             return
         m = self.touch_mark
-        if not m or not self.show_presses or not self._scale:
-            return
-        x, y, down, t = m
-        if not down and time.monotonic() - t > 0.3:
+        if not m or not self.show_presses or not self._scale or not HAVE_PIL:
             return
         sx, sy, sw, sh = self.screen_rect
-        X, Y = self._px(sx + x / 1280.0 * sw, sy + y / 800.0 * sh)
-        r = max(6, 18 * sw / 1280.0 * self._scale * 2.2)
-        self.canvas.create_oval(X - r, Y - r, X + r, Y + r, outline="#ffffff", width=2,
-                                fill="" if not down else "", tags=("tmark",))
-        self.canvas.create_oval(X - r * .35, Y - r * .35, X + r * .35, Y + r * .35, fill="#ffffff", outline="",
-                                tags=("tmark",))
+        w, h = int(sw * self._scale), int(sh * self._scale)
+        now = time.monotonic()
+        img = touch_overlay_image(w, h, m, list(self.touch_trail), now)
+        if img is None:
+            return
+        self._tmark_photo = ImageTk.PhotoImage(img)
+        X, Y = self._px(sx, sy)
+        self.canvas.create_image(X, Y, anchor="nw", image=self._tmark_photo, tags=("tmark",))
+        if not getattr(self, "_tmark_job", None) and (not m[2] or len(self.touch_trail) > 1):
+            def tick():
+                self._tmark_job = None
+                self._draw_touch_mark()
+            self._tmark_job = self.root.after(33, tick)
 
     def _touch_down(self, x, y):
         self._set_touch_mark(x, y, True)
