@@ -19,7 +19,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          V="$(sed -n 's/^FORCE_VERSION = "\(.*\)"/\1/p' src/force_panel.py)"; echo "version $V"; test -n "$V"
+          V="$(sed -n 's/^FORCE_VERSION = "\([^"]*\)".*/\1/p' src/force_panel.py)"; echo "version $V"; test -n "$V"
           D="Force Virtual Controller $V"
           mkdir -p "pkg/$D"
           cp "exe/Force Virtual Controller.exe" exe/LICENSE exe/THIRD_PARTY.txt src/README-FORCE.md "pkg/$D/"
