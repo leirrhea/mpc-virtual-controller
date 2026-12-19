@@ -1018,6 +1018,24 @@ class App:
         except Exception:
             self.led_map = {}
         self.pad_zone_count = 4 if self.model == "live3" else 1
+        # physical input (the addin's /input): (kind, channel, number) -> profile name
+        self.input_names = {}
+        try:
+            with open(self.profile_path, encoding="ascii") as f:
+                for line in f:
+                    line = line.split("#", 1)[0].strip()
+                    if "=" not in line:
+                        continue
+                    name, rhs = (t.strip() for t in line.split("=", 1))
+                    parts = rhs.split()
+                    ch = int(parts[1]) if len(parts) > 1 else 1
+                    if parts[0].startswith("cc"):
+                        self.input_names[("cc", ch, int(parts[0][2:]))] = name
+                    else:
+                        self.input_names[("note", ch, int(parts[0]))] = name
+        except Exception:
+            pass
+        self.phys_down = set()
         self.pad_zones, self.seq_colours, self.dev_button_leds = {}, {}, {}
         self.qlink_dot_values, self.strip_light_values = [], []
         self.dial_center = tuple(lay["dial"]["center"])
@@ -1496,6 +1514,7 @@ class App:
         if getattr(self, "device_layout", None):
             self._layout_oleds()
             self._draw_fader()
+            self._draw_phys()
         self._update_screen_photo()
 
     def _px(self, x, y):
@@ -1670,6 +1689,8 @@ class App:
         """Poll the addin's /leds (mpc-addin-remote with the LED hook) and mirror the panel lights."""
         last = None
         last_oled = None
+        in_pos = None
+        input_ok = True
         oleds_ok = bool(getattr(self, "device_layout", None) and self.device_layout.get("oleds"))
         while not self._closing:
             if oleds_ok:
@@ -1681,6 +1702,16 @@ class App:
                 except Exception as e:
                     if "404" in str(e):
                         oleds_ok = False
+            if input_ok:
+                try:
+                    q = "/input" if in_pos is None else "/input?since=%d" % in_pos
+                    ij = json.loads(self.conn.get(q, timeout=3.0))
+                    in_pos = ij.get("pos", in_pos)
+                    if ij.get("events"):
+                        self.post(lambda ev=ij["events"]: self._apply_input(ev))
+                except Exception as e:
+                    if "404" in str(e):
+                        input_ok = False
             try:
                 js = json.loads(self.conn.get("/leds", timeout=3.0))
             except Exception as e:
@@ -1693,6 +1724,61 @@ class App:
                 last = js.get("serial")
                 self.post(lambda js=js: self._apply_device_leds(js))
             time.sleep(0.12)
+
+    def _apply_input(self, events):
+        """Physical presses and turns on the hardware: outline held buttons/pads, spin knobs and the wheel."""
+        changed = False
+        knob_index = {n: i for i, n in self.knob_names.items()}
+        for st, d1, d2 in events:
+            kind, ch = st >> 4, (st & 15) + 1
+            if kind in (8, 9):
+                name = self.input_names.get(("note", ch, d1))
+                if not name:
+                    continue
+                if kind == 9 and d2 > 0:
+                    self.phys_down.add(name)
+                else:
+                    self.phys_down.discard(name)
+                changed = True
+            elif kind == 11:
+                name = self.input_names.get(("cc", ch, d1))
+                delta = d2 if d2 <= 0x40 else d2 - 0x80
+                if name in knob_index:
+                    i = knob_index[name]
+                    self._knob_angles[i] = (self._knob_angles[i] + delta * 5.0) % 360.0
+                    self._update_knob_pointer(i)
+                elif name == "WHEEL":
+                    self._dial_angle = (self._dial_angle + delta * 12.0) % 360.0
+                    self._update_dial_pointer()
+        if changed:
+            self._draw_phys()
+
+    def _draw_phys(self):
+        if not self._scale:
+            return
+        self.canvas.delete("phys")
+        touch_to_knob = {t: i for i, t in self.touch_names.items()}
+        for name in self.phys_down:
+            if name in touch_to_knob:                    # a Q-Link touched on the hardware: ring the knob
+                cx, cy = self.knob_centers[touch_to_knob[name]]
+                r = self.knob_r * 1.08
+                X0, Y0 = self._px(cx - r, cy - r)
+                X1, Y1 = self._px(cx + r, cy + r)
+                self.canvas.create_oval(X0, Y0, X1, Y1, outline="#ffb347", width=max(2, int(self._scale * 2)),
+                                        tags=("phys",))
+                continue
+            rect = self.button_rects.get(name)
+            if not rect:
+                continue
+            x, y, w, h = rect
+            X0, Y0 = self._px(x - 1.5, y - 1.5)
+            X1, Y1 = self._px(x + w + 1.5, y + h + 1.5)
+            self.canvas.create_rectangle(X0, Y0, X1, Y1, outline="#ffb347", width=max(2, int(self._scale * 2)),
+                                         tags=("phys",))
+        try:
+            self.canvas.tag_raise("phys")
+        except Exception:
+            pass
 
     def _apply_oleds(self, oj):
         """The Force's Q-Link displays: 4 pages x 128 column bytes each (bit 0 = top row) -> 128 x 32 pictures."""
