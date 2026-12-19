@@ -87,6 +87,30 @@ class DeviceModelTests(unittest.TestCase):
         x, y, w, h = f.button_rects["PAD64"]
         self.assertLess(y, f.button_rects["PAD1"][1])        # pad 64 is in the top row
 
+    def test_physical_input_mapping(self):
+        app = object.__new__(m.App)
+        app.model = "live3"
+        app.layout_mode = "square"
+        app.profile_path = os.path.join(ROOT, "devices", "live3", "buttons.conf")
+        app.knob_names, app.touch_names = dict(m.KNOB_NAMES), dict(m.TOUCH_NAMES)
+        app._scale = 0          # no canvas: drawing is skipped
+        app._build_model()
+        app._dial_angle = 0.0
+        app.trail_enabled = app.trail_hardware = True
+        trails = []
+        app._trigger_hardware_trail = lambda name, fast=False, now=None: trails.append(name)
+        app._apply_input([[0x90, 82, 127], [0x99, 37, 100]])        # PLAY down, PAD1 hit (channel 10)
+        self.assertEqual(trails, ["PLAY", "PAD1"])
+        app._apply_input([[0x80, 82, 0], [0x99, 37, 0]])            # releases draw nothing
+        self.assertEqual(trails, ["PLAY", "PAD1"])
+        app._apply_input([[0xB0, 16, 2], [0xB0, 100, 0x7F]])         # QLINK1 +2, wheel -1
+        self.assertEqual(app._knob_angles[0], 10.0)
+        self.assertEqual(app._dial_angle, 348.0)
+        self.assertEqual(trails[-2:], ["QLINK1-TURN", "WHEEL"])
+        app.trail_hardware = False
+        app._apply_input([[0x90, 82, 127]])
+        self.assertEqual(len(trails), 4)                              # hardware trail switched off
+
     def test_nothing_overlaps(self):
         for model in self.EXPECT:
             app = build(model)

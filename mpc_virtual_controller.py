@@ -3125,6 +3125,23 @@ class App:
         except Exception:
             self.led_map = {}
         self.pad_zone_count = 4 if self.model == "live3" else 1
+        # physical input (the addin's /input): (kind, channel, number) -> profile name
+        self.input_names = {}
+        try:
+            with open(self.profile_path, encoding="ascii") as f:
+                for line in f:
+                    line = line.split("#", 1)[0].strip()
+                    if "=" not in line:
+                        continue
+                    name, rhs = (t.strip() for t in line.split("=", 1))
+                    parts = rhs.split()
+                    ch = int(parts[1]) if len(parts) > 1 else 1
+                    if parts[0].startswith("cc"):
+                        self.input_names[("cc", ch, int(parts[0][2:]))] = name
+                    else:
+                        self.input_names[("note", ch, int(parts[0]))] = name
+        except Exception:
+            pass
         self.pad_zones, self.seq_colours, self.dev_button_leds = {}, {}, {}
         self.qlink_dot_values, self.strip_light_values = [], []
         self.dial_center = tuple(lay["dial"]["center"])
@@ -3929,6 +3946,8 @@ class App:
         """Poll the addin's /leds (mpc-addin-remote with the LED hook) and mirror the panel lights."""
         last = None
         last_oled = None
+        in_pos = None
+        input_ok = True
         oleds_ok = bool(getattr(self, "device_layout", None) and self.device_layout.get("oleds"))
         while not self._closing:
             if oleds_ok:
@@ -3940,6 +3959,16 @@ class App:
                 except Exception as e:
                     if "404" in str(e):
                         oleds_ok = False
+            if input_ok:
+                try:
+                    q = "/input" if in_pos is None else "/input?since=%d" % in_pos
+                    ij = json.loads(self.conn.get(q, timeout=3.0))
+                    in_pos = ij.get("pos", in_pos)
+                    if ij.get("events"):
+                        self.post(lambda ev=ij["events"]: self._apply_input(ev))
+                except Exception as e:
+                    if "404" in str(e):
+                        input_ok = False
             try:
                 js = json.loads(self.conn.get("/leds", timeout=3.0))
             except Exception as e:
@@ -3952,6 +3981,30 @@ class App:
                 last = js.get("serial")
                 self.post(lambda js=js: self._apply_device_leds(js))
             time.sleep(0.12)
+
+    def _apply_input(self, events):
+        """Live III / Force: physical presses and turns from the addin's /input. Presses draw the hardware
+        click trail (Settings > Click trail); turns spin the knobs and the data wheel."""
+        knob_index = {n: i for i, n in self.knob_names.items()}
+        now = time.monotonic()
+        for st, d1, d2 in events:
+            kind, ch = st >> 4, (st & 15) + 1
+            if kind in (8, 9):
+                name = self.input_names.get(("note", ch, d1))
+                if name and kind == 9 and d2 > 0 and self.trail_enabled and self.trail_hardware:
+                    self._trigger_hardware_trail(name, fast=True, now=now)
+            elif kind == 11:
+                name = self.input_names.get(("cc", ch, d1))
+                delta = d2 if d2 <= 0x40 else d2 - 0x80
+                if name in knob_index:
+                    i = knob_index[name]
+                    self._knob_angles[i] = (self._knob_angles[i] + delta * 5.0) % 360.0
+                    self._update_knob_pointer(i)
+                elif name == "WHEEL":
+                    self._dial_angle = (self._dial_angle + delta * 12.0) % 360.0
+                    self._update_dial_pointer()
+                if name and self.trail_enabled and self.trail_hardware:
+                    self._trigger_hardware_trail(name, fast=True, now=now)
 
     def _apply_oleds(self, oj):
         """The Force's Q-Link displays: 4 pages x 128 column bytes each (bit 0 = top row) -> 128 x 32 pictures."""
@@ -4461,8 +4514,16 @@ class App:
             return None
         base = name[:-6] if name.endswith("-TOUCH") else name
         for idx, kn in KNOB_NAMES.items():
-            if base == kn:
+            if base == kn and getattr(self, "model", "one") == "one":
                 cx, cy = self.knob_centers[idx]
+                return self._px(cx, cy)
+        if getattr(self, "device_layout", None):          # Live III / Force names: QLINKn (touch), QLINKn-TURN
+            for idx in range(len(self.knob_centers)):
+                if name in (self.knob_names.get(idx), self.touch_names.get(idx)):
+                    cx, cy = self.knob_centers[idx]
+                    return self._px(cx, cy)
+            if name == "WHEEL":
+                cx, cy = self.dial_center
                 return self._px(cx, cy)
         if base in ("DIAL", "CURSOR-CENTRE", "CURSOR-CENTRE-2"):
             cx, cy = self.dial_center
