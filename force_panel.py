@@ -482,10 +482,13 @@ class ForceApp(App):
         x, y, w, h = rect
         x0, y0 = int(round(x)) - GLOW_MARGIN, int(round(y)) - GLOW_MARGIN
         box = (x0, y0, x0 + mask.width, y0 + mask.height)
-        light = ImageChops.multiply(mask, Image.new("RGB", mask.size, m.pad_rgb_bright(rgb)))
+        light = ImageChops.multiply(mask, Image.new("RGB", mask.size, rgb))
         # pads rest dim white, so a lit pad starts from the switched-off pad; track tiles keep their number
         dark = self._art.get("pad_dark") if mask_name == "pad_glow" else None
-        tile = ImageChops.add(dark if dark is not None else base.crop(box), light)
+        under = dark if dark is not None else base.crop(box)
+        if dark is not None:       # a dimly lit pad keeps some of the resting pad's pale look; a bright one does not
+            under = Image.blend(dark, base.crop(box), 0.6 * (1.0 - max(rgb) / 255.0))
+        tile = ImageChops.add(under, light)
         plate = self._art.get("plate")
         if plate is not None:      # around the tile keep the (skin-tinted) faceplate, plus the tile's glow on it
             tile = Image.composite(ImageChops.add(base.crop(box), light), tile, plate.crop(box))
@@ -497,11 +500,19 @@ class ForceApp(App):
         self._tile_cache[ck] = photo
         return photo
 
+    def _shown_colour(self, rgb, peak):
+        """The Force uses pad brightness as information (a dim pad and a bright pad of the same colour mean
+        different things), so pads are not all pushed to full brightness: the brightest light on the panel is
+        shown at full, the others in proportion (lifted a little so a dim pad still reads against the cap)."""
+        k = 255.0 / max(1, peak)
+        return tuple(min(255, int(round(255.0 * (min(1.0, c * k / 255.0) ** 0.8)))) for c in rgb)
+
     def _layout_pads(self):
         if not HAVE_PIL or not self._scale:
             return
         self.canvas.delete("pads")
         self._pad_photos = []
+        peak = max([max(c) for c in self.pad_colors.values()] or [255])
         tiles = [(p["name"], p["rect"], "pad_glow", p["num"]) for p in self.L.PADS]
         tiles += [(t["name"], t["rect"], "sel_glow" if "SELECT" in t["name"] else "asg_glow", t["rgb_id"] + 1)
                   for t in self.track_tiles]
@@ -509,7 +520,7 @@ class ForceApp(App):
             rgb = self.pad_colors.get(pid, (0, 0, 0))
             if not any(rgb):
                 continue
-            photo = self._tile_photo(name, rect, mask, rgb)
+            photo = self._tile_photo(name, rect, mask, self._shown_colour(rgb, peak))
             if photo is None:
                 continue
             self._pad_photos.append(photo)
