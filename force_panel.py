@@ -18,7 +18,7 @@ from tkinter import messagebox
 import akai_screen
 import force_layout as FL
 
-FORCE_VERSION = "0.1.1"   # the Force panel; every changed build gets a new number
+FORCE_VERSION = "0.1.2"   # the Force panel; every changed build gets a new number
 from force_font5x7 import read_line
 import mpc_virtual_controller as m
 from mpc_virtual_controller import App, HAVE_PIL, _LANCZOS, SSH_OPTS, _no_window
@@ -504,30 +504,6 @@ class ForceApp(App):
         self._last_frame_pil = im
         self._update_screen_photo()
         self._update_big_screen(im)
-
-    def _update_screen_photo(self, final=False):
-        """The Force's screen on the panel. While the picture is changing it is scaled the quick way and written
-        into the same image (no new image per frame); once it has been still for a moment it is scaled once more
-        at full quality, so a still screen is as sharp as before."""
-        if not HAVE_PIL or not self._scale or self._last_frame_pil is None:
-            return
-        w = max(1, int(round(self.screen_rect[2] * self._scale)))
-        h = max(1, int(round(self.screen_rect[3] * self._scale)))
-        im = self._last_frame_pil
-        if im.size != (w, h):
-            im = im.resize((w, h), _LANCZOS if final else Image.BILINEAR)
-        photo = self._screen_photo
-        if isinstance(photo, ImageTk.PhotoImage) and (photo.width(), photo.height()) == (w, h):
-            photo.paste(im)                                   # same image, new pixels: no flicker, less work
-        else:
-            self._screen_photo = ImageTk.PhotoImage(im)
-            self._update_screen_item()
-        job = getattr(self, "_sharp_job", None)
-        if job is not None:
-            self.root.after_cancel(job)
-            self._sharp_job = None
-        if not final:
-            self._sharp_job = self.root.after(250, lambda: self._update_screen_photo(final=True))
 
     # ------------------------------------------------------------- colours / state files
     def _load_pad_colors(self):
