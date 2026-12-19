@@ -40,6 +40,8 @@ reads what the addin's `/leds` route reports (mpc-addin-remote with the surface-
 - pads: Live III four LEDs per pad (corners), Force the whole pad;
 - the Live III's step-button colours, the Force's track select and track assign colours;
 - lit buttons: the cap's printed name lights up (dim / bright);
+- Live III: the Q-Link bank dots (CC 90-93) and the touch strip's 25 lights (CC 57-81); the touch strip
+  is draggable (press note, then the 14-bit position on CC 33/34 with `/set`; bottom = 0);
 - Force: the 8 Q-Link displays from `/oleds`; the crossfader is draggable (`/set`, CC 32).
 
 Without that addin route the panel works but stays unlit.
@@ -57,12 +59,12 @@ Without that addin route the panel works but stays unlit.
 - Offline: 23 tests (18 upstream + 5 for the new models).
 - On an MPC Live III and a Force: screen, touch, buttons and pads; pad, step and button lights; the
   Force's Q-Link displays. On the Live III the app's Q-Link knobs light the same Q-Link on the MPC
-  screen as the hardware ones.
+  screen as the hardware ones, and dragging the touch strip works the right way up.
+- The Windows exe (`build_exe.cmd`) builds with the new `devices/` folder bundled.
 
 ## Open
 
 - Which of a Live III pad's four LED ids is which corner is a best guess (`pad_zone_image`).
-- Live III Q-Link LED dots and the touch strip (absolute 14-bit, CC 33/34) are drawn but not live.
 - The Force crossfader (`/set`) is not yet confirmed on the device; its start position in the app is the middle.
 - How MPC's button LED values map to dim / bright (`device_led_level`) is read from observation.
 - State files (`pad_colors.json` etc.) are shared between models.
