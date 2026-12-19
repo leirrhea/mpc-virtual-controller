@@ -97,6 +97,7 @@ SSH_PROBE_OPTS = [
 
 APP_NAME = "MPC Virtual Controller"
 APP_VERSION = "1.0.1"
+WAVE_MAPPER = 0xFFFFFFFF
 SCREEN_FULL_FPS = 8
 SCREEN_FAST_FPS = 30
 ADDIN_DEFAULT_MAX_FPS = 10
@@ -1340,6 +1341,19 @@ class _WAVEHDR(ctypes.Structure):
     ]
 
 
+class _WAVEOUTCAPSW(ctypes.Structure):
+    _fields_ = [
+        ("wMid", ctypes.c_uint16),
+        ("wPid", ctypes.c_uint16),
+        ("vDriverVersion", ctypes.c_uint32),
+        ("szPname", ctypes.c_wchar * 32),
+        ("dwFormats", ctypes.c_uint32),
+        ("wChannels", ctypes.c_uint16),
+        ("wReserved1", ctypes.c_uint16),
+        ("dwSupport", ctypes.c_uint32),
+    ]
+
+
 _WINMM = None
 _WINMM_ERROR = None
 
@@ -1367,20 +1381,59 @@ def _load_winmm():
         w.waveOutClose.restype = ctypes.c_uint
         w.waveOutSetVolume.argtypes = [ctypes.c_void_p, u32]
         w.waveOutSetVolume.restype = ctypes.c_uint
+        w.waveOutGetNumDevs.argtypes = []
+        w.waveOutGetNumDevs.restype = ctypes.c_uint
+        w.waveOutGetDevCapsW.argtypes = [ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
+        w.waveOutGetDevCapsW.restype = ctypes.c_uint
         _WINMM = w
     except Exception as e:
         _WINMM_ERROR = str(e)
     return _WINMM
 
 
+def list_waveout_devices():
+    """Names of the Windows waveOut output devices, in device-index order."""
+    w = _load_winmm()
+    if w is None:
+        return []
+    try:
+        count = int(w.waveOutGetNumDevs())
+    except Exception:
+        return []
+    names = []
+    for i in range(max(0, count)):
+        caps = _WAVEOUTCAPSW()
+        try:
+            rc = w.waveOutGetDevCapsW(i, ctypes.byref(caps), ctypes.sizeof(caps))
+        except Exception:
+            continue
+        if rc == 0:
+            name = caps.szPname.strip()
+            if name:
+                names.append(name)
+    return names
+
+
+def resolve_waveout_device(name):
+    """waveOut device index for a saved device name; WAVE_MAPPER when default/absent."""
+    if not name:
+        return WAVE_MAPPER
+    names = list_waveout_devices()
+    try:
+        return names.index(name)
+    except ValueError:
+        return WAVE_MAPPER
+
+
 class _WinWaveStream:
-    """Stream 16-bit PCM to the Windows default output device using winmm waveOut."""
+    """Stream 16-bit PCM to a Windows waveOut output device."""
 
     WHDR_DONE = 0x00000001
     CALLBACK_NULL = 0x00000000
-    WAVE_MAPPER = 0xFFFFFFFF
+    WAVE_MAPPER = WAVE_MAPPER
 
-    def __init__(self):
+    def __init__(self, device=""):
+        self.device = device or ""
         self.handle = None
         self.pending = []
         self.buffer = bytearray()
@@ -1407,7 +1460,8 @@ class _WinWaveStream:
         fmt.nBlockAlign = nch * 2
         fmt.nAvgBytesPerSec = rate * fmt.nBlockAlign
         fmt.cbSize = 0
-        rc = w.waveOutOpen(ctypes.byref(h), self.WAVE_MAPPER, ctypes.byref(fmt), None, None, self.CALLBACK_NULL)
+        dev_id = resolve_waveout_device(self.device)
+        rc = w.waveOutOpen(ctypes.byref(h), dev_id, ctypes.byref(fmt), None, None, self.CALLBACK_NULL)
         if rc != 0:
             self.error = "waveOutOpen failed (code %d)" % rc
             return
@@ -1549,10 +1603,11 @@ class _WinWaveStream:
 
 
 class DesktopAudioPlayer:
-    """Play the Link Audio receiver stream directly through the PC's default output device."""
+    """Play the Link Audio receiver stream directly through a Windows waveOut output."""
 
-    def __init__(self, receiver):
+    def __init__(self, receiver, device=""):
         self.receiver = receiver
+        self._device = device or ""
         self._lock = threading.Lock()
         self._enabled = False
         self._q = None
@@ -1572,7 +1627,7 @@ class DesktopAudioPlayer:
             stop = threading.Event()
             q = self.receiver.subscribe()
             self._q, self._stop = q, stop
-            t = threading.Thread(target=self._run, args=(q, stop), daemon=True)
+            t = threading.Thread(target=self._run, args=(q, stop, self._device), daemon=True)
             self._thread = t
         t.start()
 
@@ -1598,6 +1653,17 @@ class DesktopAudioPlayer:
         else:
             self.disable(wait=False)
 
+    def set_device(self, device):
+        device = device or ""
+        with self._lock:
+            if device == self._device:
+                return
+            self._device = device
+            was_enabled = self._enabled
+        if was_enabled:
+            self.disable(wait=False)
+            self.enable()
+
     def close(self):
         self.disable(wait=True)
 
@@ -1613,10 +1679,11 @@ class DesktopAudioPlayer:
         playing = bool(enabled and (time.monotonic() - self._last_audio) < 1.0)
         return {"enabled": enabled, "running": running, "playing": playing,
                 "rate": self._rate, "nch": self._nch, "error": self._last_error,
-                "last_audio": self._last_audio, "latency_ms": round(self.latency_ms(), 1)}
+                "last_audio": self._last_audio, "latency_ms": round(self.latency_ms(), 1),
+                "device": self._device}
 
-    def _run(self, q, stop):
-        stream = _WinWaveStream()
+    def _run(self, q, stop, device=""):
+        stream = _WinWaveStream(device)
         self._last_error = None
         try:
             while not stop.is_set():
@@ -2448,10 +2515,11 @@ class App:
         self.audio = LinkAudioReceiver(remote_host=self.conn.host,
                                        remote_user=getattr(self.conn, "user", "root"))
         self.desktop_audio_enabled = bool(_cfg.get("audio", True))
+        self.audio_device = str(_cfg.get("audio_device", "") or "")
         self.screen_fast = bool(_cfg.get("screen_fast", False))
         self._screen_gen = 0
         self._screen_resp = None
-        self.audio_player = DesktopAudioPlayer(self.audio)
+        self.audio_player = DesktopAudioPlayer(self.audio, self.audio_device)
         self._audio_badge_next = 0.0
         self._obs_capture_lock = threading.Lock()
         self._top_hwnd = None
@@ -5518,7 +5586,8 @@ class App:
             src = rs.get("source") or "Link Audio"
             rate = st.get("rate") or rs.get("rate") or 0
             nch = st.get("nch") or rs.get("nch") or 0
-            return "Playing %s%s (%d Hz, %d ch) on the Windows default output." % (src, via_note, rate, nch)
+            out_name = getattr(self, "audio_device", "") or "the Windows default output"
+            return "Playing %s%s (%d Hz, %d ch) on %s." % (src, via_note, rate, nch, out_name)
         if not rs.get("running"):
             if via == "remote":
                 msg = "Reconnecting the MPC-side Link Audio receiver (SSH)..."
@@ -5618,9 +5687,51 @@ class App:
 
         RoundCheck(body, "Play MPC audio on this PC", audio_var, audio_changed,
                    bg=CARD_BG).pack(anchor="w")
+        tk.Label(body, text="Output device (Windows waveOut)", bg=CARD_BG, fg=FG,
+                 font=("Segoe UI", 9)).pack(anchor="w", pady=(8, 0))
+        default_label = "Windows default output"
+        devices = list_waveout_devices()
+        device_labels = [default_label] + [d for d in devices if d != default_label]
+        label_to_device = {default_label: ""}
+        for d in devices:
+            label_to_device[d] = d
+        cur_device = getattr(self, "audio_device", "") or ""
+        if cur_device:
+            if cur_device in devices:
+                cur_label = cur_device
+            else:
+                cur_label = cur_device + " (not connected)"
+                device_labels.append(cur_label)
+                label_to_device[cur_label] = cur_device
+        else:
+            cur_label = default_label
+        device_var = tk.StringVar(value=cur_label)
+
+        def device_selected(label):
+            dev = label_to_device.get(label, "")
+            self.audio_device = dev
+            try:
+                self.audio_player.set_device(dev)
+            except Exception:
+                pass
+            c = load_config()
+            c["audio_device"] = dev
+            save_config(c)
+            self.set_status("Audio output: %s" % (label,))
+            audio_status_var.set(self._audio_status_text())
+
+        om = tk.OptionMenu(body, device_var, *device_labels, command=device_selected)
+        om.configure(bg=FIELD_BG, fg=FG, activebackground=CARD_EDGE, activeforeground=FG,
+                     relief=tk.FLAT, bd=0, highlightthickness=1, highlightbackground=CARD_EDGE,
+                     font=("Segoe UI", 9), anchor="w", padx=6, pady=4)
+        om["menu"].configure(bg=FIELD_BG, fg=FG, activebackground=ACCENT, activeforeground="#000000",
+                             font=("Segoe UI", 9))
+        om.pack(fill=tk.X, pady=(6, 4))
         tk.Label(body, textvariable=audio_status_var, bg=CARD_BG, fg=DIM,
                  justify=tk.LEFT, wraplength=560, font=("Segoe UI", 8)).pack(anchor="w", pady=(4, 2))
-        tk.Label(body, text="Plays through the Windows default output device. Source: MPC LINK AUDIO over the local network.",
+        tk.Label(body, text="Windows waveOut device on this PC; the default follows the Windows default output. "
+                            "If a selected device is disconnected, the default output is used. "
+                            "Source: MPC LINK AUDIO over the local network.",
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                  font=("Segoe UI", 8)).pack(anchor="w")
 

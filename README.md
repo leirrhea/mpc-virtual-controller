@@ -67,7 +67,10 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   dialog/server at launch.
   **Desktop audio:** the app also plays the MPC Main Link Audio stream directly
   through the Windows default output device (enabled by default; toggle in
-  Settings -> Audio, saved as `audio` in config.json). The bottom status bar shows
+  Settings -> Audio, saved as `audio` in config.json). The Audio card also has an
+  **Output device (Windows waveOut)** dropdown; it defaults to the Windows default
+  output or a chosen waveOut device (saved as `audio_device` in config.json; a
+  missing/disconnected device falls back to the default). The bottom status bar shows
   `audio: playing`, `audio: no Link Audio peers`, or `audio: device error`.
   **Sound in OBS/browser:** the `/obs` page plays the same stream through Web Audio.
   On the MPC enable **MPC LINK AUDIO**; the app bundles the separate GPL
@@ -226,7 +229,7 @@ Covers the usbmon binary/hex USB-MIDI parser (multi-pad 64-byte URBs, split SysE
 bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the button
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
-button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode, screen-cap Diagnostics warning, live screen-loop mode switching/reconnect, Link Audio relay auto-reconnect and expander button labels. 46 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode, screen-cap Diagnostics warning, live screen-loop mode switching/reconnect, Link Audio relay auto-reconnect, waveOut device selection and expander button labels. 48 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).

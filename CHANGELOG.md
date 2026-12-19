@@ -6,8 +6,11 @@
   receiver exits (network drop, MPC restart): it relaunches with backoff and shows
   `audio: reconnecting (MPC relay)` until samples flow again. Dead local helpers
   are restarted too, and old relay pipes are cleaned up.
-- Tests for live screen-stream mode switching/reconnect and Link Audio relay
-  auto-reconnect.
+- Settings -> Audio now has an **Output device (Windows waveOut)** picker
+  (`audio_device` in config.json); default follows Windows, and a disconnected
+  device falls back to the default.
+- Tests for live screen-stream mode switching/reconnect, Link Audio relay
+  auto-reconnect and waveOut device selection.
 
 ## 1.0.1 - 2026-12-19
 

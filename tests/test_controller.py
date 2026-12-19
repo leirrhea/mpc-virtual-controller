@@ -477,6 +477,45 @@ class DiscoveryAndAddinTests(unittest.TestCase):
         self.assertIsNotNone(m.linkaudio_remote_helper_path())
         self.assertTrue(os.path.exists(m.linkaudio_remote_helper_path()))
 
+    def test_waveout_device_listing_and_resolve(self):
+        devs = m.list_waveout_devices()
+        self.assertIsInstance(devs, list)
+        self.assertTrue(all(isinstance(x, str) and x for x in devs))
+        with mock.patch.object(m, "list_waveout_devices", return_value=["Out A", "Out B"]):
+            self.assertEqual(m.resolve_waveout_device(""), m.WAVE_MAPPER)
+            self.assertEqual(m.resolve_waveout_device("Out A"), 0)
+            self.assertEqual(m.resolve_waveout_device("Out B"), 1)
+            self.assertEqual(m.resolve_waveout_device("Missing device"), m.WAVE_MAPPER)
+
+    def test_desktop_audio_player_device_switch(self):
+        class FakeReceiver:
+            def __init__(self):
+                self.subs = 0
+                self.queues = []
+            def subscribe(self):
+                self.subs += 1
+                q = queue.Queue()
+                self.queues.append(q)
+                return q
+            def unsubscribe(self, q):
+                self.subs -= 1
+        fr = FakeReceiver()
+        p = m.DesktopAudioPlayer(fr, "Out B")
+        try:
+            self.assertEqual(p.status()["device"], "Out B")
+            self.assertEqual(m._WinWaveStream("Out A").device, "Out A")
+            p.enable()
+            self.assertEqual(fr.subs, 1)
+            p.set_device("Out A")
+            self.assertEqual(p.status()["device"], "Out A")
+            self.assertTrue(p.status()["enabled"])
+            self.assertEqual(fr.subs, 1)
+            p.set_device("Out A")
+            self.assertEqual(fr.subs, 1)
+        finally:
+            p.close()
+        self.assertEqual(fr.subs, 0)
+
     def test_link_audio_relay_auto_reconnect(self):
         class FakeProc:
             def __init__(self, alive=True):
