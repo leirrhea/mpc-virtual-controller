@@ -65,10 +65,10 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   - `http://localhost:6721/obs?view=screen` — clean 1280×800 MPC screen only.
   If port 6721 is busy the dialog shows the next free port. `--obs` opens the same
   dialog/server at launch.
-  **Desktop audio:** the app also plays the MPC Main Link Audio stream directly
-  through the Windows default output device (enabled by default; toggle in
-  Settings -> Audio, saved as `audio` in config.json). The Audio card also has an
-  **Output device** dropdown listing Windows waveOut outputs (`waveOut: ...`) and
+  **Desktop audio:** the app also plays the MPC Main Link Audio stream through the
+  selected PC output (enabled by default; toggle in Settings -> Audio, saved as
+  `audio` in config.json). The Audio card also has an **Output device** dropdown
+  listing the Windows default output, Windows waveOut outputs (`waveOut: ...`) and
   installed ASIO drivers (`ASIO: ...`). It defaults to the Windows default output;
   the choice is saved as `audio_device` in config.json (a missing/disconnected
   waveOut device falls back to the default). ASIO output uses the bundled
@@ -174,6 +174,8 @@ unknown/default (10 fps).
 ## Requirements
 
 - Windows 10/11 x64 (with built-in OpenSSH `ssh.exe` / `scp.exe` in PATH).
+- Optional ASIO output: a 64-bit Windows ASIO driver installed and its hardware
+  connected (no driver is bundled; waveOut works without it).
 - An MPC running MPC OS 3.x with SSH access (root; passwordless key auth
   recommended) and the free **mpc-addin-remote** add-in installed and running on
   `127.0.0.1:6720`:
@@ -260,6 +262,7 @@ mock network (the build VM is behind NAT, not on the MPC's LAN).
   `buttons.conf` (MPC One+ button notes and LED CC numbers; see `buttons.conf`).
 - Linux **usbmon** binary API for pad-colour/LED state reading.
 - **linkaudio-rx** (separate GPL-2.0-or-later helper, source in `third_party/linkaudio/`) and **linkaudio.js** from MPC TOOLS (MIT): Link Audio receiver / Web Audio playback.
+- **asio_out** (separate GPL-3.0-or-later helper, source in `third_party/asio/`): ASIO output host built on the public Steinberg ASIO host API; no ASIO drivers are bundled.
 - Python, Tcl/Tk, Pillow (bundled in the exe) and PyInstaller (build tool).
 - App code, panel design, protocol work and the usbmon helper: **Leirrhea / Diogo Leiria**.
 
