@@ -652,6 +652,7 @@ class App:
     TOUCH_NAMES = TOUCH_NAMES
     SKIN_KEY = "skin"                 # config.json key of this panel's skin
     DEFAULT_SKIN = "red"
+    DIAL_DRAG_PX = 8.0                # pixels of drag for one step of the data dial
     SCREEN_RESAMPLE = None            # None = Lanczos; a panel with a fast picture source may pick a quicker filter
     DIAL_PRESS = "CURSOR-CENTRE"      # sent when the data dial is clicked without turning (None = nothing)
 
@@ -2019,9 +2020,9 @@ class App:
             dy = d["last_y"] - by
             d["last_y"] = by
             d["accum"] += dy
-            steps = int(d["accum"] / 8.0)
+            steps = int(d["accum"] / self.DIAL_DRAG_PX)
             if steps:
-                d["accum"] -= steps * 8.0
+                d["accum"] -= steps * self.DIAL_DRAG_PX
                 d["moved"] += abs(steps)
                 self._dial_angle = (self._dial_angle + steps * 12.0) % 360.0
                 self._update_dial_pointer()

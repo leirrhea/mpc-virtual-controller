@@ -158,6 +158,7 @@ class ForceApp(App):
     KNOB_NAMES = {i: "QLINK%d" % (i + 1) for i in range(8)}
     TOUCH_NAMES = {i: "QLINK%d-TOUCH" % (i + 1) for i in range(8)}
     DIAL_PRESS = None
+    DIAL_DRAG_PX = 5.0
     SKIN_KEY = "force_skin"
     DEFAULT_SKIN = "black"            # the Force's own dark faceplate
 
@@ -541,6 +542,8 @@ class ForceApp(App):
                                                          tags=("dyn",))
         self._dial_ticks = []
         self._dial_marker = None
+        self._dial_dot = self.canvas.create_oval(0, 0, 0, 0, fill="#3a3a3c", outline="#1c1c1e", tags=("dyn",))
+        self._update_dial_pointer()
         self._draw_oleds(force=True)
         self._refresh_latched_outlines()
         self._raise_top()
@@ -556,7 +559,53 @@ class ForceApp(App):
         self.canvas.coords(it, X + r * 0.28 * s, Y - r * 0.28 * c, X + r * 0.97 * s, Y - r * 0.97 * c)
 
     def _update_dial_pointer(self):
-        pass
+        """The data dial is endless: a small dimple on its top turns with it so the movement shows."""
+        it = getattr(self, "_dial_dot", None)
+        if not self._scale or it is None:
+            return
+        X, Y = self._px(*self.dial_center)
+        r = 0.265 * self.L.DIAL_PX * self._scale
+        a = m.math.radians(self._dial_angle)
+        cx, cy = X + r * 0.62 * m.math.sin(a), Y - r * 0.62 * m.math.cos(a)
+        d = max(2.0, r * 0.16)
+        self.canvas.coords(it, cx - d, cy - d, cx + d, cy + d)
+
+    # mouse wheel: one notch = one click of the data dial, or one step of the Q-Link under the pointer
+    def _build_canvas(self):
+        super()._build_canvas()
+        self.canvas.bind("<MouseWheel>", self._canvas_wheel)
+        self.canvas.bind("<Button-4>", lambda e: self._canvas_wheel(e, 1))
+        self.canvas.bind("<Button-5>", lambda e: self._canvas_wheel(e, -1))
+        self._wheel_release = {}
+
+    def _canvas_wheel(self, event, steps=None):
+        if steps is None:
+            steps = int(event.delta / 120) or (1 if event.delta > 0 else -1)
+        bxby = self._canvas_base_xy(event)
+        hit = self._hit_test(*bxby) if bxby else None
+        if not hit:
+            return
+        if hit[0] == "dial":
+            self._dial_angle = (self._dial_angle + steps * 15.0) % 360.0
+            self._update_dial_pointer()
+            self.set_status("Data dial: %s%d" % ("+" if steps > 0 else "", steps))
+            self.do_dial(steps)
+        elif hit[0] == "knob":
+            i = hit[1]
+            job = self._wheel_release.pop(i, None)
+            if job is not None:
+                self.root.after_cancel(job)
+            else:
+                self.qlink_down(i)           # the MPC wants the knob touched while it turns
+            self._knob_angles[i] = (self._knob_angles[i] + steps * 5.0) % 360.0
+            self._update_knob_pointer(i)
+            self.set_status("Q-Link %d: %s%d" % (i + 1, "+" if steps > 0 else "", steps))
+            self.qlink_turn(i, steps)
+            self._wheel_release[i] = self.root.after(500, lambda i=i: self._wheel_done(i))
+
+    def _wheel_done(self, i):
+        self._wheel_release.pop(i, None)
+        self.qlink_up(i)
 
     def _xfader_x(self):
         x, y, w, h = self.L.XFADER_SLOT
