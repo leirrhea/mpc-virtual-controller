@@ -46,17 +46,35 @@ reads what the addin's `/leds` route reports (mpc-addin-remote with the surface-
 
 Without that addin route the panel works but stays unlit.
 
+## Screen sharing, audio and recording
+
+`--screen akai` takes the picture, touch and audio from the MPC's own screen sharing instead of the
+addin's capture (MPC OS 3.10.1 or later: Preferences > Enhancements > Remote Screen; Share Audio for
+sound). The app asks for the Remote Screen password once and keeps it in `config.json`. Buttons,
+pads, knobs and lights still go through the addin. `rscreen.py` implements the protocol as documented
+in Akai's MPC SDK (features/protocols/screen-sharing).
+
+- **Audio** (toolbar, screen-sharing mode): plays the MPC's main output through `sounddevice`.
+- **Record** (toolbar): an MP4 in `Videos/MPC Virtual Controller/` of the whole controller as shown:
+  panel, live screen, lights, Q-Link displays and physical presses (`/input`), with the MPC's audio
+  in screen-sharing mode. Frames are built in software (`App.compose_frame`), so the window can be
+  any size or hidden. Needs ffmpeg on the PATH.
+- **Physical presses**: buttons and pads held on the hardware are outlined, touched Q-Links ringed,
+  knobs and the wheel spin (the addin's `/input`).
+
 ## Tools
 
 - `tools/render_panel.py <model> <out.png> [skin] [width] [demo]`: the app's panel artwork, offline,
   no Tk needed (`demo` paints made-up lights).
 - `tools/preview_layout.py <layout.json> <out.png>`: a labelled wireframe of a layout.
+- `tools/rscreen_shot.py <host> <out.png> [seconds] [--audio out.wav]`: screen sharing from the command line
+  (password in `MPC_RSCREEN_PASSWORD`).
 - `tools/press.py <host> <out-dir> NAME...`: press buttons through the app's connection code and save a
   screenshot after each.
 
 ## Tested
 
-- Offline: 23 tests (18 upstream + 5 for the new models).
+- Offline: 27 tests (18 upstream + 6 for the new models + 3 for screen sharing against a fake server).
 - On an MPC Live III and a Force: screen, touch, buttons and pads; pad, step and button lights; the
   Force's Q-Link displays. On the Live III the app's Q-Link knobs light the same Q-Link on the MPC
   screen as the hardware ones, and dragging the touch strip works the right way up. The Force
@@ -64,6 +82,8 @@ Without that addin route the panel works but stays unlit.
 - The Windows exe (`build_exe.cmd`) builds with the new `devices/` folder bundled.
 
 ## Open
+
+- Not yet tried by hand: audio playback, a recording with sound, the physical-press outlines.
 
 - Which of a Live III pad's four LED ids is which corner is a best guess (`pad_zone_image`).
 - The Force crossfader's start position in the app is the middle, not the real fader's position.
