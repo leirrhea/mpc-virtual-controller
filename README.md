@@ -199,8 +199,9 @@ unknown/default (10 fps).
    Command line: `MPC Virtual Controller.exe --host <mpc-ip> [--user root] [--obs]`;
    `--version` prints the version; `MPC_HOST` / `MPC_SSH_USER` env vars also work.
 4. Toolbar: `Settings` (MPC address, audio, panel skins), `Diagnostics`,
-   `Q-Link modes`, `Macros`, `All buttons`, `Big screen`, `Expand` (changes to
-   `Contract` when the wide layout is active), `Full screen`, `OBS`.
+   `Q-Link modes`, `Macros`, `All buttons`, `Big screen` (hidden while Fast screen
+   is enabled), `Expand: Off` / `Expand: On` (lit when the wide layout is active),
+   `Full screen`, `OBS`.
 
 State files created next to the exe (delete to reset): `config.json`,
 `qlink_bank.txt`, `pad_colors.json`, `button_leds.json`, `macros.json`, `captures/`.
@@ -235,7 +236,7 @@ Covers the usbmon binary/hex USB-MIDI parser (multi-pad 64-byte URBs, split SysE
 bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the button
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
-button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode, screen-cap Diagnostics warning, live screen-loop mode switching/reconnect, Link Audio relay auto-reconnect, waveOut/ASIO device selection and expander button labels. 50 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode, screen-cap Diagnostics warning, live screen-loop mode switching/reconnect, Link Audio relay auto-reconnect, waveOut/ASIO device selection, expander button state and Fast-screen toolbar visibility. 51 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).

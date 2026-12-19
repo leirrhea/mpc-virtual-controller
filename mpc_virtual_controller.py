@@ -3078,23 +3078,26 @@ class App:
                                 bg=TOOLBAR_BG, fg=DIM, font=("Segoe UI", 8))
         self.tb_hint.pack(side=tk.RIGHT, padx=10)
         self.expander_btn = None
+        self.big_screen_btn = None
         for text, cmd in (("OBS", self.open_obs),
                           ("Full screen", self.toggle_fullscreen),
-                          ("Expand", self.toggle_expander),
+                          ("Expand: Off", self.toggle_expander),
                           ("Big screen", self.open_big_screen),
                           ("All buttons", self.open_all_buttons),
                           ("Macros", self.open_macros),
                           ("Q-Link modes", self.open_qlink_modes),
                           ("Settings", self.open_settings),
                           ("Diagnostics", self.open_diagnostics)):
-            if text == "Expand":
-                self.expander_btn = ToolbarButton(self.tb_buttons, text, cmd,
-                                                  width=82)
+            if text == "Expand: Off":
+                self.expander_btn = ToolbarButton(self.tb_buttons, text, cmd, width=96)
                 self.expander_btn.pack(side=tk.LEFT, padx=2, pady=4)
             else:
-                ToolbarButton(self.tb_buttons, text, cmd, accent=(text == "OBS")).pack(
-                    side=tk.LEFT, padx=2, pady=4)
+                btn = ToolbarButton(self.tb_buttons, text, cmd, accent=(text == "OBS"))
+                btn.pack(side=tk.LEFT, padx=2, pady=4)
+                if text == "Big screen":
+                    self.big_screen_btn = btn
         self._sync_expander_label()
+        self._sync_big_screen_button()
         self._toolbar_compact = None
         self.root.bind("<Configure>", self._toolbar_configure, add="+")
         initial_compact = getattr(self, "layout_mode", "square") != "wide"
@@ -3105,7 +3108,24 @@ class App:
     def _sync_expander_label(self):
         try:
             if self.expander_btn is not None:
-                self.expander_btn.set_text("Contract" if self.layout_mode == "wide" else "Expand")
+                on = self.layout_mode == "wide"
+                self.expander_btn.set_text("Expand: On" if on else "Expand: Off")
+                self.expander_btn.set_latched(on)
+        except Exception:
+            pass
+
+    def _sync_big_screen_button(self):
+        """Big screen offers no extra detail over Fast screen, so hide it while that is on."""
+        btn = getattr(self, "big_screen_btn", None)
+        if btn is None:
+            return
+        want = not bool(getattr(self, "screen_fast", False))
+        try:
+            managed = bool(btn.winfo_manager())
+            if want and not managed:
+                btn.pack(side=tk.LEFT, padx=2, pady=4, after=self.expander_btn)
+            elif not want and managed:
+                btn.pack_forget()
         except Exception:
             pass
 
@@ -4075,6 +4095,7 @@ class App:
         save_config(c)
         self._screen_gen = getattr(self, "_screen_gen", 0) + 1
         self._close_screen_stream()
+        self._sync_big_screen_button()
         self.set_status("Live screen: %s" % ("fast 640x400" if enabled else "full 1280x800"))
 
     def _screen_loop(self):

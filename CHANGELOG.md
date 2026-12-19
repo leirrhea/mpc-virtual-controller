@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Toolbar: `Expand` now reads `Expand: Off` / `Expand: On` and stays lit while the
+  expanded layout is active. The `Big screen` button is hidden while Fast screen is
+  enabled (the 640x400 stream gives it no extra detail).
 - Link Audio SSH fallback now auto-reconnects when the SSH relay or the MPC-side
   receiver exits (network drop, MPC restart): it relaunches with backoff and shows
   `audio: reconnecting (MPC relay)` until samples flow again. Dead local helpers

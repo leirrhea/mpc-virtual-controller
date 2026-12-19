@@ -130,6 +130,7 @@ def _make_screen_app(port, frames, statuses):
     app._accept_screen_frame = lambda data: frames.append(data)
     app._screen_stream_params = lambda: m.App._screen_stream_params(app)
     app._close_screen_stream = lambda: m.App._close_screen_stream(app)
+    app._sync_big_screen_button = lambda: None
     app.set_screen_fast = lambda enabled: m.App.set_screen_fast(app, enabled)
     return app
 
@@ -1064,18 +1065,56 @@ class AudioAndToolbarTests(unittest.TestCase):
         class FakeButton:
             def __init__(self):
                 self.text = ""
+                self.latched = None
 
             def set_text(self, text):
                 self.text = text
+
+            def set_latched(self, latched):
+                self.latched = latched
 
         app = DummyApp()
         app.expander_btn = FakeButton()
         app.layout_mode = "square"
         m.App._sync_expander_label(app)
-        self.assertEqual(app.expander_btn.text, "Expand")
+        self.assertEqual(app.expander_btn.text, "Expand: Off")
+        self.assertFalse(app.expander_btn.latched)
         app.layout_mode = "wide"
         m.App._sync_expander_label(app)
-        self.assertEqual(app.expander_btn.text, "Contract")
+        self.assertEqual(app.expander_btn.text, "Expand: On")
+        self.assertTrue(app.expander_btn.latched)
+
+    def test_big_screen_button_hidden_in_fast_screen_mode(self):
+        class FakeButton:
+            def __init__(self):
+                self.manager = "pack"
+                self.calls = []
+
+            def winfo_manager(self):
+                return self.manager
+
+            def pack(self, **kw):
+                self.manager = "pack"
+                self.calls.append(kw)
+
+            def pack_forget(self):
+                self.manager = ""
+                self.calls.append("forget")
+
+        app = DummyApp()
+        app.expander_btn = object()
+        app.big_screen_btn = FakeButton()
+        app.screen_fast = True
+        m.App._sync_big_screen_button(app)
+        self.assertEqual(app.big_screen_btn.manager, "")
+        app.screen_fast = False
+        m.App._sync_big_screen_button(app)
+        self.assertEqual(app.big_screen_btn.manager, "pack")
+        self.assertIs(app.big_screen_btn.calls[-1].get("after"), app.expander_btn)
+        # already visible: no needless repack
+        n = len(app.big_screen_btn.calls)
+        m.App._sync_big_screen_button(app)
+        self.assertEqual(len(app.big_screen_btn.calls), n)
 
 
 if __name__ == "__main__":
