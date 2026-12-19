@@ -171,6 +171,7 @@ class ForceApp(App):
         super().__init__(*a, **kw)
         self.root.title("%s - Force" % m.APP_NAME)
         self.root.after(600, self._check_profile)
+        self.root.after(2500, self._show_route)
 
     def _window_size(self, sw, sh):
         if getattr(self, "layout_mode", "square") == "wide":
@@ -299,6 +300,43 @@ class ForceApp(App):
             self.set_status("Force profile not uploaded: only the addin's built-in Force buttons work", error=True)
             return
         self.upload_profile()
+
+    # ------------------------------------------------------------- make failures impossible to miss
+    def set_status(self, text, error=False):
+        super().set_status(text, error)
+        if error:
+            self._banner(text, "#b3261e")
+
+    def _banner(self, text, colour="#2d2d30", ms=9000):
+        """A bar across the top of the panel (the status line at the bottom is easy to overlook)."""
+        try:
+            self.canvas.delete("banner")
+            w = max(200, self.canvas.winfo_width())
+            self.canvas.create_rectangle(0, 0, w, 30, fill=colour, outline="", tags=("banner",))
+            self.canvas.create_text(10, 15, anchor="w", text=text, fill="#ffffff", font=("Segoe UI", 10, "bold"),
+                                    width=w - 20, tags=("banner",))
+            job = getattr(self, "_banner_job", None)
+            if job is not None:
+                self.root.after_cancel(job)
+            self._banner_job = self.root.after(ms, lambda: self.canvas.delete("banner"))
+        except Exception:
+            pass
+
+    def _show_route(self):
+        """Ask the add-in where it sends the controls (its own status line) and show it once at start."""
+        def work():
+            text = self.conn.mcp_call("list_buttons", {})
+            lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+            return next((ln for ln in lines if ln.startswith(("Sent to", "MPC's button input", "Buttons reach"))),
+                        lines[-1] if lines else "")
+
+        def done(text, err):
+            if err is not None:
+                self._banner("Could not ask the add-in where it sends controls: %s" % err, "#b3261e", 15000)
+            elif text:
+                bad = "wasn't found" in text or "No profile" in text
+                self._banner("Controls: " + text, "#b3261e" if bad else "#2d2d30", 15000)
+        self.submit(work, done)
 
     # ------------------------------------------------------------- picture: Akai Remote Screen
     def _screen_loop(self):
@@ -480,7 +518,7 @@ class ForceApp(App):
         self._raise_top()
 
     def _raise_top(self):
-        for tag in ("pads", "btleds", "dyn", "oled", "screen", "latched", "press"):
+        for tag in ("pads", "btleds", "dyn", "oled", "screen", "latched", "press", "banner"):
             try:
                 self.canvas.tag_raise(tag)
             except Exception:
