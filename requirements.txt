@@ -1,1 +1,4 @@
 Pillow>=10
+sounddevice>=0.4   # optional: plays the MPC's audio (--screen akai)
+lz4>=4              # optional: faster screen-sharing frames (a built-in decoder is used otherwise)
+zstandard>=0.22   # optional: Zstd screen-sharing frames (Python 3.14 has it built in)

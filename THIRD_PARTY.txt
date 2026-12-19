@@ -7,18 +7,27 @@ Bundled in the executable (built with PyInstaller --onefile --windowed):
 - Pillow (HPND License)
 - PyInstaller bootloader (GPLv2 with the PyInstaller exception; this app is
   MIT-licensed, see LICENSE)
+- sounddevice (MIT) with PortAudio (MIT-style licence) - audio playback
+- python-lz4 (BSD-3-Clause) with LZ4 (BSD-2-Clause) - screen-sharing frames
+- python-zstandard (BSD-3-Clause) with Zstandard (BSD) - screen-sharing frames
+  (sounddevice, lz4 and zstandard are optional when running from source)
 
 Not bundled - required on the MPC or used as reference:
 - mpc-addin-remote by jacob-sabella (MIT) - the on-device HTTP control API and
   screen stream the app connects to through an SSH tunnel:
   https://github.com/jacob-sabella/mpc-addin-remote
-- inmusic-software/mpc-sdk controller-mode MIDI maps/docs - source of the
-  MPC One+ button notes and LED CC numbers in buttons.conf:
+- inmusic-software/mpc-sdk (MIT) controller-mode MIDI maps/docs - source of the
+  MPC One+, MPC Live III and Force button notes and LED CC numbers
+  (buttons.conf, devices/*/buttons.conf, devices/*/leds.json); its
+  screen-sharing protocol docs - basis of rscreen.py:
   https://github.com/inmusic-software/mpc-sdk
+- Akai MPC Live III / MPC XL and Force user guides - their top-panel drawings
+  were measured for devices/*/layout.json; only the numbers are included.
+- ffmpeg - used for recordings if installed on the computer; not bundled.
 - Linux usbmon binary API (/dev/usbmon1) and USB-MIDI protocol.
 - Akai Professional / inMusic MPC OS: target platform only; no Akai software,
   DLLs, artwork or trademarks are included. "MPC" and "Akai" are their owners'
   marks; this is an unofficial companion tool.
 
-The button profile covers the MPC One+ (Gen1, 4 Q-Link knobs); other models
-need their own buttons.conf generated from the MPC SDK control map.
+Button profiles cover the MPC One+ (Gen1, 4 Q-Link knobs), the MPC Live III and
+the Force; other models need their own profile generated from the MPC SDK map.

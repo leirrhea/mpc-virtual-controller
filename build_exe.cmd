@@ -9,6 +9,7 @@ python -m PyInstaller --noconfirm --onefile --windowed --clean ^
   --add-data "%~dp0mpc_icon.ico;." ^
   --add-data "%~dp0mpc_icon.png;." ^
   --add-data "%~dp0usbmon_reader;." ^
+  --add-data "%~dp0devices;devices" ^
   --distpath "%~dp0release\dist" ^
   --workpath "%~dp0release\build" ^
   --specpath "%~dp0release" ^

@@ -53,6 +53,12 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   profile upload), full button list and Q-Link modes windows.
 - Standalone Windows exe (bundles Python/Tkinter/Pillow); no console window.
 
+## MPC Live III and Force
+
+`--model live3` and `--model force` show those panels instead of the MPC One, with their own button
+profiles, lights and (Force) Q-Link displays and crossfader. `--direct` connects to the addin over the
+network without an SSH tunnel. See [docs/LIVE3_FORCE.md](docs/LIVE3_FORCE.md).
+
 ## Requirements
 
 - Windows 10/11 x64 (with built-in OpenSSH `ssh.exe` / `scp.exe` in PATH).
