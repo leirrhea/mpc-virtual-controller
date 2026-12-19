@@ -34,6 +34,9 @@ GLOW_MARGIN = 6                        # matches tools/gen_force_panel.py
 OLED_RGB = (220, 232, 255)
 MIDI_DIN_CABLE = 2                     # USB-MIDI cable of the Force's MIDI port (not the panel)
 PLATE_RGB = (40, 40, 42)               # faceplate colour of the art (tools/gen_force_panel.py PANEL)
+# Buttons the Force uses held down together with another control (hold ASSIGN A + a track button, hold COPY +
+# a pad ...): a click holds them, a second click lets go, like SHIFT.
+HOLD_BUTTONS = ("SHIFT", "ASSIGN-A", "ASSIGN-B", "SELECT", "EDIT", "COPY", "DELETE")
 XFADER_CC = 0x20                       # crossfader: absolute, 0 = fully A, 127 = fully B
 
 
@@ -196,7 +199,7 @@ class ForceApp(App):
         for b in self.L.BUTTONS:
             x, y, w, h = b["rect"]
             self.button_defs.append({"name": b["name"], "label": b["label"], "sub": None, "x": x, "y": y,
-                                     "w": w, "h": h, "style": "dark", "latch_default": b["name"] == "SHIFT",
+                                     "w": w, "h": h, "style": "dark", "latch_default": b["name"] in HOLD_BUTTONS,
                                      "cap_label": None})
             self.button_rects[b["name"]] = b["rect"]
         self.track_tiles = self.L.TRACK_TILES
