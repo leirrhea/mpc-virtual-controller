@@ -757,6 +757,8 @@ class App:
         self.root = root
         self.screen_source = screen_source
         self.rscreen_password = rscreen_password
+        self.show_presses = load_config().get("show_presses", True)
+        self.touch_mark = None           # (x, y, down, time) in MPC screen pixels
         self.model = model if model in MODELS else "one"
         self.profile_path = PROFILE_PATH if getattr(self, "model", "one") == "one" else os.path.join(DEVICES_DIR, self.model, "buttons.conf")
         self.knob_names = dict(KNOB_NAMES)     # knob index -> turn name; device models replace these
@@ -1334,6 +1336,8 @@ class App:
                                      command=self.toggle_record)
             self.rec_btn.pack(side=tk.RIGHT, padx=3, pady=5)
             if self.screen_source == "akai":
+                self.conn_info = tk.Label(bar, text="", bg=TOOLBAR_BG, fg=DIM, font=("Segoe UI", 8))
+                self.conn_info.pack(side=tk.LEFT, padx=8)
                 self.audio_btn = tk.Button(bar, text="Audio", bg="#272727", fg="#e8e8e8", activebackground="#444444",
                                            activeforeground="#ffffff", relief=tk.FLAT, font=("Segoe UI", 9),
                                            command=self.toggle_audio)
@@ -1779,7 +1783,27 @@ class App:
                                        on_audio=on_audio, on_status=on_status)
         self.rs.want_audio = False
         self.rs.start()
-        self.root.after(5000, self._watch_rscreen)
+        if not getattr(self, "_watching_rs", False):
+            self._watching_rs = True
+            self.root.after(5000, self._watch_rscreen)
+            self.root.after(1000, self._update_conn_info)
+
+    def _update_conn_info(self):
+        if self._closing:
+            return
+        st = self.rs.stats() if self.rs is not None else None
+        if st is not None and getattr(self, "conn_info", None) is not None:
+            if self.rs.connected():
+                parts = ["%.0f fps" % st["fps"], "%.1f Mbit/s" % st["mbit"], "quality %d/5" % (5 - st["level"])]
+                if st["rtt_ms"] is not None:
+                    parts.append("%.0f ms" % st["rtt_ms"])
+                if st["audio"] and (self.audio_player is not None or self.recorder is not None):
+                    rate, ch, codec = st["audio"]
+                    parts.append("audio %.1f kHz %s" % (rate / 1000.0, {0: "PCM", 1: "ADPCM", 2: "lossless"}.get(codec, "?")))
+                self.conn_info.configure(text="Remote Screen: " + " · ".join(parts))
+            else:
+                self.conn_info.configure(text="Remote Screen: connecting...")
+        self.root.after(1000, self._update_conn_info)
 
     def _watch_rscreen(self):
         """Reconnect after a drop (MPC restart, Wi-Fi)."""
@@ -1810,7 +1834,7 @@ class App:
             if not self.rs.audio_caps:
                 self.set_status("Audio: switch on Share Audio in the MPC's Preferences > Enhancements", error=True)
                 return
-            self.audio_player = media.AudioPlayer()
+            self.audio_player = media.AudioPlayer(load_config().get("audio_device", ""))
             self.rs.set_audio(True)
             self.audio_btn.configure(bg=ACCENT)
             self.set_status("Audio on")
@@ -1866,6 +1890,13 @@ class App:
             sx, sy, sw, sh = self.screen_rect
             img.paste(self._last_frame_pil.convert("RGB").resize((int(sw * sc), int(sh * sc)), Image.BILINEAR,
                                                                  reducing_gap=2.0), R(sx, sy))
+        m = getattr(self, "touch_mark", None)
+        if m and getattr(self, "show_presses", True) and (m[2] or time.monotonic() - m[3] <= 0.3):
+            sx, sy, sw, sh = self.screen_rect
+            cx, cy = R(sx + m[0] / 1280.0 * sw, sy + m[1] / 800.0 * sh)
+            r = max(6, int(18 * sw / 1280.0 * sc * 2.2))
+            d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=(255, 255, 255), width=3)
+            d.ellipse((cx - r // 3, cy - r // 3, cx + r // 3, cy + r // 3), fill=(255, 255, 255))
         for p in self.pads:
             x, y, w, h = p["rect"]
             zones = self.pad_zones.get(p["name"]) or [None] * self.pad_zone_count
@@ -2689,7 +2720,33 @@ class App:
         return None
 
     # ------------------------------------------------------- touch helpers
+    def _set_touch_mark(self, x, y, down):
+        self.touch_mark = (x, y, down, time.monotonic())
+        self._draw_touch_mark()
+        if not down:
+            self.root.after(350, self._draw_touch_mark)
+
+    def _draw_touch_mark(self):
+        try:
+            self.canvas.delete("tmark")
+        except Exception:
+            return
+        m = self.touch_mark
+        if not m or not self.show_presses or not self._scale:
+            return
+        x, y, down, t = m
+        if not down and time.monotonic() - t > 0.3:
+            return
+        sx, sy, sw, sh = self.screen_rect
+        X, Y = self._px(sx + x / 1280.0 * sw, sy + y / 800.0 * sh)
+        r = max(6, 18 * sw / 1280.0 * self._scale * 2.2)
+        self.canvas.create_oval(X - r, Y - r, X + r, Y + r, outline="#ffffff", width=2,
+                                fill="" if not down else "", tags=("tmark",))
+        self.canvas.create_oval(X - r * .35, Y - r * .35, X + r * .35, Y + r * .35, fill="#ffffff", outline="",
+                                tags=("tmark",))
+
     def _touch_down(self, x, y):
+        self._set_touch_mark(x, y, True)
         self._screen_touch_down = True
         self._screen_last_xy = (x, y)
         self._screen_last_t = time.monotonic()
@@ -2707,6 +2764,7 @@ class App:
         if (abs(x - lx) >= 2 or abs(y - ly) >= 2) and now - self._screen_last_t >= 0.03:
             self._screen_last_xy = (x, y)
             self._screen_last_t = now
+            self._set_touch_mark(x, y, True)
             if self.rs is not None and self.rs.connected():
                 self.rs.touch_move(0, x, y)
                 return
@@ -2716,6 +2774,7 @@ class App:
         if not self._screen_touch_down:
             return
         self._screen_touch_down = False
+        self._set_touch_mark(self._screen_last_xy[0], self._screen_last_xy[1], False)
         if self.rs is not None and self.rs.connected():
             self.rs.touch_up(0, *self._screen_last_xy)
             return
@@ -3288,12 +3347,36 @@ class App:
         tk.Label(w, text="Skins apply immediately and are saved to config.json.",
                  bg=BG, fg=DIM, font=("Segoe UI", 8)).pack(anchor="w", padx=14, pady=(4, 0))
 
+        marks_var = tk.BooleanVar(value=cfg.get("show_presses", True))
+        tk.Checkbutton(w, text="Show screen presses (a mark where you touch; also in recordings)",
+                       variable=marks_var, bg=BG, fg=FG, selectcolor="#333333", activebackground=BG,
+                       activeforeground=FG, font=("Segoe UI", 9)).pack(anchor="w", padx=10, pady=(10, 0))
+        audio_var = tk.StringVar(value=cfg.get("audio_device", ""))
+        devices = media.AudioPlayer.output_devices() if media is not None else []
+        if devices:
+            row = tk.Frame(w, bg=BG)
+            row.pack(anchor="w", padx=14, pady=(8, 0))
+            tk.Label(row, text="Audio output (screen sharing):", bg=BG, fg=FG, font=("Segoe UI", 9)).pack(side=tk.LEFT)
+            opts = ["(system default)"] + devices
+            shown = tk.StringVar(value=audio_var.get() or opts[0])
+            tk.OptionMenu(row, shown, *opts).pack(side=tk.LEFT, padx=6)
+        else:
+            shown = None
+
         def save():
             new_host = host_var.get().strip()
             c = load_config()
             if new_host:
                 c["host"] = new_host
             c["skin"] = self.skin_key
+            c["show_presses"] = bool(marks_var.get())
+            self.show_presses = c["show_presses"]
+            if shown is not None:
+                dev = shown.get()
+                c["audio_device"] = "" if dev.startswith("(") else dev
+                if self.audio_player is not None and c["audio_device"] != (self.audio_player.device or ""):
+                    self.audio_player.close()
+                    self.audio_player = media.AudioPlayer(c["audio_device"])
             save_config(c)
             if new_host and new_host != self.conn.host:
                 self.set_status("Settings saved - new MPC address applies on next start")

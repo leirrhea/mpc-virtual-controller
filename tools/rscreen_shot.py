@@ -38,6 +38,7 @@ def main():
     c.stop()
     if c.error:
         print("error:", c.error)
+    print("audio format:", c.audio_format, "level:", c.level, "rtt ms:", c.rtt_ms)
     print("frames %d in %.1f s, screen %dx%d, input caps %s, audio caps %s, audio blocks %d" % (
         c.frames, secs, c.width, c.height, c.input_caps, c.audio_caps, audio["blocks"]))
     if c.frame is not None and c.frames:

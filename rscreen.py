@@ -26,6 +26,14 @@ try:
     import lz4.block as _lz4block
 except ImportError:
     _lz4block = None
+try:                                         # Zstd: Python 3.14's compression.zstd, else the zstandard package
+    from compression import zstd as _zstd_std
+except ImportError:
+    _zstd_std = None
+try:
+    import zstandard as _zstandard
+except ImportError:
+    _zstandard = None
 
 PORT = 7447
 MAGIC = 0x52435352
@@ -33,9 +41,91 @@ VERSION = 2
 HELLO, AUTH, AUTH_RESULT, SERVER_INIT, FRAME_UPDATE, FRAME_ACK, REFRESH, SET_OPTIONS, PING, PONG, BYE, \
     INPUT, AUDIO_CONTROL, AUDIO_FORMAT, AUDIO = range(1, 16)
 RAW, LZ4, ZSTD, SOLID, JPEG = range(5)
-CODEC_MASK = (1 << RAW) | (1 << LZ4) | (1 << SOLID) | (1 << JPEG)
+CODEC_MASK = (1 << RAW) | (1 << LZ4) | (1 << SOLID) | (1 << JPEG) | \
+    ((1 << ZSTD) if (_zstd_std is not None or _zstandard is not None) else 0)
 TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP, MOUSE_MOVE, MOUSE_DOWN, MOUSE_UP, WHEEL, RELEASE_ALL, KEY_DOWN, KEY_UP = range(10)
-AUDIO_PCM16 = 0
+AUDIO_PCM16, AUDIO_ADPCM, AUDIO_LOSSLESS = 0, 1, 2
+AUDIO_MASK = (1 << AUDIO_PCM16) | (1 << AUDIO_LOSSLESS)
+
+
+def zstd_decode(data, size):
+    if _zstd_std is not None:
+        out = _zstd_std.decompress(data)
+    elif _zstandard is not None:
+        out = _zstandard.ZstdDecompressor().decompress(data, max_output_size=size)
+    else:
+        raise RuntimeError("Zstd was not asked for")
+    if len(out) != size:
+        raise ValueError("Zstd frame decoded to %d bytes, expected %d" % (len(out), size))
+    return out
+
+
+def lossless_decode(data, frames, channels):
+    """The MPC's lossless audio block (Rice-coded residuals of a fixed predictor, per channel) -> interleaved
+    16-bit PCM bytes. Format: Akai MPC SDK, screen-sharing input-and-audio.md."""
+    import array
+    chans = []
+    off = 0
+    for _ in range(channels):
+        header = data[off]
+        length = data[off + 1] | (data[off + 2] << 8)
+        body = data[off + 3:off + 3 + length]
+        off += 3 + length
+        if header & 0x80:
+            if header != 0x80 or length != frames * 2:
+                raise ValueError("bad raw channel")
+            a = array.array("h")
+            a.frombytes(body)
+            if array.array("h", [1]).tobytes() != b"\x01\x00":
+                a.byteswap()
+            chans.append(a)
+            continue
+        order, k = (header >> 4) & 3, header & 15
+        s = [int.from_bytes(body[2 * i:2 * i + 2], "little", signed=True) for i in range(order)]
+        bits = int.from_bytes(body[2 * order:], "little")       # the bit stream, LSB of the first byte first
+        nbits = (len(body) - 2 * order) * 8
+        pos = 0
+        out = s[:]
+        s1 = s[-1] if order >= 1 else 0
+        s2 = s[-2] if order >= 2 else 0
+        s3 = s[-3] if order >= 3 else 0
+        mask_k = (1 << k) - 1
+        for _ in range(frames - order):
+            # unary part: count 1-bits up to a 0-bit (max 24)
+            window = (bits >> pos) & 0x1FFFFFF
+            q = 0
+            while q < 24 and (window >> q) & 1:
+                q += 1
+            if q == 24:
+                pos += 24
+                u = (bits >> pos) & 0x1FFFFF
+                pos += 21
+            else:
+                pos += q + 1
+                u = (q << k) | ((bits >> pos) & mask_k)
+                pos += k
+            r = (u >> 1) ^ -(u & 1)
+            if order == 0:
+                v = r
+            elif order == 1:
+                v = s1 + r
+            elif order == 2:
+                v = 2 * s1 - s2 + r
+            else:
+                v = 3 * s1 - 3 * s2 + s3 + r
+            if not -32768 <= v <= 32767:
+                raise ValueError("lossless sample out of range")
+            out.append(v)
+            s3, s2, s1 = s2, s1, v
+        if pos > nbits:
+            raise ValueError("lossless bit stream overran its length")
+        chans.append(array.array("h", out))
+    if channels == 1:
+        return chans[0].tobytes()
+    inter = array.array("h", bytes(2 * frames * channels))
+    for c, a in enumerate(chans):
+        inter[c::channels] = a
+    return inter.tobytes()
 
 
 def lz4_block_decode(src, size):
@@ -111,6 +201,11 @@ class RemoteScreen:
         self._fmt = None
         self.want_audio = on_audio is not None
         self.error = None
+        self.bytes_in = 0               # since connecting
+        self.level = 0                  # the server's picture quality level, 0 best .. 5
+        self.rtt_ms = None
+        self.connected_at = None
+        self._ping_sent = {}
 
     # ---------------------------------------------------------------- public
     def start(self):
@@ -154,7 +249,7 @@ class RemoteScreen:
         """Ask for (or stop) the MPC's audio, as PCM16. Needs Share Audio on the MPC."""
         self.want_audio = on
         if self.audio_caps:
-            self._send(AUDIO_CONTROL, bytes([1 if on else 0, 1 << AUDIO_PCM16]))
+            self._send(AUDIO_CONTROL, bytes([1 if on else 0, AUDIO_MASK]))
 
     # ---------------------------------------------------------------- internals
     def _status(self, text):
@@ -209,7 +304,19 @@ class RemoteScreen:
         mtype, n = struct.unpack("<BI", _recv_exact(self.sock, 5))
         if not 1 <= mtype <= 15 or n > 64 << 20:
             raise RuntimeError("protocol error (message %#x, %d bytes)" % (mtype, n))
+        self.bytes_in += 5 + n
         return mtype, _recv_exact(self.sock, n)
+
+    def stats(self):
+        """For a status line: frames per second and Mbit/s since the last call, quality level, round trip."""
+        now = time.monotonic()
+        last = getattr(self, "_stats_last", None)
+        self._stats_last = (now, self.frames, self.bytes_in)
+        if last is None or now - last[0] <= 0:
+            return None
+        dt = now - last[0]
+        return {"fps": (self.frames - last[1]) / dt, "mbit": (self.bytes_in - last[2]) * 8 / dt / 1e6,
+                "level": self.level, "rtt_ms": self.rtt_ms, "audio": self.audio_format}
 
     def _server_init(self, p):
         w, h = struct.unpack_from("<HH", p)
@@ -248,7 +355,7 @@ class RemoteScreen:
         return Image.frombytes("RGB", (w, h), bytes(out))
 
     def _frame_update(self, p):
-        seq, _level, count = struct.unpack_from("<IBH", p)
+        seq, self.level, count = struct.unpack_from("<IBH", p)
         off = 7
         bpp = self._fmt[0] // 8
         for _ in range(count):
@@ -268,6 +375,8 @@ class RemoteScreen:
                     raw = lz4_block_decode(data, size)
                 elif codec == SOLID:
                     raw = data[:bpp] * (w * h)
+                elif codec == ZSTD:
+                    raw = zstd_decode(data, size)
                 else:
                     raise RuntimeError("codec %d was not asked for" % codec)
                 if len(raw) != size:
@@ -284,9 +393,16 @@ class RemoteScreen:
             return
         position, frames = struct.unpack_from("<QH", p)
         rate, ch, codec = self.audio_format
-        if codec != AUDIO_PCM16:
-            return                                   # only PCM16 is asked for
-        self.on_audio(rate, ch, position, p[10:10 + frames * ch * 2])
+        if codec == AUDIO_PCM16:
+            pcm = p[10:10 + frames * ch * 2]
+        elif codec == AUDIO_LOSSLESS:
+            try:
+                pcm = lossless_decode(p[10:], frames, ch)
+            except Exception:
+                return                               # a corrupt block is skipped; the next decodes on its own
+        else:
+            return
+        self.on_audio(rate, ch, position, pcm)
 
     def _run(self):
         try:
@@ -303,6 +419,10 @@ class RemoteScreen:
                     self._frame_update(p)
                 elif mtype == PING:
                     self._send(PONG, p[:8])
+                elif mtype == PONG:
+                    t = self._ping_sent.pop(p[:8], None)
+                    if t is not None:
+                        self.rtt_ms = (time.perf_counter() - t) * 1000.0
                 elif mtype == AUDIO_FORMAT:
                     rate, ch, codec = struct.unpack_from("<IBB", p)
                     self.audio_format = (rate, ch, codec)
@@ -310,8 +430,10 @@ class RemoteScreen:
                     self._audio(p)
                 elif mtype == BYE:
                     raise ConnectionError(p[1:1 + p[0]].decode("utf-8", "replace") if p else "bye")
-                if time.monotonic() - last_ping > 5:     # keep the link alive when the screen is still
-                    self._send(PING, struct.pack("<Q", int(time.time() * 1000)))
+                if time.monotonic() - last_ping > 2:     # keep-alive, and the round trip for the status line
+                    tok = struct.pack("<Q", int(time.time() * 1000))
+                    self._ping_sent = {tok: time.perf_counter()}
+                    self._send(PING, tok)
                     last_ping = time.monotonic()
         except Exception as e:
             if not self._stop.is_set():

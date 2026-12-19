@@ -50,7 +50,22 @@ class AudioPlayer:
 
     available = _sd is not None
 
-    def __init__(self):
+    @staticmethod
+    def output_devices():
+        """Names of the audio outputs, the system default first ("" = default)."""
+        if _sd is None:
+            return []
+        names = []
+        try:
+            for d in _sd.query_devices():
+                if d.get("max_output_channels", 0) > 0 and d["name"] not in names:
+                    names.append(d["name"])
+        except Exception:
+            pass
+        return names
+
+    def __init__(self, device=""):
+        self.device = device or None
         self.stream = None
         self.fmt = None
         self.buf = collections.deque()
@@ -64,8 +79,13 @@ class AudioPlayer:
         if self.fmt != (rate, channels):
             self.close()
             self.fmt = (rate, channels)
-            self.stream = _sd.RawOutputStream(samplerate=rate, channels=channels, dtype="int16",
-                                              callback=self._callback, blocksize=0, latency="low")
+            try:
+                self.stream = _sd.RawOutputStream(samplerate=rate, channels=channels, dtype="int16",
+                                                  callback=self._callback, blocksize=0, latency="low",
+                                                  device=self.device)
+            except Exception:                        # the chosen device is gone: use the default
+                self.stream = _sd.RawOutputStream(samplerate=rate, channels=channels, dtype="int16",
+                                                  callback=self._callback, blocksize=0, latency="low")
             self.started = False
         with self.lock:
             self.buf.append(bytes(pcm))

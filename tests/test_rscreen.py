@@ -34,6 +34,40 @@ def lz4_match_block():
     return bytes([0x35]) + b"abc" + struct.pack("<H", 3) + bytes([0x10]) + b"Z"
 
 
+def lossless_encode(chans, order=2, k=4):
+    """A reference encoder for the MPC's lossless audio block (spec: input-and-audio.md), for the tests."""
+    out = bytearray()
+    for samples in chans:
+        if order is None:                                    # raw channel
+            body = b"".join(struct.pack("<h", v) for v in samples)
+            out += bytes([0x80]) + struct.pack("<H", len(body)) + body
+            continue
+        bits, nbits = 0, 0
+
+        def put(v, n):
+            nonlocal bits, nbits
+            bits |= (v & ((1 << n) - 1)) << nbits
+            nbits += n
+        for i in range(order, len(samples)):
+            s1, s2, s3 = samples[i - 1], samples[i - 2] if i >= 2 else 0, samples[i - 3] if i >= 3 else 0
+            pred = (0, s1, 2 * s1 - s2, 3 * s1 - 3 * s2 + s3)[order]
+            r = samples[i] - pred
+            u = (r << 1) ^ (r >> 31) if r < 0 else r << 1      # zigzag
+            if r < 0:
+                u = ((-r) << 1) - 1
+            q = u >> k
+            if q >= 24:
+                put((1 << 24) - 1, 24)
+                put(u, 21)
+            else:
+                put((1 << q) - 1, q)
+                put(0, 1)
+                put(u & ((1 << k) - 1), k)
+        body = b"".join(struct.pack("<h", v) for v in samples[:order]) + bits.to_bytes((nbits + 7) // 8, "little")
+        out += bytes([(order << 4) | k]) + struct.pack("<H", len(body)) + body
+    return bytes(out)
+
+
 class FakeServer(threading.Thread):
     def __init__(self):
         super().__init__(daemon=True)
@@ -99,6 +133,37 @@ class RemoteScreenTests(unittest.TestCase):
             self.assertEqual(rscreen.lz4_block_decode(lz4_literals_block(data), len(data)), data)
         finally:
             rscreen._lz4block = saved
+
+    def test_zstd(self):
+        data = bytes(range(256)) * 40
+        if rscreen._zstd_std is not None:
+            blob = rscreen._zstd_std.compress(data)
+        elif rscreen._zstandard is not None:
+            blob = rscreen._zstandard.ZstdCompressor().compress(data)
+        else:
+            self.assertFalse(rscreen.CODEC_MASK & (1 << rscreen.ZSTD), "Zstd must not be asked for without a decoder")
+            return
+        self.assertTrue(rscreen.CODEC_MASK & (1 << rscreen.ZSTD))
+        self.assertEqual(rscreen.zstd_decode(blob, len(data)), data)
+
+    def test_lossless_audio(self):
+        import math
+        n = 1024
+        left = [int(12000 * math.sin(i / 7.0)) for i in range(n)]
+        right = [int(9000 * math.sin(i / 3.0) + (i % 5) * 300) for i in range(n)]
+        right[500] = 32000                                     # a big jump: the 24-bit escape path
+        right[501] = -32000
+        want = b"".join(struct.pack("<hh", a, b) for a, b in zip(left, right))
+        for order in (0, 1, 2, 3):
+            blk = lossless_encode([left, right], order=order, k=6)
+            self.assertEqual(rscreen.lossless_decode(blk, n, 2), want, "order %d" % order)
+        raw = lossless_encode([left, right], order=None)
+        self.assertEqual(rscreen.lossless_decode(raw, n, 2), want)
+        t = time.perf_counter()
+        blk = lossless_encode([left, right], order=2, k=8)
+        for _ in range(43):                                    # one second of 44.1 kHz stereo
+            rscreen.lossless_decode(blk, n, 2)
+        self.assertLess(time.perf_counter() - t, 1.5, "decoding must keep up with real time")
 
     def test_session(self):
         if rscreen.Image is None:
