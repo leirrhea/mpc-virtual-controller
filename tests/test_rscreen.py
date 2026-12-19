@@ -92,6 +92,7 @@ class FakeServer(threading.Thread):
         return t, p
 
     def run(self):
+        c = None
         try:
             c, _ = self.srv.accept()
             snonce = os.urandom(16)
@@ -120,6 +121,13 @@ class FakeServer(threading.Thread):
                 self.got.append((t, p))
         except Exception as e:
             self.error = e
+        finally:
+            for sock in (c, self.srv):
+                try:
+                    if sock is not None:
+                        sock.close()
+                except Exception:
+                    pass
 
 
 class RemoteScreenTests(unittest.TestCase):
