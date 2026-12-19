@@ -17,11 +17,12 @@ from tkinter import messagebox
 
 import akai_screen
 import force_layout as FL
+from force_font5x7 import read_line
 import mpc_virtual_controller as m
 from mpc_virtual_controller import App, HAVE_PIL, _LANCZOS, SSH_OPTS, _no_window
 
 try:
-    from PIL import Image, ImageChops, ImageTk
+    from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 except Exception:                      # the app already reports a missing Pillow
     Image = ImageChops = ImageTk = None
 
@@ -148,6 +149,31 @@ def text_line_data(raw, dev):
         return bytes.fromhex(line.split("=", 1)[1].strip().replace(" ", ""))
     except (ValueError, IndexError):
         return None
+
+
+_TEXT_FONT = None
+
+
+def _smooth_text(text):
+    """The name as a large, smooth bold font image (white on black), cropped to the letters; resized later."""
+    global _TEXT_FONT
+    if _TEXT_FONT is None:
+        _TEXT_FONT = False
+        for f in ("seguisb.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf",
+                  "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"):
+            try:
+                _TEXT_FONT = ImageFont.truetype(f, 64)
+                break
+            except Exception:
+                continue
+    if not _TEXT_FONT:
+        return Image.new("L", (1, 1), 0)
+    probe = Image.new("L", (1, 1))
+    x0, y0, x1, y1 = ImageDraw.Draw(probe).textbbox((0, 0), text, font=_TEXT_FONT)
+    im = Image.new("L", (x1 - x0 + 4, y1 - y0 + 4), 0)
+    ImageDraw.Draw(im).text((2 - x0, 2 - y0), text, font=_TEXT_FONT, fill=255)
+    im.smooth = True
+    return im
 
 
 class ForceApp(App):
@@ -735,7 +761,7 @@ class ForceApp(App):
         th = max(2, int(round(h * self._scale)))
         # The display is shown smaller than its 128 x 32 pixels, so use all of it for what is lit:
         # drop the empty border around the content and fit the rest (same proportions) to the area.
-        if self.layout_mode == "wide":
+        if self.layout_mode == "wide":   # Expander: name and value bar fitted separately, the name drawn large
             mono = self._oled_bands(mono, tw, th)
         else:
             bbox = mono.getbbox()
@@ -769,6 +795,13 @@ class ForceApp(App):
             return out
         crops = []
         for y0, y1 in bands:
+            text = None
+            if y1 - y0 <= 8:      # one line of the Force's 5x7 letters: read it and draw it in a smooth font
+                cols = [sum((1 << (r - y0)) for r in range(y0, y1) if px[x, r]) for x in range(128)]
+                text = read_line(cols)
+            if text:
+                crops.append(_smooth_text(text))
+                continue
             b = mono.crop((0, y0, 128, y1))
             bb = b.getbbox()
             crops.append(b.crop((max(0, bb[0] - 1), 0, min(128, bb[2] + 1), b.height)))
@@ -786,7 +819,13 @@ class ForceApp(App):
             k = h / float(c.height)
             w = min(tw, max(1, int(round(c.width * k))))
             hh = max(1, int(round(c.height * k)))
-            fit = c.resize((w, hh), _LANCZOS).point(lambda v: min(255, int(v * 1.7)))
+            # enlarged: hard pixel edges like the real display (smoothing an enlarged 5x7 font smears it)
+            if getattr(c, "smooth", False):
+                fit = c.resize((w, hh), _LANCZOS)
+            elif k >= 1:
+                fit = c.resize((w, hh), Image.NEAREST)
+            else:
+                fit = c.resize((w, hh), _LANCZOS).point(lambda v: min(255, int(v * 1.7)))
             out.paste(fit, ((tw - w) // 2, int(round(y))))
             y += h + gap
         return out

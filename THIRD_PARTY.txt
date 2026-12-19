@@ -28,3 +28,6 @@ Force panel (force_panel.py, force_layout.py, buttons_force.conf, force/, tools/
 
 The button profile covers the MPC One+ (Gen1, 4 Q-Link knobs); other models
 need their own buttons.conf generated from the MPC SDK control map.
+
+force_font5x7.py: the classic 5x7 letter table from Adafruit GFX (glcdfont.c, BSD licence), used only to read
+the Q-Link names the Force draws so the Expander view can show them in a smooth font.
