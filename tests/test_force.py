@@ -56,9 +56,9 @@ def pack(data):
 class ProfileTests(unittest.TestCase):
     def test_pads_match_akai_map(self):
         p = profile()
-        self.assertEqual(p["PAD-1"], ["54", "10"])      # bottom left, note 0x36
+        self.assertEqual(p["PAD-1"], ["54", "10"])      # top left, note 0x36
         self.assertEqual(p["PAD-8"], ["61", "10"])
-        self.assertEqual(p["PAD-57"], ["110", "10"])    # top left, note 0x6E
+        self.assertEqual(p["PAD-57"], ["110", "10"])    # bottom left, note 0x6E
         self.assertEqual(p["PAD-64"], ["117", "10"])
 
     def test_buttons_and_knobs(self):
@@ -110,7 +110,7 @@ class LayoutTests(unittest.TestCase):
         lay = FL.build("square")
         by_num = {p["num"]: p for p in lay.PADS}
         self.assertLess(by_num[1]["rect"][0], by_num[8]["rect"][0])     # 1 left of 8
-        self.assertGreater(by_num[1]["rect"][1], by_num[57]["rect"][1])  # 1 below 57
+        self.assertLess(by_num[1]["rect"][1], by_num[57]["rect"][1])     # 1 above 57 (top row first)
         self.assertEqual(by_num[64]["rgb_id"], 63)
 
     def test_art_exists(self):

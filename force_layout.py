@@ -103,11 +103,13 @@ def build(mode="square"):
     # Shift labels printed under some caps: (button name, text, font scale)
     lay.SUBS = [("ASSIGN-A", "CLEAR", fs("R")), ("ASSIGN-B", "CLEAR", fs("R"))]
 
-    # 64 pads: PAD-1 is bottom left (note 0x36, RGB ID 0), numbered left to right then upwards.
+    # 64 pads: PAD-1 is TOP left (note 0x36, RGB ID 0), numbered left to right then downwards. Akai's map lists
+    # the rows the other way up; a photo of a Force next to the app showed the colours mirrored top to bottom,
+    # and the Force emulator work found the same for the notes.
     lay.PADS = []
     for r in range(8):
         for c in range(8):
-            num = (7 - r) * 8 + c + 1
+            num = r * 8 + c + 1
             lay.PADS.append({"name": "PAD-%d" % num, "num": num, "rgb_id": num - 1,
                              "rect": R("P", pad_x[c], pad_y[r], pad_x[c] + 74, pad_y[r] + 38)})
 
