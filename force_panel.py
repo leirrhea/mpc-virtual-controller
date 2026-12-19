@@ -502,7 +502,11 @@ class ForceApp(App):
         """The Force uses brightness as information (a dim pad and a bright pad of the same colour mean
         different things), so a colour is shown at the level the Force sends it: full only when the Force sends
         full (127), dim when it sends dim. Low levels are lifted slightly so a dim pad still shows its colour."""
-        return tuple(min(255, int(round(255.0 * ((c / 255.0) ** 0.75)))) for c in rgb)
+        top = max(rgb)
+        if top <= 0:
+            return (0, 0, 0)
+        k = ((top / 255.0) ** 0.6) * 255.0 / top          # lift the level, keep the hue
+        return tuple(min(255, int(round(c * k))) for c in rgb)
 
     def _layout_pads(self):
         if not HAVE_PIL or not self._scale:

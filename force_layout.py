@@ -13,10 +13,13 @@ panel art (force/<mode>_panel.png). Control numbers: buttons_force.conf (Akai mp
 
 MODES = ("square", "wide")
 
-# Legend colours of the caps (black caps; the legend lights when the button's LED is on)
-LEGEND = {"PLAY": (70, 220, 100), "REC": (255, 70, 55), "SHIFT": (255, 70, 55), "ARM": (255, 70, 55),
-          "STOP-ALL": (255, 70, 55)}
-LEGEND_DEFAULT = (245, 240, 225)
+# Legend colours of the caps, from a photo of a Force in the dark: black caps, the legend is the light.
+# Every legend glows dimly in its own colour and gets brighter when the button is on.
+AMBER, GREEN, RED, BLUE = (255, 150, 40), (60, 230, 80), (255, 60, 50), (70, 110, 255)
+LEGEND = {"PLAY": GREEN, "REC": RED, "SHIFT": RED, "ARM": RED, "STOP-ALL": RED, "SOLO": BLUE,
+          "CLIP-STOP": GREEN}
+LEGEND.update({"SCENE-LAUNCH-%d" % i: GREEN for i in range(1, 9)})
+LEGEND_DEFAULT = AMBER
 # Second line printed on the cap (hold the button for its settings)
 CAP_SUBS = {"LAUNCH": "CONFIG", "NOTE": "CONFIG", "STEP-SEQ": "CONFIG", "ARP": "CONFIG"}
 
