@@ -20,5 +20,11 @@ Not bundled - required on the MPC or used as reference:
   DLLs, artwork or trademarks are included. "MPC" and "Akai" are their owners'
   marks; this is an unofficial companion tool.
 
+Force panel (force_panel.py, force_layout.py, buttons_force.conf, force/, tools/):
+- Control numbers, pad RGB IDs and the knob-display SysEx format: inmusic-software/mpc-sdk
+  controller-mode MIDI docs and data/force.json.
+- Panel art, knob and fader caps and the lighting used to render them: by L'Cronx
+  (sunskiefer), contributed under this project's MIT licence. No Akai artwork or logos.
+
 The button profile covers the MPC One+ (Gen1, 4 Q-Link knobs); other models
 need their own buttons.conf generated from the MPC SDK control map.

@@ -53,6 +53,31 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   profile upload), full button list and Q-Link modes windows.
 - Standalone Windows exe (bundles Python/Tkinter/Pillow); no console window.
 
+## Akai Force
+
+The same app drives an Akai Force. It picks the Force panel by itself when the add-in
+reports the Force's buttons (Settings > Hardware model overrides this; `--model force`
+on the command line too).
+
+- Force panel layout: touchscreen, 8 x 8 pads, 8 Q-Link knobs with their 8 knob
+  displays, KNOBS, the LAUNCH .. CLIP STOP column, 8 scene LAUNCH buttons, MASTER,
+  STOP ALL, track select and track assign rows, MENU / transport / mode buttons,
+  NAVIGATE, SHIFT, cursor, data dial with - / +, ASSIGN A / B and the crossfader.
+  The 5 panel skins and the **Expander** layout work here too.
+- Mirrored from the Force: button LEDs (black caps, the legend lights), pad colours,
+  track select / assign colours and the 8 knob displays (usbmon on the Force's own
+  panel bus, found by its USB ID 09e8:0040).
+- First start: the app offers to copy `buttons_force.conf` to the Force as the
+  add-in's `buttons.conf` (the add-in only knows about 20 Force buttons by itself).
+  Diagnostics > Upload buttons profile does the same later.
+- Crossfader: needs an mpc-addin-remote with the `/cc` route (absolute controller,
+  CC 0x20). Without it the app says so and everything else works.
+- Master volume is an analogue knob on the Force: it is drawn but cannot be turned
+  remotely.
+- Control numbers come from Akai's mpc-sdk `force.json` (model ID 0x40). The panel
+  art in `force/` is rendered by `tools/gen_force_panel.py` (needs numpy and scipy;
+  the app itself only needs Pillow).
+
 ## Requirements
 
 - Windows 10/11 x64 (with built-in OpenSSH `ssh.exe` / `scp.exe` in PATH).

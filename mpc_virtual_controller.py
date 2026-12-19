@@ -57,6 +57,7 @@ def _res(name):
 
 
 PROFILE_PATH = _res("buttons.conf")
+FORCE_PROFILE_PATH = _res("buttons_force.conf")
 META_PATH = _res("profile_meta.json")
 ICON_PATH = _res("mpc_icon.ico")
 USBMON_BIN_PATH = _res("usbmon_reader")
@@ -67,6 +68,7 @@ USBMON_REMOTE_PATH = "/data/mpc-addins/remote/usbmon_reader"
 CAPTURE_DIR = os.path.join(HERE, "captures")
 CONFIG_PATH = os.path.join(HERE, "config.json")
 REMOTE_PORT = 6720
+MODELS = ("auto", "one", "force")
 
 SSH_OPTS = [
     "-o", "BatchMode=yes",
@@ -335,6 +337,10 @@ class MPCConnection:
             return "ok"
         return self.get("/dial?" + urllib.parse.urlencode({"delta": delta}))
 
+    def cc(self, number, value, channel=1):
+        """Absolute control-surface controller (a fader), on addins that have /cc."""
+        return self.get("/cc?" + urllib.parse.urlencode({"n": int(number), "v": int(value), "ch": int(channel)}))
+
     def touch_down(self, x, y):
         return self.get("/down?" + urllib.parse.urlencode({"x": int(x), "y": int(y)}))
 
@@ -367,13 +373,15 @@ class MPCConnection:
                            creationflags=_no_window())
         return (r.stdout or "") + (("\n[stderr]\n" + r.stderr) if r.stderr.strip() else "")
 
-    def upload_profile(self):
-        if not os.path.exists(PROFILE_PATH):
-            raise RuntimeError("buttons.conf is missing beside the script")
+    def upload_profile(self, path=None):
+        """Copy a button profile (buttons.conf, or buttons_force.conf on a Force) to the addin's buttons.conf."""
+        path = path or PROFILE_PATH
+        if not os.path.exists(path):
+            raise RuntimeError("%s is missing beside the script" % os.path.basename(path))
         remote = "/data/mpc-addins/remote/buttons.conf"
         base = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
                 "-o", "UserKnownHostsFile=NUL", "-o", "ConnectTimeout=8", "-o", "LogLevel=ERROR"]
-        r = subprocess.run(["scp", *base, PROFILE_PATH, "%s@%s:%s.new" % (self.user, self.host, remote)],
+        r = subprocess.run(["scp", *base, path, "%s@%s:%s.new" % (self.user, self.host, remote)],
                            capture_output=True, text=True, timeout=25, creationflags=_no_window())
         if r.returncode:
             raise RuntimeError("scp failed: " + (r.stderr or r.stdout).strip())
@@ -381,7 +389,8 @@ class MPCConnection:
                            capture_output=True, text=True, timeout=20, creationflags=_no_window())
         if r.returncode:
             raise RuntimeError("ssh mv failed: " + (r.stderr or r.stdout).strip())
-        return "Uploaded buttons.conf (%d lines)." % sum(1 for _ in open(PROFILE_PATH, encoding="ascii"))
+        return "Uploaded %s as buttons.conf (%d lines)." % (
+            os.path.basename(path), sum(1 for _ in open(path, encoding="ascii")))
 
 
 def _load_meta():
@@ -634,6 +643,17 @@ def button_led_photo(rgb, w_px, h_px, radius_px):
 
 # ---------------------------------------------------------------------------
 class App:
+    # Model hooks (the Force panel in force_panel.py overrides these)
+    MODEL = "one"
+    PROFILE = PROFILE_PATH
+    PAD_STATE = PAD_STATE_PATH
+    LED_STATE = LED_STATE_PATH
+    KNOB_NAMES = KNOB_NAMES
+    TOUCH_NAMES = TOUCH_NAMES
+    SKIN_KEY = "skin"                 # config.json key of this panel's skin
+    DEFAULT_SKIN = "red"
+    DIAL_PRESS = "CURSOR-CENTRE"      # sent when the data dial is clicked without turning (None = nothing)
+
     def __init__(self, root, conn, info, buttons, knobs, meta):
         self.root = root
         self.conn = conn
@@ -684,7 +704,7 @@ class App:
         self._btn_led_photos = []
         self.button_leds = {}        # button name -> MPC LED CC value (channel 0, CC = note)
         _cfg = load_config()
-        self.skin_key = _cfg.get("skin") if _cfg.get("skin") in SKINS else "red"
+        self.skin_key = _cfg.get(self.SKIN_KEY) if _cfg.get(self.SKIN_KEY) in SKINS else self.DEFAULT_SKIN
         self.skin = SKINS[self.skin_key]
         self.layout_mode = _cfg.get("layout") if _cfg.get("layout") in ("square", "wide") else "square"
         self.pad_colors = {}
@@ -710,12 +730,7 @@ class App:
             pass
         root.configure(bg=BG)
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-        if getattr(self, "layout_mode", "square") == "wide":
-            w = min(1900, sw - 40)
-            h = min(920, sh - 90)
-        else:
-            w = min(1120, sw - 40)
-            h = min(1040, sh - 70)
+        w, h = self._window_size(sw, sh)
         root.geometry("%dx%d+%d+%d" % (w, h, max(0, (sw - w) // 2), max(0, (sh - h) // 2)))
         root.minsize(760, 720)
         root.resizable(True, True)
@@ -738,12 +753,17 @@ class App:
         threading.Thread(target=self._led_monitor_loop, daemon=True).start()
         self.root.after(2000, self._keepalive)
 
+    def _window_size(self, sw, sh):
+        if getattr(self, "layout_mode", "square") == "wide":
+            return min(1900, sw - 40), min(920, sh - 90)
+        return min(1120, sw - 40), min(1040, sh - 70)
+
     # ------------------------------------------------------------- model
     def _build_led_names(self):
         """Map the MPC's button-LED CC numbers (channel-0 CC = button note) to profile names."""
         self.led_names = {}
         try:
-            with open(PROFILE_PATH, encoding="utf-8") as f:
+            with open(self.PROFILE, encoding="utf-8") as f:
                 for line in f:
                     line = line.strip()
                     if not line or line.startswith("#") or "=" not in line:
@@ -972,18 +992,21 @@ class App:
                  font=("Segoe UI", 11, "bold")).pack(side=tk.LEFT, padx=10)
         self.link_label = tk.Label(bar, text="●", bg=TOOLBAR_BG, fg=GREEN, font=("Segoe UI", 12))
         self.link_label.pack(side=tk.RIGHT, padx=(4, 10))
-        for text, cmd in (("Diagnostics", self.open_diagnostics),
-                          ("Settings", self.open_settings),
-                          ("Q-Link modes", self.open_qlink_modes),
-                          ("All buttons", self.open_all_buttons),
-                          ("Big screen", self.open_big_screen),
-                          ("Expander", self.toggle_expander),
-                          ("Full screen", self.toggle_fullscreen)):
+        for text, cmd in self._toolbar_items():
             tk.Button(bar, text=text, bg="#272727", fg="#e8e8e8", activebackground="#444444",
                       activeforeground="#ffffff", relief=tk.FLAT, font=("Segoe UI", 9),
                       command=cmd).pack(side=tk.RIGHT, padx=3, pady=5)
         tk.Label(bar, text="click / drag controls · right-click holds · F11 fullscreen",
                  bg=TOOLBAR_BG, fg=DIM, font=("Segoe UI", 8)).pack(side=tk.RIGHT, padx=10)
+
+    def _toolbar_items(self):
+        return (("Diagnostics", self.open_diagnostics),
+                ("Settings", self.open_settings),
+                ("Q-Link modes", self.open_qlink_modes),
+                ("All buttons", self.open_all_buttons),
+                ("Big screen", self.open_big_screen),
+                ("Expander", self.toggle_expander),
+                ("Full screen", self.toggle_fullscreen))
 
     def _build_canvas(self):
         self.canvas = tk.Canvas(self.root, bg=BG, highlightthickness=0, bd=0)
@@ -1175,7 +1198,7 @@ class App:
 
     def _load_pad_colors(self):
         try:
-            with open(PAD_STATE_PATH, encoding="utf-8") as f:
+            with open(self.PAD_STATE, encoding="utf-8") as f:
                 data = json.load(f)
             for k, v in data.items():
                 pid = int(k)
@@ -1186,7 +1209,7 @@ class App:
 
     def _load_button_leds(self):
         try:
-            with open(LED_STATE_PATH, encoding="utf-8") as f:
+            with open(self.LED_STATE, encoding="utf-8") as f:
                 data = json.load(f)
             for k, v in data.items():
                 if k in self.button_rects:
@@ -1196,14 +1219,14 @@ class App:
 
     def _save_button_leds(self):
         try:
-            with open(LED_STATE_PATH, "w", encoding="utf-8") as f:
+            with open(self.LED_STATE, "w", encoding="utf-8") as f:
                 json.dump(dict(self.button_leds), f, indent=1)
         except Exception:
             pass
 
     def _save_pad_colors(self):
         try:
-            with open(PAD_STATE_PATH, "w", encoding="utf-8") as f:
+            with open(self.PAD_STATE, "w", encoding="utf-8") as f:
                 json.dump({str(k): list(v) for k, v in self.pad_colors.items()}, f, indent=1)
         except Exception:
             pass
@@ -1944,7 +1967,7 @@ class App:
             self._drag = "knob"
             self._knob_drag = {"i": i, "last_y": by, "accum": 0.0}
             self.qlink_down(i)
-            self.set_status("Q-Link %d (%s)" % (i + 1, KNOB_NAMES[i]))
+            self.set_status("Q-Link %d (%s)" % (i + 1, self.KNOB_NAMES[i]))
         elif kind == "dial":
             self._drag = "dial"
             self._dial_drag = {"last_y": by, "accum": 0.0, "moved": 0}
@@ -2016,8 +2039,8 @@ class App:
         elif drag == "dial" and self._dial_drag:
             d = self._dial_drag
             self._dial_drag = None
-            if d["moved"] == 0:
-                self.tap_button("CURSOR-CENTRE", hold=100)
+            if d["moved"] == 0 and self.DIAL_PRESS:
+                self.tap_button(self.DIAL_PRESS, hold=100)
 
     def _canvas_right(self, event):
         bxby = self._canvas_base_xy(event)
@@ -2181,21 +2204,21 @@ class App:
                 kind = op[0]
                 if kind == "down":
                     idx = op[1]
-                    self.conn.button(TOUCH_NAMES[idx], action="down")
+                    self.conn.button(self.TOUCH_NAMES[idx], action="down")
                     self._ql_sent_touch.add(idx)
                 elif kind == "turn":
                     idx, total = op[1], op[2]
-                    touch = TOUCH_NAMES[idx]
+                    touch = self.TOUCH_NAMES[idx]
                     if idx not in self._ql_sent_touch:
                         self.conn.button(touch, action="down")
                         self._ql_sent_touch.add(idx)
                     while total:
                         step = max(-64, min(64, total))
-                        self.conn.turn(KNOB_NAMES[idx], step)
+                        self.conn.turn(self.KNOB_NAMES[idx], step)
                         total -= step
                 elif kind == "up":
                     idx = op[1]
-                    self.conn.button(TOUCH_NAMES[idx], action="up")
+                    self.conn.button(self.TOUCH_NAMES[idx], action="up")
                     self._ql_sent_touch.discard(idx)
             except Exception as e:
                 self.post(lambda e=e: self.set_status("Q-Link failed: %s" % e, error=True))
@@ -2323,12 +2346,7 @@ class App:
         if HAVE_PIL:
             self._panel_base_img = self._render_panel_base()
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        if mode == "wide":
-            w = min(1900, sw - 40)
-            h = min(920, sh - 90)
-        else:
-            w = min(1120, sw - 40)
-            h = min(1040, sh - 70)
+        w, h = self._window_size(sw, sh)
         self.root.geometry("%dx%d+%d+%d" % (w, h, max(0, (sw - w) // 2), max(0, (sh - h) // 2)))
         try:
             self.root.update_idletasks()
@@ -2344,7 +2362,7 @@ class App:
         self.skin_key = key
         self.skin = SKINS[key]
         cfg = load_config()
-        cfg["skin"] = key
+        cfg[self.SKIN_KEY] = key
         save_config(cfg)
         if HAVE_PIL and self._panel_base_img is not None:
             self._panel_base_img = self._render_panel_base()
@@ -2361,7 +2379,7 @@ class App:
                 self._update_screen_photo()
 
     def open_settings(self):
-        w, new = self._toplevel("settings", "Settings", "500x360")
+        w, new = self._toplevel("settings", "Settings", "500x470")
         if not new:
             return
         for child in w.winfo_children():
@@ -2375,10 +2393,24 @@ class App:
         tk.Label(w, text="Applied on the next start (current connection stays open).",
                  bg=BG, fg=DIM, font=("Segoe UI", 8)).pack(anchor="w", padx=14, pady=(2, 10))
 
-        tk.Label(w, text="Panel skin:", bg=BG, fg=FG, font=("Segoe UI", 10)).pack(
+        tk.Label(w, text="Hardware model:", bg=BG, fg=FG, font=("Segoe UI", 10)).pack(
+            anchor="w", padx=14, pady=(2, 4))
+        model_var = tk.StringVar(value=cfg.get("model", "auto") if cfg.get("model") in MODELS else "auto")
+        mrow = tk.Frame(w, bg=BG)
+        mrow.pack(anchor="w", padx=14)
+        for key, text in (("auto", "Detect"), ("one", "MPC One / One+"), ("force", "Force")):
+            tk.Radiobutton(mrow, text=text, variable=model_var, value=key, bg=BG, fg=FG,
+                           selectcolor="#333333", activebackground=BG, activeforeground=FG,
+                           font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 14))
+        tk.Label(w, text="Detect picks Force when the addin reports the Force's buttons. Applied on the next start.",
+                 bg=BG, fg=DIM, font=("Segoe UI", 8)).pack(anchor="w", padx=14, pady=(2, 10))
+
+        skin_parent = tk.Frame(w, bg=BG)
+        skin_parent.pack(anchor="w", fill=tk.X)
+        tk.Label(skin_parent, text="Panel skin:", bg=BG, fg=FG, font=("Segoe UI", 10)).pack(
             anchor="w", padx=14, pady=(6, 4))
         skin_var = tk.StringVar(value=self.skin_key)
-        grid = tk.Frame(w, bg=BG)
+        grid = tk.Frame(skin_parent, bg=BG)
         grid.pack(anchor="w", padx=14, pady=(0, 2))
         swatches = {"red": "#a51e25", "blue": "#1e4aa8", "gold": "#b98d3a",
                     "black": "#2b2c2f", "renaissance": "#d6d4cb"}
@@ -2397,7 +2429,7 @@ class App:
                            command=pick, bg=BG, fg=FG, selectcolor="#333333",
                            activebackground=BG, activeforeground=FG,
                            font=("Segoe UI", 9)).pack(side=tk.LEFT)
-        tk.Label(w, text="Skins apply immediately and are saved to config.json.",
+        tk.Label(skin_parent, text="Skins apply immediately and are saved to config.json.",
                  bg=BG, fg=DIM, font=("Segoe UI", 8)).pack(anchor="w", padx=14, pady=(4, 0))
 
         def save():
@@ -2405,7 +2437,8 @@ class App:
             c = load_config()
             if new_host:
                 c["host"] = new_host
-            c["skin"] = self.skin_key
+            c[self.SKIN_KEY] = self.skin_key
+            c["model"] = model_var.get()
             save_config(c)
             if new_host and new_host != self.conn.host:
                 self.set_status("Settings saved - new MPC address applies on next start")
@@ -2534,7 +2567,7 @@ class App:
                     self._diag_show(text + "\nButtons: %d\nKnobs: %s" % (len(self.buttons), ", ".join(self.knobs)))
                 except Exception as e:
                     self._diag_show(text + "\n(reload failed: %s)" % e)
-        self.submit(self.conn.upload_profile, done)
+        self.submit(lambda: self.conn.upload_profile(self.PROFILE), done)
 
     # ------------------------------------------------------------- close
     def on_close(self):
@@ -2548,7 +2581,7 @@ class App:
                 self.conn.button(name, action="up")
             for idx in list(self._qlink_active):
                 try:
-                    self.conn.button(TOUCH_NAMES[idx], action="up")
+                    self.conn.button(self.TOUCH_NAMES[idx], action="up")
                 except Exception:
                     pass
         except Exception:
@@ -2575,12 +2608,21 @@ class App:
             pass
 
 
+def detect_model(buttons):
+    """'force' when the addin lists the Force's own buttons (it builds them in when it finds the Force's
+    MIDI port), otherwise 'one'."""
+    names = set(buttons or ())
+    return "force" if ("MATRIX" in names and "LAUNCH" in names) else "one"
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="%s %s: remote screen, hardware buttons and Q-Links for MPC One / One+"
+    ap = argparse.ArgumentParser(description="%s %s: remote screen, hardware buttons and Q-Links for MPC One / One+ and Force"
                                  % (APP_NAME, APP_VERSION))
     ap.add_argument("--host", default=None,
                     help="MPC address (IP or hostname); defaults to $MPC_HOST or the saved config.json")
     ap.add_argument("--user", default=os.environ.get("MPC_SSH_USER", "root"), help="SSH user (default root)")
+    ap.add_argument("--model", choices=MODELS, default=None,
+                    help="hardware panel: auto (default, from the addin's button list), one or force")
     ap.add_argument("--version", action="version", version="%s %s" % (APP_NAME, APP_VERSION))
     args = ap.parse_args(argv)
 
@@ -2622,8 +2664,16 @@ def main(argv=None):
             pass
         print("connect failed: %s" % e, file=sys.stderr)
         return 1
+    model = args.model or (cfg.get("model") if cfg.get("model") in MODELS else "auto")
+    if model == "auto":
+        model = detect_model(buttons)
+    if model == "force":
+        import force_panel
+        app_class = force_panel.ForceApp
+    else:
+        app_class = App
     root.deiconify()
-    app = App(root, conn, info, buttons, knobs, meta)
+    app = app_class(root, conn, info, buttons, knobs, meta)
     try:
         root.mainloop()
     finally:

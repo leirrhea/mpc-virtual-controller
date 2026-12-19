@@ -16,7 +16,9 @@ import mpc_virtual_controller as m
 
 class DummyApp:
     """Bare object using App methods that do not need Tk."""
-    pass
+    PROFILE = m.App.PROFILE
+    PAD_STATE = m.App.PAD_STATE
+    LED_STATE = m.App.LED_STATE
 
 
 def make_app():

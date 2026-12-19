@@ -5,6 +5,8 @@ python -m PyInstaller --noconfirm --onefile --windowed --clean ^
   --name "MPC Virtual Controller" ^
   --icon "%~dp0mpc_icon.ico" ^
   --add-data "%~dp0buttons.conf;." ^
+  --add-data "%~dp0buttons_force.conf;." ^
+  --add-data "%~dp0force;force" ^
   --add-data "%~dp0profile_meta.json;." ^
   --add-data "%~dp0mpc_icon.ico;." ^
   --add-data "%~dp0mpc_icon.png;." ^
