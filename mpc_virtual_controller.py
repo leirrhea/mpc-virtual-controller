@@ -3530,7 +3530,7 @@ def main(argv=None):
         print("connect failed: %s" % e, file=sys.stderr)
         return 1
     root.deiconify()
-    screen_source = args.screen or cfg.get("screen", "addin")
+    screen_source = args.screen or "addin"          # per launch: shortcuts choose it, it is not saved
     rs_password = ""
     if screen_source == "akai":
         pw = cfg.get("rscreen_passwords", {})
@@ -3543,9 +3543,6 @@ def main(argv=None):
                 pw[host] = rs_password
                 cfg["rscreen_passwords"] = pw
                 save_config(cfg)
-    if args.screen and args.screen != cfg.get("screen"):
-        cfg["screen"] = args.screen
-        save_config(cfg)
     app = App(root, conn, info, buttons, knobs, meta, model=model, screen_source=screen_source,
               rscreen_password=rs_password or "")
     try:
