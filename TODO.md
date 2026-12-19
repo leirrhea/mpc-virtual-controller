@@ -59,8 +59,6 @@ mode and OBS paths still work.
   https://github.com/jacob-sabella/mpc-addin-remote/issues/14 . The app Diagnostics
   side already reads `max_fps` when present and flags a cap below 30; until the
   upstream field ships it reports the value as not reported / default 10.
-- Add small unit/integration coverage for `_screen_loop` stream reconnect and
-  mode switching (currently only `_screen_stream_params` is unit-tested).
 
 ## Other known gaps
 

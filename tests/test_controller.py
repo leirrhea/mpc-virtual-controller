@@ -5,6 +5,8 @@ Run:  python -m unittest discover -s tests -v
 import io
 import os
 import queue
+import socket
+import socketserver
 import struct
 import sys
 import tempfile
@@ -59,6 +61,88 @@ def pad_message(pid0, r, g, b):
             usbmidi_packet(4, msg[3], msg[4], msg[5]) +
             usbmidi_packet(4, msg[6], msg[7], msg[8]) +
             usbmidi_packet(7, msg[9], msg[10], msg[11]))
+
+
+class _ScreenStreamServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+class _ScreenStreamHandler(socketserver.StreamRequestHandler):
+    """Minimal fake add-in /stream endpoint: one multipart PNG frame, then hold."""
+
+    def handle(self):
+        srv = self.server
+        req = self.rfile.readline().decode("latin1").strip()
+        while True:
+            line = self.rfile.readline()
+            if not line or line in (b"\r\n", b"\n"):
+                break
+        parts = req.split()
+        path = parts[1] if len(parts) >= 2 else ""
+        with srv.lock:
+            srv.paths.append(path)
+            srv.count += 1
+            n = srv.count
+        self.wfile.write(b"HTTP/1.1 200 OK\r\n"
+                         b"Content-Type: multipart/x-mixed-replace; boundary=mpcframe\r\n"
+                         b"Connection: close\r\n\r\n")
+        self.wfile.write(b"--mpcframe\r\nContent-Type: image/png\r\n"
+                         b"Content-Length: %d\r\n\r\n" % len(srv.frame))
+        self.wfile.write(srv.frame + b"\r\n")
+        self.wfile.flush()
+        if srv.close_after_first and n == 1:
+            return
+        self.connection.settimeout(0.05)
+        while not srv.stop_event.is_set():
+            try:
+                if self.connection.recv(1) == b"":
+                    return
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+
+
+def _make_screen_server(frame=b"frame", close_after_first=False):
+    srv = _ScreenStreamServer(("127.0.0.1", 0), _ScreenStreamHandler)
+    srv.paths = []
+    srv.lock = threading.Lock()
+    srv.count = 0
+    srv.frame = frame
+    srv.close_after_first = close_after_first
+    srv.stop_event = threading.Event()
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    thread.start()
+    return srv, thread
+
+
+def _make_screen_app(port, frames, statuses):
+    app = DummyApp()
+    app.conn = types.SimpleNamespace(local_port=port)
+    app._closing = False
+    app._screen_resp = None
+    app._screen_gen = 0
+    app.screen_fast = False
+    app._latest_frame_data = None
+    app.post = lambda fn: fn()
+    app.set_status = lambda text, error=False: statuses.append((text, error))
+    app._accept_screen_frame = lambda data: frames.append(data)
+    app._screen_stream_params = lambda: m.App._screen_stream_params(app)
+    app._close_screen_stream = lambda: m.App._close_screen_stream(app)
+    app.set_screen_fast = lambda enabled: m.App.set_screen_fast(app, enabled)
+    return app
+
+
+def _stop_screen_test(app, thread, srv, srv_thread):
+    app._closing = True
+    app._close_screen_stream()
+    if thread is not None:
+        thread.join(3)
+    srv.stop_event.set()
+    srv.shutdown()
+    srv.server_close()
+    srv_thread.join(2)
 
 
 class UsbMidiParsingTests(unittest.TestCase):
@@ -336,6 +420,52 @@ class DiscoveryAndAddinTests(unittest.TestCase):
         self.assertTrue(warn)
         self.assertIn("does not report max_fps", text)
         self.assertIn("max_fps=30", text)
+
+    def test_screen_loop_reconnects_after_stream_error(self):
+        srv, srv_thread = _make_screen_server(frame=b"one", close_after_first=True)
+        frames, statuses = [], []
+        app = _make_screen_app(srv.server_address[1], frames, statuses)
+        th = threading.Thread(target=m.App._screen_loop, args=(app,), daemon=True)
+        try:
+            th.start()
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and len(frames) < 2:
+                time.sleep(0.02)
+            self.assertEqual(frames[:2], [b"one", b"one"])
+            expected = "/stream?half=%d&fps=%d" % (0 if m.HAVE_PIL else 1, m.SCREEN_FULL_FPS)
+            self.assertGreaterEqual(len(srv.paths), 2)
+            self.assertEqual(srv.paths[:2], [expected, expected])
+            self.assertTrue(any(err and "retrying" in text for text, err in statuses), statuses)
+        finally:
+            _stop_screen_test(app, th, srv, srv_thread)
+
+    def test_screen_loop_switches_mode_live(self):
+        srv, srv_thread = _make_screen_server(frame=b"png", close_after_first=False)
+        frames, statuses, saved = [], [], {}
+        app = _make_screen_app(srv.server_address[1], frames, statuses)
+        th = None
+        try:
+            with mock.patch.object(m, "load_config", return_value={}), \
+                 mock.patch.object(m, "save_config", side_effect=lambda c: saved.update(c)):
+                th = threading.Thread(target=m.App._screen_loop, args=(app,), daemon=True)
+                th.start()
+                deadline = time.monotonic() + 4.0
+                while time.monotonic() < deadline and not frames:
+                    time.sleep(0.02)
+                self.assertEqual(frames[:1], [b"png"])
+                half0 = 0 if m.HAVE_PIL else 1
+                self.assertEqual(srv.paths[0], "/stream?half=%d&fps=%d" % (half0, m.SCREEN_FULL_FPS))
+                app.set_screen_fast(True)
+                deadline = time.monotonic() + 4.0
+                while time.monotonic() < deadline and (len(frames) < 2 or len(srv.paths) < 2):
+                    time.sleep(0.02)
+                self.assertGreaterEqual(len(frames), 2)
+                self.assertEqual(srv.paths[:2], ["/stream?half=%d&fps=%d" % (half0, m.SCREEN_FULL_FPS),
+                                                 "/stream?half=1&fps=%d" % m.SCREEN_FAST_FPS])
+                self.assertEqual(saved.get("screen_fast"), True)
+                self.assertIn(("Live screen: fast 640x400", False), statuses)
+        finally:
+            _stop_screen_test(app, th, srv, srv_thread)
 
     def test_link_audio_pick_channel(self):
         pick = m.LinkAudioReceiver.pick_channel
