@@ -21,6 +21,11 @@ no login: anyone on that network can then see and drive the MPC. Use it on a tru
 without `--direct` the app keeps the add-in on the MPC's loopback and tunnels it over SSH as before.
 Uploading a profile still uses SSH either way.
 
+`--direct` applies to that launch only and is never saved in `config.json`. While connected directly,
+the link dot follows real reachability: a failed request turns it red, and a background `/info` probe
+every couple of seconds turns it green again when the add-in answers (an HTTP error from an older
+add-in without `/info` still counts as answering).
+
 ## How the panels are made
 
 Upstream draws the MPC One from coordinates measured by hand on Akai's top-panel diagram. The new

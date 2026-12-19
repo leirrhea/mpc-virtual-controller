@@ -661,16 +661,21 @@ class MPCConnection:
         self.direct = direct         # talk to host:6720 straight away (addin listening on the LAN), no SSH tunnel
         self.local_port = None
         self._ssh = None
+        self._alive = False          # direct mode: last known reachability (updated by requests/probe)
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def connect(self, force_addin=False):
         self.close()
+        self._alive = False
         if self.direct:
             # the addin listens on the network (bind=0.0.0.0): plain HTTP to <host>:6720, no SSH tunnel
             self.local_port = REMOTE_PORT
             try:
-                return json.loads(self.get("/info", timeout=4.0))
+                info = json.loads(self.get("/info", timeout=4.0))
+                self._alive = True
+                return info
             except Exception as e:
+                self._alive = False
                 self.local_port = None
                 raise RuntimeError("No MPC Remote add-in answered at %s:%d (--direct needs bind=0.0.0.0 in its "
                                    "settings): %s" % (self.host, REMOTE_PORT, e))
@@ -735,11 +740,30 @@ class MPCConnection:
                 except Exception:
                     pass
         self.local_port = None
+        self._alive = False
 
     def alive(self):
         if self.direct:
-            return self.local_port is not None
+            return bool(self.local_port is not None and self._alive)
         return self._ssh is not None and self._ssh.poll() is None
+
+    def probe(self, timeout=1.5):
+        """Direct mode: check that the add-in still answers, updating alive()."""
+        if not self.direct or not self.local_port:
+            if self.direct:
+                self._alive = False
+            return False
+        try:
+            self.get("/info", timeout=timeout)
+            self._alive = True
+            return True
+        except RuntimeError as e:
+            # An HTTP error still means the add-in answered (e.g. an older add-in without /info).
+            self._alive = str(e).startswith("HTTP ")
+            return self._alive
+        except Exception:
+            self._alive = False
+            return False
 
     def _request(self, path, data=None, headers=None, timeout=5.0):
         if not self.local_port:
@@ -748,12 +772,26 @@ class MPCConnection:
         req = urllib.request.Request(url, data=data, headers=headers or {})
         try:
             with self._opener.open(req, timeout=timeout) as r:
-                return r.read().decode("utf-8", "replace")
+                out = r.read().decode("utf-8", "replace")
+            if self.direct:
+                self._alive = True
+            return out
         except urllib.error.HTTPError as e:
-            body = e.read().decode("utf-8", "replace").strip()
+            if self.direct:
+                self._alive = True          # the add-in answered, even if this route failed
+            try:
+                body = e.read().decode("utf-8", "replace").strip()
+            finally:
+                e.close()
             raise RuntimeError("HTTP %s: %s" % (e.code, body or e.reason))
         except urllib.error.URLError as e:
+            if self.direct:
+                self._alive = False
             raise RuntimeError(str(e.reason))
+        except Exception:
+            if self.direct:
+                self._alive = False
+            raise
 
     def get(self, path, timeout=5.0):
         return self._request(path, timeout=timeout)
@@ -5421,9 +5459,11 @@ class App:
                 fn()
             except Exception as e:
                 self.set_status("UI error: %s" % e, error=True)
-        if not self.conn.alive():
+        up = self.conn.alive()
+        if up != getattr(self, "_link_up", None):
+            self._link_up = up
             try:
-                self.link_label.configure(fg=ERR)
+                self.link_label.configure(fg=GREEN if up else ERR)
             except Exception:
                 pass
         now = time.monotonic()
@@ -5518,6 +5558,8 @@ class App:
             self.submit(lambda n=name: self.conn.button(n, action="down"))
         for idx in list(self._qlink_active):
             self.qlink_op(("down", idx))
+        if getattr(self.conn, "direct", False) and getattr(self.conn, "local_port", None):
+            threading.Thread(target=self.conn.probe, daemon=True).start()
         self.root.after(2000, self._keepalive)
 
     # ---------------------------------------------------------- Q-Links
@@ -7230,17 +7272,16 @@ def main(argv=None):
                     help="open the OBS output dialog/server at launch (same as the OBS toolbar button)")
     ap.add_argument("--model", choices=sorted(MODELS), default=None,
                     help="panel to show: one, live3 or force (default: saved config, else one)")
-    ap.add_argument("--direct", action="store_true", default=None,
-                    help="reach the addin at <host>:6720 over the network instead of through an SSH tunnel")
+    ap.add_argument("--direct", action="store_true",
+                    help="reach the addin at <host>:6720 over the network for this launch (not saved)")
     ap.add_argument("--version", action="version", version="%s %s" % (APP_NAME, APP_VERSION))
     args = ap.parse_args(argv)
 
     cfg = load_config()
     model = args.model or os.environ.get("MPC_MODEL") or cfg.get("model") or "one"
-    direct = bool(args.direct if args.direct is not None else cfg.get("direct", False))
-    if model != cfg.get("model") or direct != cfg.get("direct", False):
+    direct = bool(args.direct)          # this launch only; never saved to config.json
+    if model != cfg.get("model"):
         cfg["model"] = model
-        cfg["direct"] = direct
         save_config(cfg)
     host = args.host or os.environ.get("MPC_HOST") or cfg.get("host")
     root = tk.Tk()

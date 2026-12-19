@@ -177,7 +177,8 @@ unknown/default (10 fps).
 
 `--model live3` and `--model force` show those panels instead of the MPC One, with their own button
 profiles, lights and (Force) Q-Link displays and crossfader. `--direct` connects to the addin over the
-network without an SSH tunnel (plain HTTP; trusted networks only). Lights, displays, the crossfader and
+network without an SSH tunnel for that launch only (plain HTTP, never saved in `config.json`; trusted
+networks only). The link dot then tracks real reachability through background `/info` probes. Lights, displays, the crossfader and
 the touch strip need mpc-addin-remote with the routes from jacob-sabella/mpc-addin-remote#12. See
 [docs/LIVE3_FORCE.md](docs/LIVE3_FORCE.md).
 
@@ -246,7 +247,8 @@ Covers the usbmon binary/hex USB-MIDI parser (multi-pad 64-byte URBs, split SysE
 bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the button
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
-button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode, screen-cap Diagnostics warning, live screen-loop mode switching/reconnect, Link Audio relay auto-reconnect, waveOut/ASIO device selection, expander button state and Fast-screen toolbar visibility and audio backlog trimming. 52 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode, screen-cap Diagnostics warning, live screen-loop mode switching/reconnect, Link Audio relay auto-reconnect, waveOut/ASIO device selection, expander button state and Fast-screen toolbar visibility, audio backlog trimming, Live III/Force
+device layouts/profiles/light maps and direct-mode connection liveness. 65 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `--direct` is now per-launch only (never saved to `config.json`), and in direct
+  mode the link indicator follows real reachability: failed requests turn it red,
+  and a background `/info` probe restores it when the add-in answers again.
+- MPC Live III and Akai Force panels (`--model live3|force`), device profiles/light
+  maps, hardware input on the click trail, add-in `/leds` `/oleds` `/set` `/input`
+  routes, profile-upload prompt and optional `--direct` connection (PR #3).
 - Toolbar: `Expand` now reads `Expand: Off` / `Expand: On` and stays lit while the
   expanded layout is active. The `Big screen` button is hidden while Fast screen is
   enabled (the 640x400 stream gives it no extra detail).

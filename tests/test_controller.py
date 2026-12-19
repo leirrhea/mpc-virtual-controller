@@ -14,6 +14,7 @@ import threading
 import time
 import types
 import unittest
+import urllib.error
 import urllib.request
 from unittest import mock
 
@@ -1132,6 +1133,96 @@ class AudioAndToolbarTests(unittest.TestCase):
         n = len(app.big_screen_btn.calls)
         m.App._sync_big_screen_button(app)
         self.assertEqual(len(app.big_screen_btn.calls), n)
+
+
+class DirectConnectionTests(unittest.TestCase):
+    class FakeOpener:
+        def __init__(self):
+            self.mode = "ok"
+            self.body = b'{"name": "MPC Remote"}'
+
+        def open(self, req, timeout=None):
+            if self.mode == "fail":
+                raise urllib.error.URLError("connection refused")
+            if self.mode == "http404":
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b""))
+            outer = self
+
+            class Resp:
+                def __enter__(self_inner):
+                    return self_inner
+
+                def __exit__(self_inner, *a):
+                    return False
+
+                def read(self_inner):
+                    return outer.body
+
+            return Resp()
+
+    def test_direct_alive_follows_probe_and_requests(self):
+        c = m.MPCConnection("10.0.0.5", direct=True)
+        fake = self.FakeOpener()
+        c._opener = fake
+        self.assertFalse(c.alive())                    # not connected yet
+        info = c.connect()
+        self.assertEqual(info["name"], "MPC Remote")
+        self.assertTrue(c.alive())
+        self.assertTrue(c.probe())
+        # a failed probe marks the link down; a successful request brings it back
+        fake.mode = "fail"
+        self.assertFalse(c.probe())
+        self.assertFalse(c.alive())
+        with self.assertRaises(RuntimeError):
+            c.get("/info")
+        fake.mode = "ok"
+        self.assertEqual(c.get("/info"), '{"name": "MPC Remote"}')
+        self.assertTrue(c.alive())
+        # an HTTP error still means the add-in answered
+        fake.mode = "http404"
+        self.assertTrue(c.probe())
+        self.assertTrue(c.alive())
+        c.close()
+        self.assertFalse(c.alive())
+
+    def test_direct_failed_connect_marks_link_down(self):
+        c = m.MPCConnection("10.0.0.5", direct=True)
+        fake = self.FakeOpener()
+        fake.mode = "fail"
+        c._opener = fake
+        with self.assertRaises(RuntimeError):
+            c.connect()
+        self.assertFalse(c.alive())
+        self.assertIsNone(c.local_port)
+
+    def test_direct_is_launch_only_not_saved(self):
+        saved = []
+        cfg = {"host": "10.0.0.5", "model": "one"}
+
+        class FakeTk:
+            def withdraw(self):
+                pass
+
+            def destroy(self):
+                pass
+
+        seen = {}
+
+        def fake_conn(host, user, direct=False):
+            seen.update(host=host, user=user, direct=direct)
+            return mock.MagicMock()
+
+        with mock.patch.object(m, "load_config", return_value=dict(cfg)), \
+             mock.patch.object(m, "save_config", side_effect=lambda c: saved.append(dict(c))), \
+             mock.patch.object(m.tk, "Tk", return_value=FakeTk()), \
+             mock.patch.object(m, "MPCConnection", side_effect=fake_conn), \
+             mock.patch.object(m, "connect_mpc", return_value=None), \
+             mock.patch.object(m, "_load_meta", return_value={}):
+            rc = m.main(["--direct"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(seen["direct"])
+        for c in saved:
+            self.assertNotIn("direct", c)
 
 
 if __name__ == "__main__":
