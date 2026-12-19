@@ -320,6 +320,23 @@ class DiscoveryAndAddinTests(unittest.TestCase):
         app.screen_fast = True
         self.assertEqual(m.App._screen_stream_params(app), (1, 30))
 
+    def test_screen_cap_warning(self):
+        warn, text = m.screen_cap_warning({"max_fps": 10})
+        self.assertTrue(warn)
+        self.assertIn("max_fps=10", text)
+        self.assertIn("mpc_remote_addin.conf", text)
+        self.assertIn("restart the MPC", text)
+        warn, text = m.screen_cap_warning({"max_fps": 30})
+        self.assertFalse(warn)
+        self.assertIn("max_fps=30", text)
+        warn, text = m.screen_cap_warning({"max_fps": "60"})
+        self.assertFalse(warn)
+        self.assertIn("max_fps=60", text)
+        warn, text = m.screen_cap_warning({})
+        self.assertTrue(warn)
+        self.assertIn("does not report max_fps", text)
+        self.assertIn("max_fps=30", text)
+
     def test_link_audio_pick_channel(self):
         pick = m.LinkAudioReceiver.pick_channel
         self.assertEqual(pick([("a", "Other", "Main"), ("b", "Akai MPC", "MPC Main")]), "b")

@@ -97,6 +97,40 @@ SSH_PROBE_OPTS = [
 
 APP_NAME = "MPC Virtual Controller"
 APP_VERSION = "1.0.1"
+SCREEN_FULL_FPS = 8
+SCREEN_FAST_FPS = 30
+ADDIN_DEFAULT_MAX_FPS = 10
+
+
+def screen_cap_warning(info):
+    """Return (is_warning, text) for the Diagnostics screen-stream cap line.
+
+    The add-in's /info JSON may include its effective max_fps. Older add-ins do
+    not report it, so treat it as unknown and mention the default.
+    """
+    cap = None
+    if isinstance(info, dict):
+        raw = info.get("max_fps")
+        if isinstance(raw, bool):
+            raw = None
+        try:
+            cap = int(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            cap = None
+    if cap is None:
+        return True, (
+            "Screen stream: add-in /info does not report max_fps (older add-in; default is %d fps). "
+            "Fast screen requests %d fps; set max_fps=%d in mpc_remote_addin.conf on the MPC and "
+            "restart the MPC to unlock it."
+            % (ADDIN_DEFAULT_MAX_FPS, SCREEN_FAST_FPS, SCREEN_FAST_FPS))
+    if cap < SCREEN_FAST_FPS:
+        return True, (
+            "Screen stream: add-in max_fps=%d is below the %d fps Fast screen requests "
+            "(Fast screen is limited to %d fps). Set max_fps=%d in mpc_remote_addin.conf on the "
+            "MPC and restart the MPC."
+            % (cap, SCREEN_FAST_FPS, cap, SCREEN_FAST_FPS))
+    return False, "Screen stream: add-in max_fps=%d (Fast screen requests %d fps)." % (
+        cap, SCREEN_FAST_FPS)
 
 BG = "#101010"
 TOOLBAR_BG = "#0b0b0b"
@@ -3621,7 +3655,7 @@ class App:
     def _screen_stream_params(self):
         fast = bool(getattr(self, "screen_fast", False))
         half = 1 if (fast or not HAVE_PIL) else 0
-        fps = 30 if fast else 8
+        fps = SCREEN_FAST_FPS if fast else SCREEN_FULL_FPS
         return half, fps
 
     def _close_screen_stream(self):
@@ -5736,6 +5770,12 @@ class App:
         w, new = self._toplevel("diag", "MPC diagnostics", "940x700")
         if not new:
             return
+        try:
+            fresh = json.loads(self.conn.get("/info", timeout=1.0))
+            if isinstance(fresh, dict):
+                self.info = fresh
+        except Exception:
+            pass
         self._dialog_header(w, "Connection tools", "Diagnostics",
                             "Capture raw control-surface events from the MPC and inspect connection health.")
         card, body = _ui_card(w, "Capture", {"fill": "x", "padx": 18, "pady": (0, 10)})
@@ -5769,7 +5809,10 @@ class App:
         self._diag_text.configure(yscrollcommand=vs.set)
         self._diag_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         vs.pack(side=tk.RIGHT, fill=tk.Y, padx=(6, 0))
-        self._diag_show("Captures are saved in %s\n\nAudio: %s\n" % (CAPTURE_DIR, self._audio_status_text()))
+        cap_warn, cap_text = screen_cap_warning(getattr(self, "info", {}))
+        cap_line = ("WARNING: " if cap_warn else "") + cap_text
+        self._diag_show("Captures are saved in %s\n\nAudio: %s\n%s\n" % (
+            CAPTURE_DIR, self._audio_status_text(), cap_line))
 
     def _diag_show(self, text, save_prefix=None):
         try:

@@ -55,10 +55,9 @@ mode and OBS paths still work.
 - Upstream (`mpc-addin-remote`): expose `max_fps` in `/info` so clients can see the
   effective stream cap (tiny change in `src/remote.c` `serve_info`); also ask the
   maintainer about the default cap of 10 and whether a different default or docs
-  note makes sense for half-res screen streaming.
-- App Diagnostics: once `/info` reports `max_fps`, flag a lower cap (e.g. 10 when
-  Fast screen requests 30) with a hint to raise `max_fps` and restart MPC. Keep the
-  README how-to in sync. The app also cannot edit the MPC config itself yet.
+  note makes sense for half-res screen streaming. The app Diagnostics side already
+  reads `max_fps` when present and flags a cap below 30; until the upstream field
+  ships it reports the value as not reported / default 10.
 - Add small unit/integration coverage for `_screen_loop` stream reconnect and
   mode switching (currently only `_screen_stream_params` is unit-tested).
 

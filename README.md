@@ -126,9 +126,10 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   restart MPC to unlock the extra rate; the MPC sustains about 30 fps at 640x400,
   while full 1280x800 tops out around 8-9 fps regardless). On a test MPC One+,
   screen-change latency in the app was ~0.3 s in Fast 30 fps mode versus ~0.7 s at
-  full resolution. Saved as `screen_fast` in config.json. See
-  [Raising the add-in stream cap](#raising-the-add-in-stream-cap) for the one-time
-  MPC config edit and what happens after an add-in update.
+  full resolution. Saved as `screen_fast` in config.json. Diagnostics shows the
+  add-in's effective cap when its `/info` reports `max_fps` and warns when it is
+  below 30. See [Raising the add-in stream cap](#raising-the-add-in-stream-cap) for
+  the one-time MPC config edit and what happens after an add-in update.
 - **Redesigned windows:** Settings, OBS output, Diagnostics, the MPC address
   chooser, All buttons and Q-Link modes share card sections, rounded buttons with
   hover/pressed states, custom checkboxes and dark scrollbars. Settings scrolls when
@@ -155,8 +156,10 @@ sed -i 's/^max_fps=.*/max_fps=30/' mpc_remote_addin.conf
 Then restart the MPC (power-cycle it, or restart the MPC app) so the add-in
 reloads the file. `max_fps` accepts 1-60; 30 is the practical setting for
 640x400 because the MPC's PNG stream tops out around 30 fps. Full 1280x800
-stays around 8-9 fps whatever the cap. The app cannot change or detect this cap
-yet; if the cap is still 10, Fast screen simply runs at 10 fps.
+stays around 8-9 fps whatever the cap. The app cannot change this file itself.
+Diagnostics shows the add-in's effective cap when `/info` reports `max_fps` and
+warns if it is below 30; older add-ins that do not report the field are shown as
+unknown/default (10 fps).
 
 ## Requirements
 
@@ -220,7 +223,7 @@ Covers the usbmon binary/hex USB-MIDI parser (multi-pad 64-byte URBs, split SysE
 bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the button
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
-button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode and expander button labels. 41 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode, screen-cap Diagnostics warning and expander button labels. 42 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).
