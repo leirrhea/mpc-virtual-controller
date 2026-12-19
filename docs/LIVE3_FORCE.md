@@ -81,14 +81,15 @@ in Akai's MPC SDK (features/protocols/screen-sharing).
 
 - Offline: 29 tests (18 upstream + 6 for the new models + 5 for screen sharing: fake server, lossless audio round trip, Zstd, LZ4).
 - On an MPC Live III and a Force: screen, touch, buttons and pads; pad, step and button lights; the
-  Force's Q-Link displays. On the Live III the app's Q-Link knobs light the same Q-Link on the MPC
+  Force's Q-Link displays; screen sharing (picture, touch) on both and its audio on the Live III, played
+  through a chosen output. On the Live III the app's Q-Link knobs light the same Q-Link on the MPC
   screen as the hardware ones, and dragging the touch strip works the right way up. The Force
   crossfader follows the app.
 - The Windows exe (`build_exe.cmd`) builds with the new `devices/` folder bundled.
 
 ## Open
 
-- Not yet tried by hand: audio playback, a recording with sound, the physical-press outlines.
+- Not yet tried by hand: a recording with sound, the press marks on hardware presses.
 
 - Which of a Live III pad's four LED ids is which corner is a best guess (`pad_zone_image`).
 - The Force crossfader's start position in the app is the middle, not the real fader's position.
