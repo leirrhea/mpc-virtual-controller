@@ -935,6 +935,73 @@ def linkaudio_remote_helper_path():
 REMOTE_LINK_AUDIO_PATH = "/tmp/mvc-linkaudio-rx-armv7"
 
 
+def asio_helper_path():
+    """Path of the bundled ASIO output helper executable."""
+    p = _res("asio_out.exe")
+    if os.path.exists(p):
+        return p
+    p = os.path.join(HERE, "third_party", "asio", "bin", "asio_out.exe")
+    return p if os.path.exists(p) else None
+
+
+def list_asio_devices():
+    """Installed ASIO drivers as [(registry name, CLSID string)] from HKLM\\SOFTWARE\\ASIO."""
+    if sys.platform != "win32":
+        return []
+    try:
+        import winreg
+    except Exception:
+        return []
+    out = []
+    try:
+        root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\ASIO", 0,
+                              winreg.KEY_READ | winreg.KEY_WOW64_64KEY)
+    except OSError:
+        return []
+    try:
+        i = 0
+        while True:
+            try:
+                name = winreg.EnumKey(root, i)
+            except OSError:
+                break
+            i += 1
+            try:
+                k = winreg.OpenKey(root, name)
+                clsid = str(winreg.QueryValueEx(k, "CLSID")[0] or "").strip()
+                winreg.CloseKey(k)
+            except OSError:
+                continue
+            if clsid:
+                out.append((name, clsid))
+    finally:
+        try:
+            winreg.CloseKey(root)
+        except Exception:
+            pass
+    return sorted(out, key=lambda x: x[0].lower())
+
+
+def resolve_asio_device(name):
+    """CLSID string for a saved ASIO driver registry name, or ''."""
+    if not name:
+        return ""
+    for dev_name, clsid in list_asio_devices():
+        if dev_name == name:
+            return clsid
+    return ""
+
+
+def audio_device_label(value):
+    """Human-readable output name for status text."""
+    value = value or ""
+    if value.startswith("asio:"):
+        return "ASIO " + value[5:]
+    if value:
+        return value
+    return "the Windows default output"
+
+
 def linkaudio_helper_path():
     """Stable path for linkaudio-rx.exe (same path each run, so Windows Firewall asks once)."""
     src = linkaudio_helper_source()
@@ -1602,8 +1669,205 @@ class _WinWaveStream:
         self.buffer.clear()
 
 
+class _AsioStream:
+    """Stream stereo 16-bit PCM to an ASIO driver through the bundled asio_out helper."""
+
+    def __init__(self, device):
+        self.device = device or ""
+        self.proc = None
+        self.error = None
+        self.chunks = 0
+        self.rate = 0
+        self.nch = 0
+        self.last_write = 0.0
+        self._latency_ms = 0.0
+        self._ready = None
+        self._line_thread = None
+        self._closed = False
+
+    def _start(self, rate):
+        self.close()
+        self.error = None
+        self.chunks = 0
+        self.rate = 0
+        self.nch = 0
+        self._latency_ms = 0.0
+        self._closed = False
+        clsid = resolve_asio_device(self.device)
+        if not clsid:
+            self.error = "ASIO driver not found: %s" % self.device
+            return False
+        exe = asio_helper_path()
+        if not exe:
+            self.error = "ASIO helper (asio_out.exe) is missing"
+            return False
+        try:
+            p = subprocess.Popen([exe, clsid, "%d" % int(rate)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                 creationflags=_no_window())
+        except Exception as e:
+            self.error = "ASIO helper failed to start: %s" % e
+            return False
+        self.proc = p
+        ready = threading.Event()
+        self._ready = ready
+        self._line_thread = threading.Thread(target=self._read_lines, args=(p, ready), daemon=True)
+        self._line_thread.start()
+        if not ready.wait(5.0):
+            if p.poll() is None:
+                self.error = "ASIO driver did not start"
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+            elif not self.error:
+                self.error = "ASIO helper exited (%s)" % p.returncode
+            self.close()
+            return False
+        if self.error:
+            self.close()
+            return False
+        self.rate = int(rate)
+        self.nch = 2
+        return True
+
+    def _read_lines(self, p, ready):
+        try:
+            for raw in iter(p.stderr.readline, b""):
+                line = raw.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                if line.startswith("READY"):
+                    fields = {}
+                    for part in line.split()[1:]:
+                        if "=" in part:
+                            k, v = part.split("=", 1)
+                            fields[k] = v
+                    try:
+                        buf = float(fields.get("buffer", "0"))
+                        r = float(fields.get("rate", "0"))
+                        if buf > 0 and r > 0:
+                            self._latency_ms = buf * 1000.0 / r
+                    except Exception:
+                        pass
+                    ready.set()
+                elif line.startswith("ERROR"):
+                    self.error = line[5:].strip() or "ASIO device error"
+                    ready.set()
+        except Exception:
+            pass
+        finally:
+            try:
+                p.stderr.close()
+            except Exception:
+                pass
+            if ready is not None and not ready.is_set():
+                if not self.error:
+                    code = p.poll()
+                    self.error = "ASIO helper exited%s" % ((" (%s)" % code) if code is not None else "")
+                ready.set()
+            elif not self._closed and self.error is None:
+                code = p.poll()
+                if code is not None:
+                    self.error = "ASIO helper exited (%s)" % code
+
+    def _reap(self):
+        if self.proc is not None and self.proc.poll() is not None and not self._closed and self.error is None:
+            self.error = "ASIO helper exited (%s)" % self.proc.returncode
+
+    def queued_ms(self):
+        return max(0.0, float(self._latency_ms))
+
+    def feed_record(self, rec, stop):
+        if len(rec) < 16 or rec[:2] != b"LA":
+            return
+        nch = rec[2]
+        frames = struct.unpack_from("<H", rec, 4)[0]
+        rate = struct.unpack_from("<I", rec, 8)[0]
+        size = nch * frames * 2
+        if nch < 1 or rate < 8000 or size <= 0 or len(rec) < 16 + size:
+            return
+        payload = rec[16:16 + size]
+        if nch == 1:
+            try:
+                arr = struct.unpack("<%dh" % frames, payload)
+                out = []
+                for s in arr:
+                    out.append(s)
+                    out.append(s)
+                payload = struct.pack("<%dh" % (frames * 2), *out)
+            except Exception:
+                return
+        elif nch > 2:
+            try:
+                arr = struct.unpack("<%dh" % (nch * frames), payload)
+                out = []
+                for i in range(0, len(arr), nch):
+                    out.append(arr[i])
+                    out.append(arr[i + 1])
+                payload = struct.pack("<%dh" % len(out), *out)
+            except Exception:
+                return
+        if self.error:
+            return
+        if self.proc is None or self.proc.poll() is not None:
+            if self.proc is not None:
+                self.error = "ASIO helper exited (%s)" % self.proc.returncode
+                return
+            if not self._start(rate):
+                return
+        elif self.rate != int(rate):
+            if not self._start(rate):
+                return
+        if self.error or self.proc is None:
+            return
+        try:
+            self.proc.stdin.write(payload)
+            self.proc.stdin.flush()
+            self.chunks += 1
+            self.last_write = time.monotonic()
+        except Exception as e:
+            self.error = self.error or ("ASIO write failed: %s" % e)
+
+    def close(self):
+        self._closed = True
+        p = self.proc
+        self.proc = None
+        if p is not None:
+            try:
+                if p.stdin:
+                    p.stdin.close()
+            except Exception:
+                pass
+            try:
+                p.wait(timeout=1.0)
+            except Exception:
+                try:
+                    p.terminate()
+                except Exception:
+                    pass
+                try:
+                    p.wait(timeout=1.0)
+                except Exception:
+                    try:
+                        p.kill()
+                    except Exception:
+                        pass
+            t = self._line_thread
+            if t is not None and t is not threading.current_thread():
+                try:
+                    t.join(timeout=1.0)
+                except Exception:
+                    pass
+            try:
+                if p.stderr:
+                    p.stderr.close()
+            except Exception:
+                pass
+
+
 class DesktopAudioPlayer:
-    """Play the Link Audio receiver stream directly through a Windows waveOut output."""
+    """Play the Link Audio receiver stream directly through a Windows output."""
 
     def __init__(self, receiver, device=""):
         self.receiver = receiver
@@ -1683,7 +1947,11 @@ class DesktopAudioPlayer:
                 "device": self._device}
 
     def _run(self, q, stop, device=""):
-        stream = _WinWaveStream(device)
+        device = device or ""
+        if device.startswith("asio:"):
+            stream = _AsioStream(device[5:])
+        else:
+            stream = _WinWaveStream(device)
         self._last_error = None
         try:
             while not stop.is_set():
@@ -5586,7 +5854,7 @@ class App:
             src = rs.get("source") or "Link Audio"
             rate = st.get("rate") or rs.get("rate") or 0
             nch = st.get("nch") or rs.get("nch") or 0
-            out_name = getattr(self, "audio_device", "") or "the Windows default output"
+            out_name = audio_device_label(getattr(self, "audio_device", ""))
             return "Playing %s%s (%d Hz, %d ch) on %s." % (src, via_note, rate, nch, out_name)
         if not rs.get("running"):
             if via == "remote":
@@ -5687,20 +5955,33 @@ class App:
 
         RoundCheck(body, "Play MPC audio on this PC", audio_var, audio_changed,
                    bg=CARD_BG).pack(anchor="w")
-        tk.Label(body, text="Output device (Windows waveOut)", bg=CARD_BG, fg=FG,
+        tk.Label(body, text="Output device", bg=CARD_BG, fg=FG,
                  font=("Segoe UI", 9)).pack(anchor="w", pady=(8, 0))
         default_label = "Windows default output"
         devices = list_waveout_devices()
-        device_labels = [default_label] + [d for d in devices if d != default_label]
+        asio_devices = [name for name, _clsid in list_asio_devices()]
+        device_labels = [default_label]
         label_to_device = {default_label: ""}
         for d in devices:
-            label_to_device[d] = d
+            label = "waveOut: " + d
+            if label not in label_to_device:
+                device_labels.append(label)
+                label_to_device[label] = d
+        for name in asio_devices:
+            label = "ASIO: " + name
+            if label not in label_to_device:
+                device_labels.append(label)
+                label_to_device[label] = "asio:" + name
         cur_device = getattr(self, "audio_device", "") or ""
         if cur_device:
-            if cur_device in devices:
-                cur_label = cur_device
+            matching = [lbl for lbl, val in label_to_device.items() if val == cur_device]
+            if matching:
+                cur_label = matching[0]
             else:
-                cur_label = cur_device + " (not connected)"
+                if cur_device.startswith("asio:"):
+                    cur_label = "ASIO: %s (not found)" % cur_device[5:]
+                else:
+                    cur_label = "waveOut: %s (not connected)" % cur_device
                 device_labels.append(cur_label)
                 label_to_device[cur_label] = cur_device
         else:
@@ -5729,9 +6010,9 @@ class App:
         om.pack(fill=tk.X, pady=(6, 4))
         tk.Label(body, textvariable=audio_status_var, bg=CARD_BG, fg=DIM,
                  justify=tk.LEFT, wraplength=560, font=("Segoe UI", 8)).pack(anchor="w", pady=(4, 2))
-        tk.Label(body, text="Windows waveOut device on this PC; the default follows the Windows default output. "
-                            "If a selected device is disconnected, the default output is used. "
-                            "Source: MPC LINK AUDIO over the local network.",
+        tk.Label(body, text="Windows waveOut or installed ASIO driver on this PC. Default follows the Windows "
+                            "default output; a disconnected waveOut device falls back to it; ASIO errors are shown "
+                            "above. Source: MPC LINK AUDIO over the local network.",
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                  font=("Segoe UI", 8)).pack(anchor="w")
 

@@ -7,6 +7,7 @@ build/
 *.zip
 *.exe
 !third_party/linkaudio/bin/linkaudio-rx.exe
+!third_party/asio/bin/asio_out.exe
 *.pdb
 *.so
 *.o

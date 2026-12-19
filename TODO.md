@@ -60,22 +60,21 @@ mode and OBS paths still work.
   side already reads `max_fps` when present and flags a cap below 30; until the
   upstream field ships it reports the value as not reported / default 10.
 
-## Audio output selection / ASIO (investigate)
+## Audio output selection / ASIO
 
-- Done: waveOut device picker in Settings -> Audio (`audio_device` in
-  config.json); default follows Windows, missing device falls back to default.
-- Still open: low-latency backends (WASAPI shared/exclusive, or a native ASIO
-  helper). The app uses winmm `waveOut` only.
-- Dev-PC check: `waveOutGetNumDevs()` lists only the HD Audio speakers right now;
-  ASIO drivers are registered (Focusrite USB ASIO, Focusrite Thunderbolt ASIO,
-  UMC ASIO Driver, Audio 4 DJ) but their PnP devices are not present/connected, so
-  they cannot be opened/tested until an interface is attached.
+- Done: waveOut device picker and installed-ASIO-driver picker in
+  Settings -> Audio (`audio_device` in config.json): plain names are waveOut,
+  `asio:<registry name>` selects ASIO via bundled `third_party/asio/bin/asio_out.exe`.
+  ASIO helper validated end-to-end with a local mock ASIO driver (COM setup,
+  callbacks, PCM conversion) and against installed phantom drivers (clean errors).
+- Still open: test ASIO on a physical interface (Focusrite USB/Thunderbolt, UMC,
+  Audio 4 DJ are registered but PnP status is phantom here); test lower latency
+  buffer sizing/tuning on real hardware; consider WASAPI backend; ASIO output
+  currently plays only output channels 1/2 and has no driver control panel.
 - Link Audio side: the `mpcLinkAudio` tap publishes one stereo channel
   (`MPC Main`, `mpc-link-audio.cfg`: ENABLED/PEER/CHANNEL/PORT=9000); it offers no
   bus/output selection. `linkaudio-rx` itself can subscribe to other announced
   channels if another sender publishes them.
-- ASIO needs an SDK/COM helper and hardware to test; WASAPI could lower latency
-  with no extra SDK.
 
 ## Other known gaps
 

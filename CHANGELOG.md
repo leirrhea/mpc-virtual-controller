@@ -6,11 +6,13 @@
   receiver exits (network drop, MPC restart): it relaunches with backoff and shows
   `audio: reconnecting (MPC relay)` until samples flow again. Dead local helpers
   are restarted too, and old relay pipes are cleaned up.
-- Settings -> Audio now has an **Output device (Windows waveOut)** picker
-  (`audio_device` in config.json); default follows Windows, and a disconnected
-  device falls back to the default.
+- Settings -> Audio now has an **Output device** picker: Windows waveOut devices
+  (`waveOut: ...`, `audio_device` in config.json; default follows Windows, a
+  disconnected device falls back to the default) and installed ASIO drivers
+  (`ASIO: ...`) through the bundled `asio_out.exe` helper (stereo on the first
+  two output channels). ASIO errors appear in the Audio card and status bar.
 - Tests for live screen-stream mode switching/reconnect, Link Audio relay
-  auto-reconnect and waveOut device selection.
+  auto-reconnect and waveOut/ASIO device selection.
 
 ## 1.0.1 - 2026-12-19
 

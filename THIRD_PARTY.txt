@@ -13,6 +13,11 @@ Bundled in the executable (built with PyInstaller --onefile --windowed):
   Receives HAKAI MPC LINK AUDIO over Link Audio and feeds desktop playback and the OBS page
 - linkaudio.js from MPC TOOLS by PotentialBreakfast (MIT) - Web Audio player used by
   the OBS page
+- asio_out.exe (GPL-3.0-or-later, separate executable; source and licence in
+  third_party/asio/) - Windows x64 ASIO output helper built from the public
+  Steinberg ASIO host API; spawned only when an ASIO output device is selected.
+  No ASIO driver is bundled; ASIO is a trademark of Steinberg Media Technologies
+  GmbH.
 
 Not bundled - required on the MPC or used as reference:
 - mpc-addin-remote by jacob-sabella (MIT) - the on-device HTTP control API and

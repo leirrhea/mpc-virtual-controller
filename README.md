@@ -68,9 +68,13 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   **Desktop audio:** the app also plays the MPC Main Link Audio stream directly
   through the Windows default output device (enabled by default; toggle in
   Settings -> Audio, saved as `audio` in config.json). The Audio card also has an
-  **Output device (Windows waveOut)** dropdown; it defaults to the Windows default
-  output or a chosen waveOut device (saved as `audio_device` in config.json; a
-  missing/disconnected device falls back to the default). The bottom status bar shows
+  **Output device** dropdown listing Windows waveOut outputs (`waveOut: ...`) and
+  installed ASIO drivers (`ASIO: ...`). It defaults to the Windows default output;
+  the choice is saved as `audio_device` in config.json (a missing/disconnected
+  waveOut device falls back to the default). ASIO output uses the bundled
+  `asio_out.exe` helper and plays the stereo stream on the first two output
+  channels of the selected driver; ASIO setup errors appear in the Audio card and
+  the status bar. The bottom status bar shows
   `audio: playing`, `audio: no Link Audio peers`, or `audio: device error`.
   **Sound in OBS/browser:** the `/obs` page plays the same stream through Web Audio.
   On the MPC enable **MPC LINK AUDIO**; the app bundles the separate GPL
@@ -229,7 +233,7 @@ Covers the usbmon binary/hex USB-MIDI parser (multi-pad 64-byte URBs, split SysE
 bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the button
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
-button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode, screen-cap Diagnostics warning, live screen-loop mode switching/reconnect, Link Audio relay auto-reconnect, waveOut device selection and expander button labels. 48 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode, screen-cap Diagnostics warning, live screen-loop mode switching/reconnect, Link Audio relay auto-reconnect, waveOut/ASIO device selection and expander button labels. 50 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).
@@ -275,6 +279,13 @@ See `THIRD_PARTY.txt` and `LICENSE` (MIT).
   for Link Audio multicast; without it the OBS page is silent.
 - First-run discovery scans the PC's local /24 networks; if the MPC is routed through
   another subnet/VPN, type its address manually (or pass `--host`).
+- ASIO output supports installed 64-bit Windows ASIO drivers and their preferred
+  buffer size; only the first two output channels are played and the driver's
+  control panel is not exposed. It was validated with a local mock ASIO driver
+  and the error paths of installed drivers (no physical ASIO interface was
+  attached to the build PC); if hardware is disconnected the Audio card shows the
+  driver's error. WaveOut device selection was tested on the build PC's default
+  device.
 - The live screen stream is the main CPU cost on the MPC: on a test MPC One+ the
   add-in's capture/PNG stream used about 0.73-0.76 of one MPC core at full
   1280x800 / 8 fps and about 0.62-0.65 core at 640x400 / 30 fps (the collector

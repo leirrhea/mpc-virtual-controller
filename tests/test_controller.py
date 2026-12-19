@@ -487,6 +487,35 @@ class DiscoveryAndAddinTests(unittest.TestCase):
             self.assertEqual(m.resolve_waveout_device("Out B"), 1)
             self.assertEqual(m.resolve_waveout_device("Missing device"), m.WAVE_MAPPER)
 
+    def test_asio_devices_and_labels(self):
+        devs = m.list_asio_devices()
+        self.assertIsInstance(devs, list)
+        self.assertTrue(all(isinstance(x, tuple) and len(x) == 2 for x in devs))
+        with mock.patch.object(m, "list_asio_devices",
+                               return_value=[("Mock ASIO", "{1234}"), ("Other", "{5678}")]):
+            self.assertEqual(m.resolve_asio_device("Mock ASIO"), "{1234}")
+            self.assertEqual(m.resolve_asio_device("Other"), "{5678}")
+            self.assertEqual(m.resolve_asio_device("Missing"), "")
+            self.assertEqual(m.resolve_asio_device(""), "")
+        self.assertEqual(m.audio_device_label(""), "the Windows default output")
+        self.assertEqual(m.audio_device_label("Out A"), "Out A")
+        self.assertEqual(m.audio_device_label("asio:UMC ASIO Driver"), "ASIO UMC ASIO Driver")
+        self.assertIsNotNone(m.asio_helper_path())
+
+    def test_asio_stream_missing_driver(self):
+        with mock.patch.object(m, "list_asio_devices", return_value=[]):
+            s = m._AsioStream("No Such ASIO")
+            self.assertFalse(s._start(44100))
+            self.assertIn("not found", s.error)
+            s.close()
+        with mock.patch.object(m, "list_asio_devices",
+                               return_value=[("No Such ASIO", "{00000000-0000-0000-0000-000000000000}")]), \
+             mock.patch.object(m, "asio_helper_path", return_value=None):
+            s2 = m._AsioStream("No Such ASIO")
+            self.assertFalse(s2._start(44100))
+            self.assertIn("helper", s2.error)
+            s2.close()
+
     def test_desktop_audio_player_device_switch(self):
         class FakeReceiver:
             def __init__(self):
