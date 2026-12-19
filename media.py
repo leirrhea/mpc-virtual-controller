@@ -52,17 +52,40 @@ class AudioPlayer:
 
     @staticmethod
     def output_devices():
-        """Names of the audio outputs, the system default first ("" = default)."""
+        """The audio outputs as "name (host API)" labels: a name alone can match several of Windows'
+        audio systems (MME, DirectSound, WASAPI), which sounddevice refuses as ambiguous."""
         if _sd is None:
             return []
-        names = []
+        labels = []
         try:
+            apis = [h["name"] for h in _sd.query_hostapis()]
             for d in _sd.query_devices():
-                if d.get("max_output_channels", 0) > 0 and d["name"] not in names:
-                    names.append(d["name"])
+                if d.get("max_output_channels", 0) > 0:
+                    label = "%s (%s)" % (d["name"], apis[d["hostapi"]])
+                    if label not in labels:
+                        labels.append(label)
         except Exception:
             pass
-        return names
+        return labels
+
+    @staticmethod
+    def resolve(label):
+        """Device indexes to try for a label (or a bare name from older settings), best first."""
+        if _sd is None or not label:
+            return []
+        try:
+            apis = [h["name"] for h in _sd.query_hostapis()]
+            devs = list(enumerate(_sd.query_devices()))
+        except Exception:
+            return []
+        exact = [i for i, d in devs if d.get("max_output_channels", 0) > 0
+                 and "%s (%s)" % (d["name"], apis[d["hostapi"]]) == label]
+        name = label.rsplit(" (", 1)[0] if exact else label
+        same = [i for i, d in devs if d.get("max_output_channels", 0) > 0 and d["name"] == name
+                and i not in exact]
+        # MME resamples for us; WASAPI shared mode needs the device's own rate
+        same.sort(key=lambda i: 0 if apis[devs[i][1]["hostapi"]] == "MME" else 1)
+        return exact + same
 
     def __init__(self, device=""):
         self.device = device or None
@@ -79,13 +102,18 @@ class AudioPlayer:
         if self.fmt != (rate, channels):
             self.close()
             self.fmt = (rate, channels)
-            try:
-                self.stream = _sd.RawOutputStream(samplerate=rate, channels=channels, dtype="int16",
-                                                  callback=self._callback, blocksize=0, latency="low",
-                                                  device=self.device)
-            except Exception:                        # the chosen device is gone: use the default
-                self.stream = _sd.RawOutputStream(samplerate=rate, channels=channels, dtype="int16",
-                                                  callback=self._callback, blocksize=0, latency="low")
+            self.stream = None
+            for dev in self.resolve(self.device) + [None]:   # the chosen output, its other APIs, the default
+                try:
+                    self.stream = _sd.RawOutputStream(samplerate=rate, channels=channels, dtype="int16",
+                                                      callback=self._callback, blocksize=0, latency="low",
+                                                      device=dev)
+                    self.device_used = dev
+                    break
+                except Exception as e:
+                    self.last_error = str(e)
+            if self.stream is None:
+                return
             self.started = False
         with self.lock:
             self.buf.append(bytes(pcm))

@@ -1420,9 +1420,9 @@ class App:
                                      activeforeground="#ffffff", relief=tk.FLAT, font=("Segoe UI", 9),
                                      command=self.toggle_record)
             self.rec_btn.pack(side=tk.RIGHT, padx=3, pady=5)
-            if self.screen_source == "akai":
-                self.conn_info = tk.Label(bar, text="", bg=TOOLBAR_BG, fg=DIM, font=("Segoe UI", 8))
-                self.conn_info.pack(side=tk.LEFT, padx=8)
+            self.conn_info = tk.Label(bar, text="", bg=TOOLBAR_BG, fg=DIM, font=("Segoe UI", 8))
+            self.conn_info.pack(side=tk.LEFT, padx=8)
+            if True:                     # audio comes from screen sharing; in addin-screen mode it opens a sound-only link
                 self.audio_btn = tk.Button(bar, text="Audio", bg="#272727", fg="#e8e8e8", activebackground="#444444",
                                            activeforeground="#ffffff", relief=tk.FLAT, font=("Segoe UI", 9),
                                            command=self.toggle_audio)
@@ -1865,7 +1865,8 @@ class App:
             self.post(lambda t=text: self.set_status("Screen sharing: " + t.replace("screen sharing: ", "")))
 
         self.rs = rscreen.RemoteScreen(self.conn.host, self.rscreen_password, on_frame=on_frame,
-                                       on_audio=on_audio, on_status=on_status)
+                                       on_audio=on_audio, on_status=on_status,
+                                       max_fps=1 if getattr(self, "_audio_only", False) else 0)
         self.rs.want_audio = False
         self.rs.start()
         if not getattr(self, "_watching_rs", False):
@@ -1901,9 +1902,27 @@ class App:
                 self.rs.want_audio = True
         self.root.after(5000, self._watch_rscreen)
 
+    def _audio_when_ready(self, tries=0):
+        """After opening a sound-only link: switch audio on once the MPC has said what it offers."""
+        if self._closing or self.rs is None:
+            return
+        if self.rs.error:
+            self.set_status("Audio: %s" % self.rs.error, error=True)
+            self.rs = None
+            return
+        if not self.rs.connected():
+            if tries < 40:
+                self.root.after(250, lambda: self._audio_when_ready(tries + 1))
+            else:
+                self.set_status("Audio: no answer from the MPC's Remote Screen (is it on?)", error=True)
+            return
+        self.toggle_audio()
+
     def _apply_rs_frame(self):
         im = getattr(self, "_rs_frame", None)
         if im is None or self._closing:
+            return
+        if getattr(self, "_audio_only", False):        # the addin draws the screen in this window
             return
         self._last_frame_pil = im.convert("RGBA")
         self._update_screen_photo()
@@ -1911,18 +1930,36 @@ class App:
 
     def toggle_audio(self):
         if self.rs is None:
+            if rscreen is None:
+                return
+            # addin-screen window: open the MPC's screen sharing for its sound only (picture at 1 frame/s)
+            pw = load_config().get("rscreen_passwords", {}).get(self.conn.host)
+            if pw is None:
+                pw = ask_password(self.root, self.conn.host)
+                if pw is None:
+                    return
+                c = load_config()
+                c.setdefault("rscreen_passwords", {})[self.conn.host] = pw
+                save_config(c)
+            self.rscreen_password = pw
+            self._audio_only = True
+            self._start_rscreen()
+            self.set_status("Audio: connecting to the MPC's Remote Screen...")
+            self.root.after(300, self._audio_when_ready)
             return
         if self.audio_player is None:
             if not media.AudioPlayer.available:
                 self.set_status("Audio needs the sounddevice package", error=True)
                 return
             if not self.rs.audio_caps:
-                self.set_status("Audio: switch on Share Audio in the MPC's Preferences > Enhancements", error=True)
+                self.set_status("Audio: this MPC doesn't share its audio - switch on Preferences > Enhancements > "
+                                "Remote Screen > Share Audio", error=True)
                 return
             self.audio_player = media.AudioPlayer(load_config().get("audio_device", ""))
             self.rs.set_audio(True)
             self.audio_btn.configure(bg=ACCENT)
-            self.set_status("Audio on")
+            self.set_status("Audio on - waiting for sound from the MPC")
+            self.root.after(2500, self._audio_check)
         else:
             if self.recorder is None:
                 self.rs.set_audio(False)
@@ -1930,6 +1967,17 @@ class App:
             self.audio_player = None
             self.audio_btn.configure(bg="#272727")
             self.set_status("Audio off")
+
+    def _audio_check(self):
+        p = self.audio_player
+        if p is None or self._closing:
+            return
+        if p.stream is None and getattr(p, "last_error", None):
+            self.set_status("Audio output failed: %s" % p.last_error, error=True)
+        elif p.fmt is None:
+            self.set_status("Audio on, but no sound has arrived from the MPC yet", error=True)
+        else:
+            self.set_status("Audio on: %.1f kHz from the MPC" % (p.fmt[0] / 1000.0))
 
     def toggle_record(self):
         if self.recorder is None:
