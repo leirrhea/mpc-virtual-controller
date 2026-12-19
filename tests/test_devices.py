@@ -111,6 +111,90 @@ class DeviceModelTests(unittest.TestCase):
         app._apply_input([[0x90, 82, 127]])
         self.assertEqual(len(trails), 4)                              # hardware trail switched off
 
+    def _polling_app(self, model, routes):
+        app = build(model)
+        app._closing = False
+        app._scale = 0
+        app._dial_angle = 0.0
+        app.trail_enabled = app.trail_hardware = False
+        posted, statuses = [], []
+        app.post = lambda fn: posted.append(fn)
+        app.set_status = lambda text, error=False: statuses.append((text, error))
+
+        class Conn:
+            calls = []
+
+            def get(self, path, timeout=5.0):
+                Conn.calls.append(path)
+                route = path.split("?")[0]
+                if route not in routes:
+                    raise RuntimeError("HTTP 404: no such route")
+                return json.dumps(routes[route])
+        app.conn = Conn()
+        return app, posted, statuses, Conn.calls
+
+    def test_device_polling_applies_lights(self):
+        leds = {"serial": 5, "model": 88, "input_messages": 3,
+                "cc": {"1:86": 3, "1:49": 1, "1:90": 3, "1:57": 127},
+                "rgb": {"0": [127, 0, 0], "1": [0, 127, 0], "64": [0, 0, 127]}}
+        routes = {"/leds": leds, "/input": {"events": [[0x90, 82, 127]], "pos": 7, "lost": False}}
+        app, posted, statuses, calls = self._polling_app("live3", routes)
+        st = {"leds": None, "oled": None, "pos": None, "input": True, "oleds": False}
+        self.assertEqual(app._poll_device_state(st), 0.12)
+        self.assertEqual(st["pos"], 7)
+        for fn in posted:
+            fn()
+        self.assertEqual(app.dev_button_leds["PLAY"], 3)                 # PLAY's LED is CC 86 on the Live III
+        self.assertEqual(app.dev_button_leds["SHIFT"], 1)
+        self.assertEqual(app.pad_zones["PAD1"][0], m.led7((127, 0, 0)))   # pad 1, first zone
+        self.assertEqual(app.pad_zones["PAD1"][1], m.led7((0, 127, 0)))
+        self.assertIsNone(app.pad_zones["PAD1"][2])
+        self.assertEqual(app.seq_colours["SEQ1"], m.led7((0, 0, 127)))   # step 1 = colour id 64
+        self.assertEqual(app.qlink_dot_values[:2], [3, 0])
+        self.assertEqual(app.strip_light_values[0], 127)
+        # the next round asks only for what is new, and an unchanged serial posts nothing
+        posted.clear()
+        app._poll_device_state(st)
+        self.assertIn("/input?since=7", calls)
+        self.assertEqual(len(posted), 1)                                   # the input events only
+        self.assertEqual(statuses, [])
+
+    def test_device_polling_without_panel_routes(self):
+        app, posted, statuses, calls = self._polling_app("force", {})
+        st = {"leds": None, "oled": None, "pos": None, "input": True, "oleds": True}
+        self.assertIsNone(app._poll_device_state(st))                      # stops: an addin without the routes
+        self.assertFalse(st["input"] or st["oleds"])
+        for fn in posted:
+            fn()
+        self.assertTrue(statuses and statuses[-1][1] and "mpc-addin-remote" in statuses[-1][0])
+        self.assertFalse(app.panel_routes)
+
+    def test_profile_missing(self):
+        app = build("live3")
+        app.profile_path = os.path.join(ROOT, "devices", "live3", "buttons.conf")
+        prof = load_profile("live3")
+        app.buttons = [n for n, v in prof.items() if not v[0].startswith("cc")]
+        app.knobs = [n for n, v in prof.items() if v[0].startswith("cc")]
+        self.assertEqual(app.profile_missing(), [])                      # everything uploaded
+        app.buttons = ["SHIFT", "PLAY", "PAD1"]                           # e.g. only the addin's built-in names
+        missing = app.profile_missing()
+        self.assertIn("LOCATE", missing)
+        self.assertNotIn("PLAY", missing)
+        force = load_profile("force")                                     # a Force profile on a Live III
+        app.buttons, app.knobs = list(force), []
+        self.assertIn("SEQ1", app.profile_missing())
+
+    def test_pad_image_cache_is_bounded(self):
+        if not m.HAVE_PIL:
+            self.skipTest("Pillow is not installed")
+        m._ZONE_CACHE.clear()
+        for v in range(600):                                  # Force-style pads (one LED zone), many colours
+            m.pad_zone_image([(v % 256, 0, 0)], None, 20, 10)
+        self.assertLessEqual(len(m._ZONE_CACHE), 401)
+        for v in range(600):                                  # Live III four-zone pads
+            m.pad_zone_image([(0, v % 256, 0)] * 4, 1, 20, 20)
+        self.assertLessEqual(len(m._ZONE_CACHE), 401)
+
     def test_nothing_overlaps(self):
         for model in self.EXPECT:
             app = build(model)

@@ -2639,6 +2639,8 @@ def pad_zone_image(zones, num, w_px, h_px):
     key = (tuple(zones), num, int(w_px), int(h_px))
     if key in _ZONE_CACHE:
         return _ZONE_CACHE[key]
+    if len(_ZONE_CACHE) > 400:              # colours change all the time: keep the cache bounded (both pad styles)
+        _ZONE_CACHE.clear()
     S = 3
     W, H = max(9, int(round(w_px)) * S), max(9, int(round(h_px)) * S)
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -2679,8 +2681,6 @@ def pad_zone_image(zones, num, w_px, h_px):
         f = _panel_font(max(6, int(0.10 * m)), True)
         d.text((cap + int(0.05 * m), cap + int(0.03 * m)), "%02d" % num, font=f, fill=(200, 200, 200, 255))
     out = img.resize((max(1, int(w_px)), max(1, int(h_px))), _LANCZOS)
-    if len(_ZONE_CACHE) > 400:
-        _ZONE_CACHE.clear()
     _ZONE_CACHE[key] = out
     return out
 
@@ -2938,6 +2938,8 @@ class App:
         if self.desktop_audio_enabled:
             self.audio_player.enable()
         self.root.after(2000, self._keepalive)
+        if getattr(self, "device_layout", None):
+            self.root.after(1500, self._check_profile)
 
     # ------------------------------------------------------------- model
     def _build_led_names(self):
@@ -3942,45 +3944,54 @@ class App:
         except Exception:
             pass
 
+    NO_PANEL_ROUTES = ("This MPC Remote add-in has no panel-state routes: buttons, pads and knobs work, but the "
+                       "lights, Q-Link displays, crossfader, touch strip and hardware trail need mpc-addin-remote with "
+                       "/leds, /input, /oleds and /set (jacob-sabella/mpc-addin-remote#12)")
+
     def _device_led_loop(self):
-        """Poll the addin's /leds (mpc-addin-remote with the LED hook) and mirror the panel lights."""
-        last = None
-        last_oled = None
-        in_pos = None
-        input_ok = True
-        oleds_ok = bool(getattr(self, "device_layout", None) and self.device_layout.get("oleds"))
+        """Live III / Force: poll the addin's /leds, /input and /oleds and mirror the panel."""
+        st = {"leds": None, "oled": None, "pos": None, "input": True,
+              "oleds": bool(getattr(self, "device_layout", None) and self.device_layout.get("oleds"))}
         while not self._closing:
-            if oleds_ok:
-                try:
-                    oj = json.loads(self.conn.get("/oleds", timeout=3.0))
-                    if oj.get("serial") != last_oled:
-                        last_oled = oj.get("serial")
-                        self.post(lambda oj=oj: self._apply_oleds(oj))
-                except Exception as e:
-                    if "404" in str(e):
-                        oleds_ok = False
-            if input_ok:
-                try:
-                    q = "/input" if in_pos is None else "/input?since=%d" % in_pos
-                    ij = json.loads(self.conn.get(q, timeout=3.0))
-                    in_pos = ij.get("pos", in_pos)
-                    if ij.get("events"):
-                        self.post(lambda ev=ij["events"]: self._apply_input(ev))
-                except Exception as e:
-                    if "404" in str(e):
-                        input_ok = False
+            wait = self._poll_device_state(st)
+            if wait is None:
+                return
+            time.sleep(wait)
+
+    def _poll_device_state(self, st):
+        """One polling round. Returns the seconds to wait before the next, or None to stop (no such routes)."""
+        if st["oleds"]:
             try:
-                js = json.loads(self.conn.get("/leds", timeout=3.0))
+                oj = json.loads(self.conn.get("/oleds", timeout=3.0))
+                if oj.get("serial") != st["oled"]:
+                    st["oled"] = oj.get("serial")
+                    self.post(lambda oj=oj: self._apply_oleds(oj))
             except Exception as e:
                 if "404" in str(e):
-                    self.post(lambda: self.set_status("Lights: this addin has no /leds (needs the LED hook build)"))
-                    return
-                time.sleep(1.0)
-                continue
-            if js.get("serial") != last:
-                last = js.get("serial")
-                self.post(lambda js=js: self._apply_device_leds(js))
-            time.sleep(0.12)
+                    st["oleds"] = False
+        if st["input"]:
+            try:
+                q = "/input" if st["pos"] is None else "/input?since=%d" % st["pos"]
+                ij = json.loads(self.conn.get(q, timeout=3.0))
+                st["pos"] = ij.get("pos", st["pos"])
+                if ij.get("events"):
+                    self.post(lambda ev=ij["events"]: self._apply_input(ev))
+            except Exception as e:
+                if "404" in str(e):
+                    st["input"] = False
+        try:
+            js = json.loads(self.conn.get("/leds", timeout=3.0))
+        except Exception as e:
+            if "404" in str(e):
+                self.panel_routes = False
+                self.post(lambda: self.set_status(self.NO_PANEL_ROUTES, error=True))
+                return None
+            return 1.0
+        self.panel_routes = True
+        if js.get("serial") != st["leds"]:
+            st["leds"] = js.get("serial")
+            self.post(lambda js=js: self._apply_device_leds(js))
+        return 0.12
 
     def _apply_input(self, events):
         """Live III / Force: physical presses and turns from the addin's /input. Presses draw the hardware
@@ -4046,7 +4057,7 @@ class App:
     def _fader_sent(self, sent, err):
         self._fader_busy = False
         if err is not None:
-            self.set_status("Crossfader failed: %s" % err, error=True)
+            self.set_status(self.NO_PANEL_ROUTES if "404" in str(err) else "Crossfader failed: %s" % err, error=True)
         elif self._fader_pending != sent:          # moved on while sending: send the latest
             self._fader_busy = True
             self.submit(self._fader_send, self._fader_sent)
@@ -4078,7 +4089,7 @@ class App:
     def _strip_sent(self, sent, err):
         self._strip_busy = False
         if err is not None:
-            self.set_status("Touch strip failed: %s" % err, error=True)
+            self.set_status(self.NO_PANEL_ROUTES if "404" in str(err) else "Touch strip failed: %s" % err, error=True)
         elif self._strip_pending != sent:
             self._strip_busy = True
             self.submit(self._strip_send, self._strip_sent)
@@ -6437,7 +6448,7 @@ class App:
 
     def toggle_expander(self):
         if getattr(self, "model", "one") != "one":
-            self.set_status("The Expander layout is for the MPC One only")
+            self.set_status("Expand/Contract is for the MPC One panel only")
             return
         self.set_layout("square" if self.layout_mode == "wide" else "wide")
 
@@ -6684,7 +6695,7 @@ class App:
         card, body = _ui_card(cards_parent, "Panel skin", {"fill": "x", "padx": 18, "pady": (0, 10)})
         skin_var = tk.StringVar(value=self.skin_key)
         swatches = {"red": "#a51e25", "blue": "#1e4aa8", "gold": "#b98d3a",
-                    "black": "#2b2c2f", "renaissance": "#d6d4cb", "colorblind": "#1f273a"}
+                    "black": "#2b2c2f", "renaissance": "#d6d4cb", "colorblind": "#1f273a", "cream": "#e6dcc4"}
         grid = tk.Frame(body, bg=CARD_BG)
         grid.pack(fill=tk.X)
         grid.grid_columnconfigure(0, weight=1, uniform="skin")
@@ -6981,6 +6992,54 @@ class App:
                 self._diag_show(text, save_prefix="health")
                 self.set_status("Health report complete.")
         self.submit(lambda: self.conn.ssh_run(cmd), done)
+
+    def profile_missing(self):
+        """Names of this model's buttons.conf that the MPC's addin does not know (not uploaded yet, or a profile
+        for another model)."""
+        want = []
+        try:
+            with open(self.profile_path, encoding="ascii") as f:
+                for line in f:
+                    line = line.split("#", 1)[0].strip()
+                    if "=" in line:
+                        want.append(line.split("=", 1)[0].strip())
+        except Exception:
+            return []
+        have = set(self.buttons) | set(self.knobs or [])
+        return [n for n in want if n not in have]
+
+    def _check_profile(self):
+        """Live III / Force: offer to upload the model's button profile when the addin lacks it."""
+        if self._closing:
+            return
+        missing = self.profile_missing()
+        if not missing:
+            return
+        title = MODELS.get(self.model, self.model)
+        if not messagebox.askyesno(
+                APP_NAME,
+                "The MPC Remote add-in on %s doesn't have the %s button profile yet (%d of its controls are "
+                "missing, e.g. %s).\n\nUpload it now? This replaces /data/mpc-addins/remote/buttons.conf on the "
+                "MPC (over SSH). You can also do it later from Diagnostics." % (
+                    self.conn.host, title, len(missing), ", ".join(missing[:3])), parent=self.root):
+            self.set_status("%s profile not uploaded: some buttons won't work (Diagnostics > Upload profile)" % title)
+            return
+        self.set_status("Uploading the %s profile..." % title)
+
+        def done(text, err):
+            if err is not None:
+                self.set_status("Profile upload failed: %s" % err, error=True)
+                return
+            try:
+                self.buttons = self.conn.list_buttons()
+                self.available = set(self.buttons)
+                self.knobs = self.conn.list_knobs()
+            except Exception:
+                pass
+            left = self.profile_missing()
+            self.set_status(text + (" All %s controls are available." % title if not left else
+                                    " Still missing: %s" % ", ".join(left[:4])), error=bool(left))
+        self.submit(lambda: self.conn.upload_profile(self.profile_path), done)
 
     def upload_profile(self):
         self.set_status("Uploading buttons.conf...")
