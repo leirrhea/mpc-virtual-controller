@@ -1,0 +1,68 @@
+# MPC Live III and Force models
+
+The app can show three panels: the MPC One (unchanged), the **MPC Live III** and the **Akai Force**.
+
+```
+python mpc_virtual_controller.py --model live3 --direct --host <mpc-address>
+python mpc_virtual_controller.py --model force --direct --host <force-address>
+```
+
+`--direct` talks to mpc-addin-remote at `<host>:6720` over the network instead of through an SSH
+tunnel (for an addin set to `bind=0.0.0.0`). Without it the app opens the tunnel as before.
+Upload the model's button profile once from **Diagnostics** (it sends `devices/<model>/buttons.conf`).
+
+## How the panels are made
+
+Upstream draws the MPC One from coordinates measured by hand on Akai's top-panel diagram. The new
+models are generated instead:
+
+| | MPC Live III | Force |
+| --- | --- | --- |
+| Layout | `devices/live3/layout.json`, from `tools/extract_live3_layout.py <user guide PDF>`: the guide's panel drawing is vector art; the tool redraws only the panel path (no callouts), renders it at 600 dpi and labels the enclosed regions, so every cap, pad, knob, LED and the screen get measured positions | `devices/force/layout.json`, from `tools/force_layout.py`: measured on the guide's raster panel picture; the pad, launch, display and knob grids are origin + pitch |
+| Button profile | `devices/live3/buttons.conf` | `devices/force/buttons.conf` |
+| Light map | `devices/live3/leds.json` | `devices/force/leds.json` |
+
+Profiles and light maps come from `tools/gen_profiles.py <mpc-sdk checkout>`, using the controller-mode
+MIDI maps in Akai's MPC SDK (github.com/inmusic-software/mpc-sdk, MIT). `tests/test_devices.py`
+checks them against notes captured by hand on both devices. The user guides themselves are not part
+of this repository; only the measured numbers are.
+
+The look follows the hardware: black caps with their printing (name top left, Shift function in
+red, step numbers above and step functions below the step row), screen enlarged to fill the
+bezel, the Live III's speaker left out. Skins work as before; `cream` is the Live III retro
+colourway.
+
+## Lights
+
+The Live III's kernel has no usbmon, so the upstream LED reader cannot work there. Instead the app
+reads what the addin's `/leds` route reports (mpc-addin-remote with the surface-lights change):
+
+- pads: Live III four LEDs per pad (corners), Force the whole pad;
+- the Live III's step-button colours, the Force's track select and track assign colours;
+- lit buttons: the cap's printed name lights up (dim / bright);
+- Force: the 8 Q-Link displays from `/oleds`; the crossfader is draggable (`/set`, CC 32).
+
+Without that addin route the panel works but stays unlit.
+
+## Tools
+
+- `tools/render_panel.py <model> <out.png> [skin] [width] [demo]`: the app's panel artwork, offline,
+  no Tk needed (`demo` paints made-up lights).
+- `tools/preview_layout.py <layout.json> <out.png>`: a labelled wireframe of a layout.
+- `tools/press.py <host> <out-dir> NAME...`: press buttons through the app's connection code and save a
+  screenshot after each.
+
+## Tested
+
+- Offline: 23 tests (18 upstream + 5 for the new models).
+- On an MPC Live III and a Force: screen, touch, buttons and pads; pad, step and button lights; the
+  Force's Q-Link displays. On the Live III the app's Q-Link knobs light the same Q-Link on the MPC
+  screen as the hardware ones.
+
+## Open
+
+- Which of a Live III pad's four LED ids is which corner is a best guess (`pad_zone_image`).
+- Live III Q-Link LED dots and the touch strip (absolute 14-bit, CC 33/34) are drawn but not live.
+- The Force crossfader (`/set`) is not yet confirmed on the device; its start position in the app is the middle.
+- How MPC's button LED values map to dim / bright (`device_led_level`) is read from observation.
+- State files (`pad_colors.json` etc.) are shared between models.

@@ -1,0 +1,1137 @@
+{
+ "model": "live3",
+ "title": "MPC LIVE III",
+ "source": "Akai MPC Live III / MPC XL User Guide v3.9, p.380 (vector panel diagram), extracted by tools/extract_live3_layout.py at 600 dpi; 1 design unit = 4 render px",
+ "design": [
+  1059.5,
+  534.5
+ ],
+ "panel": [
+  10.0,
+  10.0,
+  1039.5,
+  514.5
+ ],
+ "screen": [
+  517.1,
+  121.8,
+  419.2,
+  262.0
+ ],
+ "glass": [
+  544.8,
+  138.8,
+  364.2,
+  228.0
+ ],
+ "bezel": [
+  514.0,
+  118.8,
+  425.5,
+  268.0
+ ],
+ "buttons": [
+  {
+   "name": "SET",
+   "label": "SET",
+   "sub": null,
+   "rect": [
+    105.8,
+    36.2,
+    25.5,
+    19.0
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "SEQ1",
+   "label": "1",
+   "sub": "DRUM SEQ",
+   "rect": [
+    149.2,
+    35.0,
+    33.8,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null,
+   "label_pos": "above",
+   "sub_pos": "below",
+   "led": "bar"
+  },
+  {
+   "name": "SEQ2",
+   "label": "2",
+   "sub": "NOTE SEQ",
+   "rect": [
+    197.8,
+    35.0,
+    33.8,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null,
+   "label_pos": "above",
+   "sub_pos": "below",
+   "led": "bar"
+  },
+  {
+   "name": "SEQ3",
+   "label": "3",
+   "sub": "STEP EDIT",
+   "rect": [
+    246.5,
+    35.0,
+    33.8,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null,
+   "label_pos": "above",
+   "sub_pos": "below",
+   "led": "bar"
+  },
+  {
+   "name": "SEQ4",
+   "label": "4",
+   "sub": "NOTE LENGTH",
+   "rect": [
+    295.0,
+    35.0,
+    34.0,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null,
+   "label_pos": "above",
+   "sub_pos": "below",
+   "led": "bar"
+  },
+  {
+   "name": "SEQ5",
+   "label": "5",
+   "sub": "LAST STEP",
+   "rect": [
+    350.0,
+    35.0,
+    33.8,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null,
+   "label_pos": "above",
+   "sub_pos": "below",
+   "led": "bar"
+  },
+  {
+   "name": "SEQ6",
+   "label": "6",
+   "sub": "AUTOMATION",
+   "rect": [
+    398.8,
+    35.0,
+    33.5,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null,
+   "label_pos": "above",
+   "sub_pos": "below",
+   "led": "bar"
+  },
+  {
+   "name": "SEQ7",
+   "label": "7",
+   "sub": "CLIP LAUNCH",
+   "rect": [
+    447.2,
+    35.0,
+    34.0,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null,
+   "label_pos": "above",
+   "sub_pos": "below",
+   "led": "bar"
+  },
+  {
+   "name": "SEQ8",
+   "label": "8",
+   "sub": "ROW LAUNCH",
+   "rect": [
+    496.0,
+    35.0,
+    33.8,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null,
+   "label_pos": "above",
+   "sub_pos": "below",
+   "led": "bar"
+  },
+  {
+   "name": "SEQ9",
+   "label": "9",
+   "sub": "TRACK SELECT",
+   "rect": [
+    551.0,
+    35.0,
+    33.8,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null,
+   "label_pos": "above",
+   "sub_pos": "below",
+   "led": "bar"
+  },
+  {
+   "name": "SEQ10",
+   "label": "10",
+   "sub": "TRACK ARM",
+   "rect": [
+    599.5,
+    35.0,
+    33.8,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null,
+   "label_pos": "above",
+   "sub_pos": "below",
+   "led": "bar"
+  },
+  {
+   "name": "SEQ11",
+   "label": "11",
+   "sub": "TRACK MUTE",
+   "rect": [
+    648.2,
+    35.0,
+    33.8,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null,
+   "label_pos": "above",
+   "sub_pos": "below",
+   "led": "bar"
+  },
+  {
+   "name": "SEQ12",
+   "label": "12",
+   "sub": "PAD MUTE",
+   "rect": [
+    696.8,
+    35.0,
+    34.0,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null,
+   "label_pos": "above",
+   "sub_pos": "below",
+   "led": "bar"
+  },
+  {
+   "name": "SEQ13",
+   "label": "13",
+   "sub": "NEXT SEQ",
+   "rect": [
+    752.0,
+    35.0,
+    33.8,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null,
+   "label_pos": "above",
+   "sub_pos": "below",
+   "led": "bar"
+  },
+  {
+   "name": "SEQ14",
+   "label": "14",
+   "sub": "Q-LINK PAD GRID",
+   "rect": [
+    800.5,
+    35.0,
+    33.8,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null,
+   "label_pos": "above",
+   "sub_pos": "below",
+   "led": "bar"
+  },
+  {
+   "name": "SEQ15",
+   "label": "15",
+   "sub": "VISUALS",
+   "rect": [
+    849.2,
+    35.0,
+    33.8,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null,
+   "label_pos": "above",
+   "sub_pos": "below",
+   "led": "bar"
+  },
+  {
+   "name": "SEQ16",
+   "label": "16",
+   "sub": "EDIT ACTIONS",
+   "rect": [
+    897.8,
+    35.0,
+    34.0,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null,
+   "label_pos": "above",
+   "sub_pos": "below",
+   "led": "bar"
+  },
+  {
+   "name": "PREV",
+   "label": "PREV",
+   "sub": "FOLLOW",
+   "rect": [
+    953.5,
+    35.0,
+    33.8,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null,
+   "sub_pos": "below"
+  },
+  {
+   "name": "NEXT",
+   "label": "NEXT",
+   "sub": "LOCK",
+   "rect": [
+    992.8,
+    35.0,
+    33.8,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null,
+   "sub_pos": "below"
+  },
+  {
+   "name": "NOTE-REPEAT",
+   "label": "NOTE REPEAT",
+   "sub": "LATCH",
+   "rect": [
+    144.5,
+    70.0,
+    43.0,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "FULL-LEVEL",
+   "label": "FULL LEVEL",
+   "sub": "USER LEVEL",
+   "rect": [
+    193.0,
+    70.0,
+    43.2,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "16-LEVEL",
+   "label": "16 LEVEL",
+   "sub": "TO KEYGROUP",
+   "rect": [
+    241.8,
+    70.0,
+    43.2,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "ERASE",
+   "label": "ERASE",
+   "sub": "CLEAR TRK",
+   "rect": [
+    290.5,
+    70.0,
+    43.0,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "PAD-BANK-A",
+   "label": "A",
+   "sub": "E",
+   "rect": [
+    345.2,
+    70.0,
+    43.2,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null,
+   "sub_pos": "right"
+  },
+  {
+   "name": "PAD-BANK-B",
+   "label": "B",
+   "sub": "F",
+   "rect": [
+    394.0,
+    70.0,
+    43.0,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null,
+   "sub_pos": "right"
+  },
+  {
+   "name": "PAD-BANK-C",
+   "label": "C",
+   "sub": "G",
+   "rect": [
+    442.5,
+    70.0,
+    43.5,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null,
+   "sub_pos": "right"
+  },
+  {
+   "name": "PAD-BANK-D",
+   "label": "D",
+   "sub": "H",
+   "rect": [
+    491.5,
+    70.0,
+    42.8,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null,
+   "sub_pos": "right"
+  },
+  {
+   "name": "COPY",
+   "label": "COPY",
+   "sub": "DELETE",
+   "rect": [
+    546.2,
+    70.0,
+    43.2,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "NOTE",
+   "label": "NOTES",
+   "sub": "NEXT SEQ",
+   "rect": [
+    594.8,
+    70.0,
+    43.2,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "TC",
+   "label": "TC",
+   "sub": "ON/OFF",
+   "rect": [
+    643.5,
+    70.0,
+    43.2,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "UNDO",
+   "label": "UNDO",
+   "sub": "REDO",
+   "rect": [
+    692.2,
+    70.0,
+    43.0,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "LOAD",
+   "label": "LOAD",
+   "sub": "PROJECT",
+   "rect": [
+    747.2,
+    70.0,
+    43.0,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "SAVE",
+   "label": "SAVE",
+   "sub": "SAVE AS",
+   "rect": [
+    795.8,
+    70.0,
+    43.2,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "SAMPLE-EDIT",
+   "label": "SAMPLE EDIT",
+   "sub": "SAMPLER",
+   "rect": [
+    844.5,
+    70.0,
+    43.2,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "TRACK-MUTE",
+   "label": "TRACK MUTE",
+   "sub": "PAD MUTE",
+   "rect": [
+    893.2,
+    70.0,
+    43.0,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "KNOBS",
+   "label": "Q-LINK",
+   "sub": null,
+   "rect": [
+    973.0,
+    72.5,
+    33.8,
+    21.5
+   ],
+   "style": "dark",
+   "cap_label": null
+  },
+  {
+   "name": "MENU",
+   "label": "MENU",
+   "sub": null,
+   "rect": [
+    526.8,
+    403.2,
+    44.5,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "MAIN",
+   "label": "MAIN",
+   "sub": "TRACK VIEW",
+   "rect": [
+    576.8,
+    403.2,
+    44.8,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "SHIFT",
+   "label": "SHIFT",
+   "sub": null,
+   "rect": [
+    641.5,
+    403.2,
+    44.5,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "SOUNDS",
+   "label": "SOUNDS",
+   "sub": "FAVORITES",
+   "rect": [
+    691.5,
+    403.2,
+    44.8,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "EDIT",
+   "label": "EDIT",
+   "sub": "GRID",
+   "rect": [
+    741.8,
+    403.2,
+    44.5,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "ARRANGE",
+   "label": "ARRANGE",
+   "sub": "MATRIX",
+   "rect": [
+    791.8,
+    403.2,
+    44.8,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "MIXER",
+   "label": "MIXER",
+   "sub": "INPUT",
+   "rect": [
+    842.0,
+    403.2,
+    44.5,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "TAP-TEMPO",
+   "label": "TAP TEMPO",
+   "sub": "GLOBAL/SEQ",
+   "rect": [
+    526.8,
+    443.0,
+    44.5,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "LOOP",
+   "label": "LOOP ON",
+   "sub": null,
+   "rect": [
+    576.8,
+    443.0,
+    44.8,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "STEP-BACK",
+   "label": null,
+   "sub": null,
+   "rect": [
+    641.5,
+    443.0,
+    44.5,
+    21.5
+   ],
+   "style": "dark",
+   "cap_label": "<"
+  },
+  {
+   "name": "STEP-FORWARD",
+   "label": null,
+   "sub": null,
+   "rect": [
+    691.5,
+    443.0,
+    44.8,
+    21.5
+   ],
+   "style": "dark",
+   "cap_label": ">"
+  },
+  {
+   "name": "LOCATE",
+   "label": "LOCATE",
+   "sub": null,
+   "rect": [
+    741.8,
+    443.0,
+    44.5,
+    21.5
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "BAR-BACK",
+   "label": null,
+   "sub": null,
+   "rect": [
+    791.8,
+    443.0,
+    44.8,
+    21.5
+   ],
+   "style": "dark",
+   "cap_label": "<<"
+  },
+  {
+   "name": "BAR-FORWARD",
+   "label": null,
+   "sub": null,
+   "rect": [
+    842.0,
+    443.0,
+    44.5,
+    21.5
+   ],
+   "style": "dark",
+   "cap_label": ">>"
+  },
+  {
+   "name": "PLUS",
+   "label": null,
+   "sub": null,
+   "rect": [
+    896.2,
+    443.0,
+    33.8,
+    21.5
+   ],
+   "style": "dark",
+   "cap_label": "+"
+  },
+  {
+   "name": "MIC-ON",
+   "label": "MIC ON",
+   "sub": null,
+   "rect": [
+    526.8,
+    470.0,
+    44.5,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "REC-TO-ARRANGE",
+   "label": "REC TO ARRANGE",
+   "sub": null,
+   "rect": [
+    576.8,
+    470.0,
+    44.8,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  },
+  {
+   "name": "REC",
+   "label": "RECORD",
+   "sub": "RECALL",
+   "rect": [
+    641.5,
+    470.0,
+    44.5,
+    26.8
+   ],
+   "style": "red",
+   "cap_label": null,
+   "sub_pos": "below"
+  },
+  {
+   "name": "OVERDUB",
+   "label": "OVER DUB",
+   "sub": null,
+   "rect": [
+    691.5,
+    470.0,
+    44.8,
+    26.8
+   ],
+   "style": "red",
+   "cap_label": null
+  },
+  {
+   "name": "STOP",
+   "label": "STOP",
+   "sub": "RETURN",
+   "rect": [
+    741.8,
+    470.0,
+    44.5,
+    26.8
+   ],
+   "style": "dark",
+   "cap_label": null,
+   "sub_pos": "below"
+  },
+  {
+   "name": "PLAY",
+   "label": "PLAY",
+   "sub": null,
+   "rect": [
+    791.8,
+    470.0,
+    44.8,
+    26.8
+   ],
+   "style": "dark",
+   "cap_label": null
+  },
+  {
+   "name": "PLAY-START",
+   "label": "PLAY START",
+   "sub": "CLICK",
+   "rect": [
+    842.0,
+    470.0,
+    44.5,
+    26.8
+   ],
+   "style": "dark",
+   "cap_label": null,
+   "sub_pos": "below"
+  },
+  {
+   "name": "MINUS",
+   "label": null,
+   "sub": null,
+   "rect": [
+    896.2,
+    470.0,
+    33.8,
+    21.5
+   ],
+   "style": "dark",
+   "cap_label": "\u2212"
+  },
+  {
+   "name": "TOUCH-STRIP-MODE",
+   "label": "TOUCH STRIP",
+   "sub": "CONFIG",
+   "rect": [
+    38.5,
+    471.8,
+    43.2,
+    26.8
+   ],
+   "style": "light",
+   "cap_label": null
+  }
+ ],
+ "pads": [
+  {
+   "name": "PAD13",
+   "num": 13,
+   "rect": [
+    146.0,
+    122.0,
+    79.2,
+    79.5
+   ]
+  },
+  {
+   "name": "PAD14",
+   "num": 14,
+   "rect": [
+    234.5,
+    122.0,
+    79.5,
+    79.5
+   ]
+  },
+  {
+   "name": "PAD15",
+   "num": 15,
+   "rect": [
+    323.2,
+    122.0,
+    79.8,
+    79.5
+   ]
+  },
+  {
+   "name": "PAD16",
+   "num": 16,
+   "rect": [
+    412.0,
+    122.0,
+    79.8,
+    79.5
+   ]
+  },
+  {
+   "name": "PAD9",
+   "num": 9,
+   "rect": [
+    146.0,
+    210.8,
+    79.2,
+    79.5
+   ]
+  },
+  {
+   "name": "PAD10",
+   "num": 10,
+   "rect": [
+    234.5,
+    210.8,
+    79.5,
+    79.5
+   ]
+  },
+  {
+   "name": "PAD11",
+   "num": 11,
+   "rect": [
+    323.2,
+    210.8,
+    79.8,
+    79.5
+   ]
+  },
+  {
+   "name": "PAD12",
+   "num": 12,
+   "rect": [
+    412.0,
+    210.8,
+    79.8,
+    79.5
+   ]
+  },
+  {
+   "name": "PAD5",
+   "num": 5,
+   "rect": [
+    146.0,
+    299.5,
+    79.2,
+    79.5
+   ]
+  },
+  {
+   "name": "PAD6",
+   "num": 6,
+   "rect": [
+    234.5,
+    299.5,
+    79.5,
+    79.5
+   ]
+  },
+  {
+   "name": "PAD7",
+   "num": 7,
+   "rect": [
+    323.2,
+    299.5,
+    79.8,
+    79.5
+   ]
+  },
+  {
+   "name": "PAD8",
+   "num": 8,
+   "rect": [
+    412.0,
+    299.5,
+    79.8,
+    79.5
+   ]
+  },
+  {
+   "name": "PAD1",
+   "num": 1,
+   "rect": [
+    146.0,
+    388.2,
+    79.2,
+    79.2
+   ]
+  },
+  {
+   "name": "PAD2",
+   "num": 2,
+   "rect": [
+    234.5,
+    388.2,
+    79.5,
+    79.2
+   ]
+  },
+  {
+   "name": "PAD3",
+   "num": 3,
+   "rect": [
+    323.2,
+    388.2,
+    79.8,
+    79.2
+   ]
+  },
+  {
+   "name": "PAD4",
+   "num": 4,
+   "rect": [
+    412.0,
+    388.2,
+    79.8,
+    79.2
+   ]
+  }
+ ],
+ "pad_grid": [
+  4,
+  4
+ ],
+ "knobs": [
+  {
+   "name": "QLINK1-TURN",
+   "touch": "QLINK1",
+   "center": [
+    989.9,
+    151.1
+   ],
+   "r": 30.9
+  },
+  {
+   "name": "QLINK2-TURN",
+   "touch": "QLINK2",
+   "center": [
+    989.9,
+    225.5
+   ],
+   "r": 30.9
+  },
+  {
+   "name": "QLINK3-TURN",
+   "touch": "QLINK3",
+   "center": [
+    989.9,
+    299.5
+   ],
+   "r": 30.9
+  },
+  {
+   "name": "QLINK4-TURN",
+   "touch": "QLINK4",
+   "center": [
+    989.9,
+    373.6
+   ],
+   "r": 30.9
+  }
+ ],
+ "qlink_leds": [
+  {
+   "center": [
+    970.1,
+    111.9
+   ],
+   "r": 3.1
+  },
+  {
+   "center": [
+    983.2,
+    111.9
+   ],
+   "r": 3.2
+  },
+  {
+   "center": [
+    996.6,
+    111.9
+   ],
+   "r": 3.1
+  },
+  {
+   "center": [
+    1009.9,
+    111.9
+   ],
+   "r": 3.1
+  }
+ ],
+ "dial": {
+  "name": "WHEEL",
+  "center": [
+   990.1,
+   467.4
+  ],
+  "r": 47.1
+ },
+ "volume": {
+  "center": [
+   60.2,
+   70.8
+  ],
+  "r": 31.0
+ },
+ "touch_strip": {
+  "rect": [
+   41.2,
+   140.5,
+   37.8,
+   302.5
+  ]
+ },
+ "rate_lights": {
+  "rect": [
+   87.5,
+   138.8,
+   36.0,
+   306.2
+  ]
+ }
+}

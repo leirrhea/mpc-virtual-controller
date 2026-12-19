@@ -1,0 +1,261 @@
+{
+ "source": "mpc-sdk force.json (button LED = CC on channel 1); Live III colour ids captured on the device (docs/LIVE3_FORCE.md)",
+ "cc": {
+  "MENU": 2,
+  "PLAY": 82,
+  "STOP": 81,
+  "REC": 73,
+  "UNDO": 67,
+  "LOAD": 35,
+  "SAVE": 36,
+  "MATRIX": 3,
+  "CLIP": 9,
+  "MIXER": 11,
+  "NAVIGATE": 0,
+  "SHIFT": 49,
+  "LEFT": 114,
+  "UP": 112,
+  "DOWN": 113,
+  "RIGHT": 115,
+  "MINUS": 55,
+  "PLUS": 54,
+  "ASSIGN-A": 123,
+  "ASSIGN-B": 124,
+  "KNOBS": 1,
+  "LAUNCH": 116,
+  "NOTE": 4,
+  "STEP-SEQ": 117,
+  "SELECT": 52,
+  "EDIT": 37,
+  "COPY": 122,
+  "DELETE": 38,
+  "ARP": 118,
+  "TAP-TEMPO": 53,
+  "MUTE": 91,
+  "SOLO": 92,
+  "ARM": 93,
+  "CLIP-STOP": 94,
+  "SCENE1": 56,
+  "SCENE2": 57,
+  "SCENE3": 58,
+  "SCENE4": 59,
+  "SCENE5": 60,
+  "SCENE6": 61,
+  "SCENE7": 62,
+  "SCENE8": 63,
+  "MASTER": 5,
+  "STOP-ALL": 95
+ },
+ "pad_ids": {
+  "PAD1": [
+   56
+  ],
+  "PAD2": [
+   57
+  ],
+  "PAD3": [
+   58
+  ],
+  "PAD4": [
+   59
+  ],
+  "PAD5": [
+   60
+  ],
+  "PAD6": [
+   61
+  ],
+  "PAD7": [
+   62
+  ],
+  "PAD8": [
+   63
+  ],
+  "PAD9": [
+   48
+  ],
+  "PAD10": [
+   49
+  ],
+  "PAD11": [
+   50
+  ],
+  "PAD12": [
+   51
+  ],
+  "PAD13": [
+   52
+  ],
+  "PAD14": [
+   53
+  ],
+  "PAD15": [
+   54
+  ],
+  "PAD16": [
+   55
+  ],
+  "PAD17": [
+   40
+  ],
+  "PAD18": [
+   41
+  ],
+  "PAD19": [
+   42
+  ],
+  "PAD20": [
+   43
+  ],
+  "PAD21": [
+   44
+  ],
+  "PAD22": [
+   45
+  ],
+  "PAD23": [
+   46
+  ],
+  "PAD24": [
+   47
+  ],
+  "PAD25": [
+   32
+  ],
+  "PAD26": [
+   33
+  ],
+  "PAD27": [
+   34
+  ],
+  "PAD28": [
+   35
+  ],
+  "PAD29": [
+   36
+  ],
+  "PAD30": [
+   37
+  ],
+  "PAD31": [
+   38
+  ],
+  "PAD32": [
+   39
+  ],
+  "PAD33": [
+   24
+  ],
+  "PAD34": [
+   25
+  ],
+  "PAD35": [
+   26
+  ],
+  "PAD36": [
+   27
+  ],
+  "PAD37": [
+   28
+  ],
+  "PAD38": [
+   29
+  ],
+  "PAD39": [
+   30
+  ],
+  "PAD40": [
+   31
+  ],
+  "PAD41": [
+   16
+  ],
+  "PAD42": [
+   17
+  ],
+  "PAD43": [
+   18
+  ],
+  "PAD44": [
+   19
+  ],
+  "PAD45": [
+   20
+  ],
+  "PAD46": [
+   21
+  ],
+  "PAD47": [
+   22
+  ],
+  "PAD48": [
+   23
+  ],
+  "PAD49": [
+   8
+  ],
+  "PAD50": [
+   9
+  ],
+  "PAD51": [
+   10
+  ],
+  "PAD52": [
+   11
+  ],
+  "PAD53": [
+   12
+  ],
+  "PAD54": [
+   13
+  ],
+  "PAD55": [
+   14
+  ],
+  "PAD56": [
+   15
+  ],
+  "PAD57": [
+   0
+  ],
+  "PAD58": [
+   1
+  ],
+  "PAD59": [
+   2
+  ],
+  "PAD60": [
+   3
+  ],
+  "PAD61": [
+   4
+  ],
+  "PAD62": [
+   5
+  ],
+  "PAD63": [
+   6
+  ],
+  "PAD64": [
+   7
+  ]
+ },
+ "seq_ids": {
+  "ASSIGN1": 64,
+  "ASSIGN2": 65,
+  "ASSIGN3": 66,
+  "ASSIGN4": 67,
+  "ASSIGN5": 68,
+  "ASSIGN6": 69,
+  "ASSIGN7": 70,
+  "ASSIGN8": 71,
+  "TRACK1": 72,
+  "TRACK2": 73,
+  "TRACK3": 74,
+  "TRACK4": 75,
+  "TRACK5": 76,
+  "TRACK6": 77,
+  "TRACK7": 78,
+  "TRACK8": 79
+ }
+}
