@@ -140,13 +140,23 @@ def build(mode="square"):
     lay.MASTER_LABEL = (lay.MASTER_VOL[0], lay.MASTER_VOL[1] - 45, "MASTER VOL", fs("L"))
 
     # Knob displays (128 x 32 OLEDs), one above each Q-Link: lit area and the well around it
-    ow = 64 * blocks["P"][0]
     lay.OLEDS = []
     lay.OLED_WELLS = []
-    for x in qx:
-        cx, cy = P("P", x, 538)
-        lay.OLEDS.append((cx - ow / 2, cy - ow / 8, ow, ow / 4))
-        lay.OLED_WELLS.append(R("P", x - 34, 522, x + 34, 554))
+    if mode == "wide":
+        # Expander: there is room, so each display fills almost its whole column and is taller; the name and the
+        # value bar are fitted separately (force_panel._oled_image) so the name is shown large.
+        s = blocks["P"][0]
+        ow, oh = 76 * s, 30 * s
+        for x in qx:
+            cx, cy = P("P", x, 534)
+            lay.OLEDS.append((cx - ow / 2, cy - oh / 2, ow, oh))
+            lay.OLED_WELLS.append(R("P", x - 40, 516, x + 40, 552))
+    else:
+        ow = 64 * blocks["P"][0]
+        for x in qx:
+            cx, cy = P("P", x, 538)
+            lay.OLEDS.append((cx - ow / 2, cy - ow / 8, ow, ow / 4))
+            lay.OLED_WELLS.append(R("P", x - 34, 522, x + 34, 554))
     lay.SLOPE = R("P", *slope_ref)
 
     # Crossfader slot and cap

@@ -735,16 +735,61 @@ class ForceApp(App):
         th = max(2, int(round(h * self._scale)))
         # The display is shown smaller than its 128 x 32 pixels, so use all of it for what is lit:
         # drop the empty border around the content and fit the rest (same proportions) to the area.
-        bbox = mono.getbbox()
-        if bbox:
-            mono = mono.crop((max(0, bbox[0] - 1), max(0, bbox[1] - 1), min(128, bbox[2] + 1), min(32, bbox[3] + 1)))
-        k = min(tw / float(mono.width), th / float(mono.height))
-        fit = mono.resize((max(1, int(mono.width * k)), max(1, int(mono.height * k))), _LANCZOS)
-        fit = fit.point(lambda v: min(255, int(v * 1.7)))      # lift thin strokes back up
-        mono = Image.new("L", (tw, th), 0)
-        mono.paste(fit, ((tw - fit.width) // 2, (th - fit.height) // 2))
+        if self.layout_mode == "wide":
+            mono = self._oled_bands(mono, tw, th)
+        else:
+            bbox = mono.getbbox()
+            if bbox:
+                mono = mono.crop((max(0, bbox[0] - 1), max(0, bbox[1] - 1), min(128, bbox[2] + 1), min(32, bbox[3] + 1)))
+            k = min(tw / float(mono.width), th / float(mono.height))
+            fit = mono.resize((max(1, int(mono.width * k)), max(1, int(mono.height * k))), _LANCZOS)
+            fit = fit.point(lambda v: min(255, int(v * 1.7)))      # lift thin strokes back up
+            mono = Image.new("L", (tw, th), 0)
+            mono.paste(fit, ((tw - fit.width) // 2, (th - fit.height) // 2))
         rgb = Image.merge("RGB", [mono.point(lambda v, k=k: v * k // 255) for k in OLED_RGB])
         return ImageTk.PhotoImage(rgb)
+
+    @staticmethod
+    def _oled_bands(mono, tw, th):
+        """Expander layout: the display's lines (rows of lit pixels with empty rows between them, e.g. the name
+        and the value bar) are each fitted on their own, so a short name is drawn large instead of at the size
+        the full-width bar would allow. Every line keeps its proportions; together they fill the height."""
+        px = mono.load()
+        lit = [any(px[x, y] for x in range(128)) for y in range(32)]
+        bands, y = [], 0
+        while y < 32:
+            if lit[y]:
+                y0 = y
+                while y < 32 and lit[y]:
+                    y += 1
+                bands.append((y0, y))
+            y += 1
+        out = Image.new("L", (tw, th), 0)
+        if not bands:
+            return out
+        crops = []
+        for y0, y1 in bands:
+            b = mono.crop((0, y0, 128, y1))
+            bb = b.getbbox()
+            crops.append(b.crop((max(0, bb[0] - 1), 0, min(128, bb[2] + 1), b.height)))
+        gap = max(1, th // 12)
+        heights = [c.height * tw / float(c.width) for c in crops]          # each line at full width
+        cap = [th * 0.62 if c.height > 3 else th * 0.22 for c in crops]    # a text line may take most of the height
+        heights = [min(h, m) for h, m in zip(heights, cap)]
+        total = sum(heights) + gap * (len(crops) - 1)
+        if total > th:
+            f = (th - gap * (len(crops) - 1)) / float(sum(heights))
+            heights = [h * f for h in heights]
+            total = th
+        y = (th - total) / 2.0
+        for c, h in zip(crops, heights):
+            k = h / float(c.height)
+            w = min(tw, max(1, int(round(c.width * k))))
+            hh = max(1, int(round(c.height * k)))
+            fit = c.resize((w, hh), _LANCZOS).point(lambda v: min(255, int(v * 1.7)))
+            out.paste(fit, ((tw - w) // 2, int(round(y))))
+            y += h + gap
+        return out
 
     def _draw_oleds(self, force=False, which=None):
         if not HAVE_PIL or not self._scale:
