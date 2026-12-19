@@ -694,6 +694,46 @@ def touch_overlay_image(w_px, h_px, mark, trail, now):
     return img.resize((int(w_px), int(h_px)), _LANCZOS)
 
 
+RIPPLE_S = 0.45
+
+
+def press_mark_image(w_px, h_px, down, age, round_=False):
+    """A pressed control, like the screen marks: amber fill + white rim while held, a ripple that grows and
+    fades after release. Returns (image, margin_px): the image is larger than the control by margin_px on
+    each side, for the ripple."""
+    w_px, h_px = max(4, int(w_px)), max(4, int(h_px))
+    m = int(max(6, 0.5 * min(w_px, h_px)))
+    S = 2
+    W, H = (w_px + 2 * m) * S, (h_px + 2 * m) * S
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    x0, y0, x1, y1 = m * S, m * S, (m + w_px) * S, (m + h_px) * S
+    rad = max(2, int(min(w_px, h_px) * 0.18 * S))
+    edge = max(2, int(0.035 * min(w_px, h_px) * S))
+
+    def shape(box, **kw):
+        if round_:
+            d.ellipse(box, **kw)
+        else:
+            d.rounded_rectangle(box, radius=rad, **kw)
+    if down:
+        shape((x0 - edge * 2, y0 - edge * 2, x1 + edge * 2, y1 + edge * 2), outline=(0, 0, 0, 150), width=edge)
+        if round_:
+            shape((x0, y0, x1, y1), outline=TOUCH_COLOUR + (235,), width=max(3, edge * 2))
+        else:
+            shape((x0, y0, x1, y1), fill=TOUCH_COLOUR + (80,), outline=(255, 255, 255, 235), width=max(2, edge))
+    else:
+        if age > RIPPLE_S:
+            return None, m
+        f = age / RIPPLE_S
+        g = int(m * S * 0.9 * f)
+        a = int(220 * (1.0 - f))
+        shape((x0 - g, y0 - g, x1 + g, y1 + g), outline=TOUCH_COLOUR + (a,), width=max(2, edge * 2))
+        if not round_:
+            shape((x0, y0, x1, y1), fill=TOUCH_COLOUR + (int(80 * (1 - f)),))
+    return img.resize((w_px + 2 * m, h_px + 2 * m), _LANCZOS), m
+
+
 def lit_overlay_image(rgb, alpha, w_px, h_px, radius_px):
     img = Image.new("RGBA", (max(1, int(w_px)), max(1, int(h_px))), (0, 0, 0, 0))
     ImageDraw.Draw(img).rounded_rectangle((0, 0, img.width - 1, img.height - 1), radius=max(1, int(radius_px)),
@@ -802,6 +842,7 @@ class App:
         self.show_presses = load_config().get("show_presses", True)
         self.touch_mark = None           # (x, y, down, time) in MPC screen pixels
         self.touch_trail = collections.deque(maxlen=40)
+        self.press_marks = {}            # control name -> (down, time): hardware presses and app clicks
         self.model = model if model in MODELS else "one"
         self.profile_path = PROFILE_PATH if getattr(self, "model", "one") == "one" else os.path.join(DEVICES_DIR, self.model, "buttons.conf")
         self.knob_names = dict(KNOB_NAMES)     # knob index -> turn name; device models replace these
@@ -1106,6 +1147,7 @@ class App:
         except Exception:
             pass
         self.phys_down = set()
+        self.press_marks = getattr(self, "press_marks", {})
         self.pad_zones, self.seq_colours, self.dev_button_leds = {}, {}, {}
         self.qlink_dot_values, self.strip_light_values = [], []
         self.dial_center = tuple(lay["dial"]["center"])
@@ -1997,16 +2039,16 @@ class App:
             r = self.knob_r
             d.line((R(cx + r * .84 * math.sin(a), cy - r * .84 * math.cos(a)),
                     R(cx + r * .99 * math.sin(a), cy - r * .99 * math.cos(a))), fill=(242, 234, 220), width=max(2, int(sc * 2)))
-        touch_to_knob = {t: i for i, t in self.touch_names.items()}
-        for name in set(self.phys_down):
-            if name in touch_to_knob:
-                cx, cy = self.knob_centers[touch_to_knob[name]]
-                r = self.knob_r * 1.08
-                d.ellipse((R(cx - r, cy - r), R(cx + r, cy + r)), outline=(255, 179, 71), width=max(2, int(sc * 2)))
-            elif name in self.button_rects:
-                x, y, w, h = self.button_rects[name]
-                d.rectangle((R(x - 1.5, y - 1.5), R(x + w + 1.5, y + h + 1.5)), outline=(255, 179, 71),
-                            width=max(2, int(sc * 2)))
+        now = time.monotonic()
+        for name, (down, t) in list(getattr(self, "press_marks", {}).items()):
+            mr = self._mark_rect(name)
+            if mr is None:
+                continue
+            x, y, w, h, rnd = mr
+            ov, mg = press_mark_image(w * sc, h * sc, down, now - t, rnd)
+            if ov is not None:
+                X, Y = R(x, y)
+                img.alpha_composite(ov, (max(0, X - mg), max(0, Y - mg)))
         return img.convert("RGB")
 
     def _apply_input(self, events):
@@ -2021,8 +2063,10 @@ class App:
                     continue
                 if kind == 9 and d2 > 0:
                     self.phys_down.add(name)
+                    self.press_marks[name] = (True, time.monotonic())
                 else:
                     self.phys_down.discard(name)
+                    self.press_marks[name] = (False, time.monotonic())
                 changed = True
             elif kind == 11:
                 name = self.input_names.get(("cc", ch, d1))
@@ -2037,32 +2081,54 @@ class App:
         if changed:
             self._draw_phys()
 
+    def mark_press(self, name, down):
+        """Show a control as pressed (down) or start its release ripple."""
+        if not hasattr(self, "press_marks"):
+            self.press_marks = {}
+        self.press_marks[name] = (down, time.monotonic())
+        self._draw_phys()
+
+    def _mark_rect(self, name):
+        """(x, y, w, h, round) of a control in design units, for its press mark."""
+        touch_to_knob = {t: i for i, t in self.touch_names.items()}
+        if name in touch_to_knob:
+            cx, cy = self.knob_centers[touch_to_knob[name]]
+            r = self.knob_r * 1.08
+            return cx - r, cy - r, 2 * r, 2 * r, True
+        rect = self.button_rects.get(name)
+        return (rect + (False,)) if rect else None
+
     def _draw_phys(self):
-        if not self._scale:
+        """Press marks on buttons, pads and knobs; keeps itself running while a ripple is fading."""
+        if not self._scale or not HAVE_PIL:
             return
         self.canvas.delete("phys")
-        touch_to_knob = {t: i for i, t in self.touch_names.items()}
-        for name in self.phys_down:
-            if name in touch_to_knob:                    # a Q-Link touched on the hardware: ring the knob
-                cx, cy = self.knob_centers[touch_to_knob[name]]
-                r = self.knob_r * 1.08
-                X0, Y0 = self._px(cx - r, cy - r)
-                X1, Y1 = self._px(cx + r, cy + r)
-                self.canvas.create_oval(X0, Y0, X1, Y1, outline="#ffb347", width=max(2, int(self._scale * 2)),
-                                        tags=("phys",))
+        self._phys_photos = []
+        now = time.monotonic()
+        active = False
+        for name, (down, t) in list(getattr(self, "press_marks", {}).items()):
+            mr = self._mark_rect(name)
+            if mr is None:
                 continue
-            rect = self.button_rects.get(name)
-            if not rect:
+            x, y, w, h, rnd = mr
+            img, mg = press_mark_image(w * self._scale, h * self._scale, down, now - t, rnd)
+            if img is None:
+                del self.press_marks[name]
                 continue
-            x, y, w, h = rect
-            X0, Y0 = self._px(x - 1.5, y - 1.5)
-            X1, Y1 = self._px(x + w + 1.5, y + h + 1.5)
-            self.canvas.create_rectangle(X0, Y0, X1, Y1, outline="#ffb347", width=max(2, int(self._scale * 2)),
-                                         tags=("phys",))
+            active = active or not down
+            photo = ImageTk.PhotoImage(img)
+            self._phys_photos.append(photo)
+            X, Y = self._px(x, y)
+            self.canvas.create_image(X - mg, Y - mg, anchor="nw", image=photo, tags=("phys",))
         try:
             self.canvas.tag_raise("phys")
         except Exception:
             pass
+        if active and not getattr(self, "_phys_job", None):
+            def tick():
+                self._phys_job = None
+                self._draw_phys()
+            self._phys_job = self.root.after(33, tick)
 
     def _apply_oleds(self, oj):
         """The Force's Q-Link displays: 4 pages x 128 column bytes each (bit 0 = top row) -> 128 x 32 pictures."""
@@ -2923,6 +2989,9 @@ class App:
             self._drag = "knob"
             self._knob_drag = {"i": i, "last_y": by, "accum": 0.0}
             self.qlink_down(i)
+            if getattr(self, "device_layout", None):
+                self.mark_press(self.touch_names[i], True)
+                self._click_mark = self.touch_names[i]
             self.set_status("Q-Link %d (%s)" % (i + 1, self.knob_names[i]))
         elif kind == "fader":
             self._drag = "fader"
@@ -2940,7 +3009,11 @@ class App:
             name = data["name"]
             self._drag = "pad"
             self.tap_button(name, hold=90)
-            self._flash_rect(data["rect"])
+            if getattr(self, "device_layout", None):
+                self.mark_press(name, True)
+                self._click_mark = name
+            else:
+                self._flash_rect(data["rect"])
             self.set_status("Pad %d" % data["num"])
         else:
             b = data
@@ -2949,7 +3022,11 @@ class App:
                 self.toggle_latch(b["name"])
             else:
                 self.tap_button(b["name"])
-            self._flash_rect((b["x"], b["y"], b["w"], b["h"]))
+            if getattr(self, "device_layout", None):
+                self.mark_press(b["name"], True)
+                self._click_mark = b["name"]
+            else:
+                self._flash_rect((b["x"], b["y"], b["w"], b["h"]))
             if not b["latch_default"]:
                 self.set_status("Button: %s" % b["name"])
 
@@ -2998,6 +3075,11 @@ class App:
     def _canvas_release(self, event):
         drag = self._drag
         self._drag = None
+        cm = getattr(self, "_click_mark", None)
+        if cm:
+            self._click_mark = None
+            if cm not in self.latched:                 # held (latched) controls keep their mark
+                self.mark_press(cm, False)
         if drag == "screen":
             self._touch_up()
         elif drag == "strip":

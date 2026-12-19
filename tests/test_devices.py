@@ -98,8 +98,14 @@ class DeviceModelTests(unittest.TestCase):
         app._dial_angle = 0.0
         app._apply_input([[0x90, 82, 127], [0x99, 37, 100]])        # PLAY down, PAD1 hit (channel 10)
         self.assertEqual(app.phys_down, {"PLAY", "PAD1"})
+        self.assertTrue(app.press_marks["PLAY"][0] and app.press_marks["PAD1"][0])
         app._apply_input([[0x80, 82, 0], [0x99, 37, 0]])            # both released (note off / velocity 0)
         self.assertEqual(app.phys_down, set())
+        self.assertFalse(app.press_marks["PLAY"][0])                # released: ripple
+        img, margin = m.press_mark_image(60, 30, False, 0.1)
+        self.assertIsNotNone(img)
+        self.assertEqual(img.size, (60 + 2 * margin, 30 + 2 * margin))
+        self.assertIsNone(m.press_mark_image(60, 30, False, 1.0)[0])   # ripple finished
         app._apply_input([[0xB0, 16, 2], [0xB0, 100, 0x7F]])         # QLINK1 +2, wheel -1
         self.assertEqual(app._knob_angles[0], 10.0)
         self.assertEqual(app._dial_angle, 348.0)
