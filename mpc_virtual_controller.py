@@ -40,6 +40,12 @@ except Exception:
     HAVE_PIL = False
     _LANCZOS = None
 
+try:
+    import rscreen
+    import media
+except Exception:            # the One-only build without the new modules
+    rscreen = media = None
+
 if getattr(sys, "frozen", False):
     HERE = os.path.dirname(os.path.abspath(sys.executable))       # folder of the .exe
     _BUNDLE = getattr(sys, "_MEIPASS", HERE)                      # read-only resources inside the exe
@@ -222,6 +228,16 @@ def ask_host(root, current=""):
     ent.focus_set()
     root.wait_window(dlg)
     return result["host"]
+
+
+def ask_password(root, host):
+    """The MPC's Remote Screen password (Preferences > Enhancements), or None to use the addin's screen."""
+    from tkinter import simpledialog
+    try:
+        return simpledialog.askstring(APP_NAME, "Remote Screen password of %s\n(MPC: Preferences > Enhancements > "
+                                      "Remote Screen; empty if it has none):" % host, show="*", parent=root)
+    except Exception:
+        return None
 
 
 def _no_window():
@@ -736,8 +752,11 @@ class App:
     device_layout = None
     profile_path = None
 
-    def __init__(self, root, conn, info, buttons, knobs, meta, model="one"):
+    def __init__(self, root, conn, info, buttons, knobs, meta, model="one", screen_source="addin",
+                 rscreen_password=""):
         self.root = root
+        self.screen_source = screen_source
+        self.rscreen_password = rscreen_password
         self.model = model if model in MODELS else "one"
         self.profile_path = PROFILE_PATH if getattr(self, "model", "one") == "one" else os.path.join(DEVICES_DIR, self.model, "buttons.conf")
         self.knob_names = dict(KNOB_NAMES)     # knob index -> turn name; device models replace these
@@ -841,7 +860,13 @@ class App:
             self._panel_base_img = self._render_panel_base()
         self._poll_ui()
         threading.Thread(target=self._qlink_worker, daemon=True).start()
-        threading.Thread(target=self._screen_loop, daemon=True).start()
+        self.rs = None                   # Akai screen sharing session (--screen akai)
+        self.audio_player = None
+        self.recorder = None
+        if getattr(self, "screen_source", "addin") == "akai" and rscreen is not None:
+            self._start_rscreen()
+        else:
+            threading.Thread(target=self._screen_loop, daemon=True).start()
         if getattr(self, "model", "one") == "one":      # usbmon LED/pad mirroring is MPC One specific (Live III kernels have no usbmon)
             threading.Thread(target=self._led_monitor_loop, daemon=True).start()
         else:                                           # Live III / Force: the addin's /leds (LED hook build)
@@ -1303,6 +1328,16 @@ class App:
                  font=("Segoe UI", 11, "bold")).pack(side=tk.LEFT, padx=10)
         self.link_label = tk.Label(bar, text="●", bg=TOOLBAR_BG, fg=GREEN, font=("Segoe UI", 12))
         self.link_label.pack(side=tk.RIGHT, padx=(4, 10))
+        if media is not None and getattr(self, "device_layout", None):
+            self.rec_btn = tk.Button(bar, text="Record", bg="#272727", fg="#e8e8e8", activebackground="#444444",
+                                     activeforeground="#ffffff", relief=tk.FLAT, font=("Segoe UI", 9),
+                                     command=self.toggle_record)
+            self.rec_btn.pack(side=tk.RIGHT, padx=3, pady=5)
+            if self.screen_source == "akai":
+                self.audio_btn = tk.Button(bar, text="Audio", bg="#272727", fg="#e8e8e8", activebackground="#444444",
+                                           activeforeground="#ffffff", relief=tk.FLAT, font=("Segoe UI", 9),
+                                           command=self.toggle_audio)
+                self.audio_btn.pack(side=tk.RIGHT, padx=3, pady=5)
         for text, cmd in (("Diagnostics", self.open_diagnostics),
                           ("Settings", self.open_settings),
                           ("Q-Link modes", self.open_qlink_modes),
@@ -1724,6 +1759,181 @@ class App:
                 last = js.get("serial")
                 self.post(lambda js=js: self._apply_device_leds(js))
             time.sleep(0.12)
+
+    # ------------------------------------------------- Akai screen sharing, audio, recording
+    def _start_rscreen(self):
+        def on_frame(im):
+            self._rs_frame = im
+            self.post(self._apply_rs_frame)
+
+        def on_audio(rate, ch, pos, pcm):
+            if self.audio_player is not None:
+                self.audio_player.feed(rate, ch, pcm)
+            if self.recorder is not None:
+                self.recorder.add_audio(rate, ch, pcm)
+
+        def on_status(text):
+            self.post(lambda t=text: self.set_status("Screen sharing: " + t.replace("screen sharing: ", "")))
+
+        self.rs = rscreen.RemoteScreen(self.conn.host, self.rscreen_password, on_frame=on_frame,
+                                       on_audio=on_audio, on_status=on_status)
+        self.rs.want_audio = False
+        self.rs.start()
+        self.root.after(5000, self._watch_rscreen)
+
+    def _watch_rscreen(self):
+        """Reconnect after a drop (MPC restart, Wi-Fi)."""
+        if self._closing:
+            return
+        if self.rs is not None and self.rs.sock is None and (self.rs._thread is None or not self.rs._thread.is_alive()):
+            audio = self.rs.want_audio
+            self._start_rscreen()
+            if audio:
+                self.rs.want_audio = True
+        self.root.after(5000, self._watch_rscreen)
+
+    def _apply_rs_frame(self):
+        im = getattr(self, "_rs_frame", None)
+        if im is None or self._closing:
+            return
+        self._last_frame_pil = im.convert("RGBA")
+        self._update_screen_photo()
+        self._update_big_screen(self._last_frame_pil)
+
+    def toggle_audio(self):
+        if self.rs is None:
+            return
+        if self.audio_player is None:
+            if not media.AudioPlayer.available:
+                self.set_status("Audio needs the sounddevice package", error=True)
+                return
+            if not self.rs.audio_caps:
+                self.set_status("Audio: switch on Share Audio in the MPC's Preferences > Enhancements", error=True)
+                return
+            self.audio_player = media.AudioPlayer()
+            self.rs.set_audio(True)
+            self.audio_btn.configure(bg=ACCENT)
+            self.set_status("Audio on")
+        else:
+            if self.recorder is None:
+                self.rs.set_audio(False)
+            self.audio_player.close()
+            self.audio_player = None
+            self.audio_btn.configure(bg="#272727")
+            self.set_status("Audio off")
+
+    def toggle_record(self):
+        if self.recorder is None:
+            try:
+                rec = media.Recorder(lambda: self.compose_frame(1600), name="%s" % (
+                    "MPC Live III" if self.model == "live3" else "Force"), on_status=self.set_status)
+                if self.rs is not None and self.rs.audio_caps:
+                    self.rs.set_audio(True)          # recording takes the MPC's audio too
+                rec.start()
+            except Exception as e:
+                self.set_status("Record failed: %s" % e, error=True)
+                return
+            self.recorder = rec
+            self.rec_btn.configure(bg="#c0392b", text="Stop")
+            self.set_status("Recording to %s" % rec.path)
+        else:
+            rec, self.recorder = self.recorder, None
+            self.rec_btn.configure(bg="#272727", text="Record")
+            if self.rs is not None and self.audio_player is None:
+                self.rs.set_audio(False)
+            self.set_status("Saving the recording...")
+            self.submit(rec.stop, lambda path, err: self.set_status(
+                ("Saved %s" % path) if err is None else ("Recording failed: %s" % err), error=err is not None))
+
+    def compose_frame(self, width=1600):
+        """The controller as shown (panel, live screen, lights, presses) as a PIL RGB image, built in
+        software so recordings do not depend on the window or display scaling."""
+        base = self._panel_base_img
+        k = width / float(base.width)
+        key = (width, id(base))
+        if getattr(self, "_compose_base", (None, None))[0] != key:
+            bg = Image.new("RGB", (width, int(base.height * k)), (16, 16, 16))
+            small = base.resize(bg.size, _LANCZOS)
+            bg.paste(small, mask=small.split()[3])
+            self._compose_base = (key, bg)
+        img = self._compose_base[1].copy().convert("RGBA")
+        sc = width / float(self.design_w)
+        d = ImageDraw.Draw(img)
+
+        def R(x, y):
+            return int(round(x * sc)), int(round(y * sc))
+        if self._last_frame_pil is not None:
+            sx, sy, sw, sh = self.screen_rect
+            img.paste(self._last_frame_pil.convert("RGB").resize((int(sw * sc), int(sh * sc)), Image.BILINEAR,
+                                                                 reducing_gap=2.0), R(sx, sy))
+        for p in self.pads:
+            x, y, w, h = p["rect"]
+            zones = self.pad_zones.get(p["name"]) or [None] * self.pad_zone_count
+            img.alpha_composite(pad_zone_image(zones, p["num"] if len(self.pads) <= 16 else None, w * sc, h * sc),
+                                R(x, y))
+        defs = {b["name"]: b for b in self.button_defs}
+        for name, val in dict(self.dev_button_leds).items():
+            b = defs.get(name)
+            level = self.device_led_level(val)
+            if b and level > 0 and b.get("label_pos") != "above":
+                ck = (name, level, round(sc, 4))
+                cache = self.__dict__.setdefault("_lit_cache", {})
+                if ck not in cache:
+                    cache[ck] = self.device_lit_label_image(b, level, sc)
+                img.alpha_composite(cache[ck], (R(b["x"], b["y"])[0] - 3, R(b["x"], b["y"])[1] - 3))
+        for name, rgb in dict(self.seq_colours).items():
+            b = defs.get(name)
+            if not b or rgb is None:
+                continue
+            x, y, w, h = b["x"], b["y"], b["w"], b["h"]
+            if b.get("led") == "bar":
+                d.rectangle((R(x + w * .2, y + h * .3), R(x + w * .8, y + h * .6)), fill=rgb)
+            else:
+                ov = Image.new("RGBA", (max(1, int(w * sc)), max(1, int(h * sc))), (0, 0, 0, 0))
+                ImageDraw.Draw(ov).rounded_rectangle((0, 0, ov.width - 1, ov.height - 1),
+                                                     radius=max(1, int(min(4.0, h * .18) * sc)), fill=tuple(rgb) + (150,))
+                img.alpha_composite(ov, R(x, y))
+        for i, val in enumerate(self.qlink_dot_values):
+            if val > 0 and i < len(self.led_centers):
+                cx, cy = self.led_centers[i]
+                d.ellipse((R(cx - self.led_r, cy - self.led_r), R(cx + self.led_r, cy + self.led_r)), fill=(255, 40, 30))
+        rl = self.device_layout.get("rate_lights")
+        if rl and self.strip_light_values:
+            x, y, w, h = rl["rect"]
+            n = len(self.strip_light_values)
+            r = min(w * 0.11, h / n * 0.3)
+            for i, val in enumerate(self.strip_light_values):
+                if val > 0:
+                    cy, cx = y + h - (i + 0.5) * h / n, x + w * 0.22
+                    d.ellipse((R(cx - r, cy - r), R(cx + r, cy + r)), fill=(255, 36, 28))
+        for pic, o in zip(getattr(self, "oled_pics", []) or [], self.device_layout.get("oleds", [])):
+            x, y, w, h = o["rect"]
+            kk = min(w / 128.0, h / 32.0) * sc
+            t = pic.resize((512, 128), Image.NEAREST).resize((max(1, int(128 * kk)), max(1, int(32 * kk))), _LANCZOS)
+            cx, cy = R(x + w / 2.0, y + h / 2.0)
+            img.paste(t.convert("RGB"), (cx - t.width // 2, cy - t.height // 2))
+        cf = self.device_layout.get("crossfader")
+        if cf:
+            tx, ty, tw, th = cf["rect"]
+            cx_, cy_, cw, ch = cf["cap"]
+            x0 = tx + getattr(self, "fader_value", 64) / 127.0 * tw - cw / 2.0
+            d.rectangle((R(x0, cy_), R(x0 + cw, cy_ + ch)), fill=(74, 74, 76), outline=(12, 12, 12))
+        for i, (cx, cy) in enumerate(self.knob_centers):          # the knob's marker tick at its angle
+            a = math.radians(self._knob_angles[i])
+            r = self.knob_r
+            d.line((R(cx + r * .84 * math.sin(a), cy - r * .84 * math.cos(a)),
+                    R(cx + r * .99 * math.sin(a), cy - r * .99 * math.cos(a))), fill=(242, 234, 220), width=max(2, int(sc * 2)))
+        touch_to_knob = {t: i for i, t in self.touch_names.items()}
+        for name in set(self.phys_down):
+            if name in touch_to_knob:
+                cx, cy = self.knob_centers[touch_to_knob[name]]
+                r = self.knob_r * 1.08
+                d.ellipse((R(cx - r, cy - r), R(cx + r, cy + r)), outline=(255, 179, 71), width=max(2, int(sc * 2)))
+            elif name in self.button_rects:
+                x, y, w, h = self.button_rects[name]
+                d.rectangle((R(x - 1.5, y - 1.5), R(x + w + 1.5, y + h + 1.5)), outline=(255, 179, 71),
+                            width=max(2, int(sc * 2)))
+        return img.convert("RGB")
 
     def _apply_input(self, events):
         """Physical presses and turns on the hardware: outline held buttons/pads, spin knobs and the wheel."""
@@ -2483,6 +2693,9 @@ class App:
         self._screen_touch_down = True
         self._screen_last_xy = (x, y)
         self._screen_last_t = time.monotonic()
+        if self.rs is not None and self.rs.connected():
+            self.rs.touch(0, x, y)
+            return
         self.submit(lambda x=x, y=y: self.conn.touch_down(x, y),
                     lambda r, err: None if err is None else self.set_status("Screen touch failed: %s" % err, error=True))
 
@@ -2494,12 +2707,18 @@ class App:
         if (abs(x - lx) >= 2 or abs(y - ly) >= 2) and now - self._screen_last_t >= 0.03:
             self._screen_last_xy = (x, y)
             self._screen_last_t = now
+            if self.rs is not None and self.rs.connected():
+                self.rs.touch_move(0, x, y)
+                return
             self.submit(lambda x=x, y=y: self.conn.touch_move(x, y))
 
     def _touch_up(self):
         if not self._screen_touch_down:
             return
         self._screen_touch_down = False
+        if self.rs is not None and self.rs.connected():
+            self.rs.touch_up(0, *self._screen_last_xy)
+            return
         self.submit(lambda: self.conn.touch_up())
 
     def _widget_xy(self, widget, event):
@@ -3210,6 +3429,12 @@ class App:
         if self._closing:
             return
         self._closing = True
+        for stop in (lambda: self.recorder and self.recorder.stop(), lambda: self.audio_player and self.audio_player.close(),
+                     lambda: self.rs and self.rs.stop()):
+            try:
+                stop()
+            except Exception:
+                pass
         try:
             if self._screen_touch_down:
                 self.conn.touch_up()
@@ -3254,6 +3479,9 @@ def main(argv=None):
                     help="panel to show: one, live3 or force (default: saved config, else one)")
     ap.add_argument("--direct", action="store_true", default=None,
                     help="reach the addin at <host>:6720 over the network instead of through an SSH tunnel")
+    ap.add_argument("--screen", choices=("addin", "akai"), default=None,
+                    help="screen source: the addin's capture (default) or the MPC's own screen sharing "
+                         "(Preferences > Enhancements > Remote Screen; brings audio and recording with sound)")
     ap.add_argument("--version", action="version", version="%s %s" % (APP_NAME, APP_VERSION))
     args = ap.parse_args(argv)
 
@@ -3302,7 +3530,24 @@ def main(argv=None):
         print("connect failed: %s" % e, file=sys.stderr)
         return 1
     root.deiconify()
-    app = App(root, conn, info, buttons, knobs, meta, model=model)
+    screen_source = args.screen or cfg.get("screen", "addin")
+    rs_password = ""
+    if screen_source == "akai":
+        pw = cfg.get("rscreen_passwords", {})
+        rs_password = pw.get(host)
+        if rs_password is None:
+            rs_password = ask_password(root, host)
+            if rs_password is None:
+                screen_source = "addin"
+            else:
+                pw[host] = rs_password
+                cfg["rscreen_passwords"] = pw
+                save_config(cfg)
+    if args.screen and args.screen != cfg.get("screen"):
+        cfg["screen"] = args.screen
+        save_config(cfg)
+    app = App(root, conn, info, buttons, knobs, meta, model=model, screen_source=screen_source,
+              rscreen_password=rs_password or "")
     try:
         root.mainloop()
     finally:
