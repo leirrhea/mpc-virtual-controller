@@ -41,7 +41,7 @@ DIM = (165, 163, 156)
 PAD_OFF = (34, 34, 36)
 PAD_REST = (118, 120, 124)     # a pad at rest: dim white, like the hardware
 LIT_FACE = (240, 240, 240)     # a lit pad lights across its whole face, like the hardware
-LEGEND_OFF = 0.82              # an unlit legend, as a share of its lit colour
+LEGEND_OFF = 0.72              # an unlit legend, as a share of its lit colour
 
 _FONTS = {}
 _FONT_PATH = None
@@ -186,7 +186,9 @@ def finish(L, out, legends, labels, lit):
         img.alpha_composite(im, pos)
     d = ImageDraw.Draw(img)
     k = 1.0 if lit else LEGEND_OFF
-    draw_texts(d, [(x, y, t, f, tuple(int(c * k) for c in col), an) for x, y, t, f, col, an in legends])
+    # switched off, every legend is the same dim white; a legend shows its own colour only when lit
+    draw_texts(d, [(x, y, t, f, tuple(int(c * k) for c in (col if lit else FL.LEGEND_DEFAULT)), an)
+                   for x, y, t, f, col, an in legends])
     draw_texts(d, [(x, y, t, f, DIM, an) for x, y, t, f, an in labels])
     return img.convert("RGB")
 
