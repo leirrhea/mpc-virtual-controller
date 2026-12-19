@@ -61,6 +61,11 @@ in Akai's MPC SDK (features/protocols/screen-sharing).
   any size or hidden. Needs ffmpeg on the PATH.
 - **Physical presses**: buttons and pads held on the hardware are outlined, touched Q-Links ringed,
   knobs and the wheel spin (the addin's `/input`).
+- **Screen press marks** (Settings): a mark where you touch the screen, also in recordings.
+- **Connection info** (toolbar, screen-sharing mode): frames per second, data rate, picture quality,
+  round trip and the audio codec. Audio arrives lossless when the MPC offers it (else PCM); frames
+  use Zstd when `zstandard` (or Python 3.14) is there, else LZ4.
+- **Audio output** (Settings): which output plays the MPC's audio.
 
 ## Tools
 
@@ -74,7 +79,7 @@ in Akai's MPC SDK (features/protocols/screen-sharing).
 
 ## Tested
 
-- Offline: 27 tests (18 upstream + 6 for the new models + 3 for screen sharing against a fake server).
+- Offline: 29 tests (18 upstream + 6 for the new models + 5 for screen sharing: fake server, lossless audio round trip, Zstd, LZ4).
 - On an MPC Live III and a Force: screen, touch, buttons and pads; pad, step and button lights; the
   Force's Q-Link displays. On the Live III the app's Q-Link knobs light the same Q-Link on the MPC
   screen as the hardware ones, and dragging the touch strip works the right way up. The Force
