@@ -67,7 +67,7 @@ LED_STATE_PATH = os.path.join(HERE, "button_leds.json")
 USBMON_REMOTE_PATH = "/data/mpc-addins/remote/usbmon_reader"
 CAPTURE_DIR = os.path.join(HERE, "captures")
 CONFIG_PATH = os.path.join(HERE, "config.json")
-REMOTE_PORT = 6720
+REMOTE_PORT = int(os.environ.get("MPC_REMOTE_PORT", "6720"))   # the add-in's port on the MPC
 MODELS = ("auto", "one", "force")
 
 SSH_OPTS = [
