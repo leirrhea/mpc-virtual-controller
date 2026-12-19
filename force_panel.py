@@ -302,6 +302,38 @@ class ForceApp(App):
         self.upload_profile()
 
     # ------------------------------------------------------------- make failures impossible to miss
+    # ---- held buttons: always shown, released by the next panel button, Esc releases all
+    def _held_banner(self):
+        if self.latched:
+            self._banner("HELD DOWN: %s   (click it again, or press Esc, to release)"
+                         % ", ".join(sorted(self.latched)), "#b36b00", ms=None)
+        else:
+            try:
+                self.canvas.delete("banner")
+            except Exception:
+                pass
+
+    def toggle_latch(self, name, widget=None):
+        super().toggle_latch(name, widget)
+        self._held_banner()
+
+    def _escape(self, event=None):
+        if self.latched:
+            self.release_all_held()
+            return
+        return super()._escape(event)
+
+    def release_all_held(self, event=None):
+        for name in list(self.latched):
+            super().toggle_latch(name, None)
+        self._held_banner()
+
+    def tap_button(self, name, hold=120):
+        super().tap_button(name, hold)
+        # a held SHIFT / SELECT / EDIT / COPY / DELETE / ASSIGN is let go after the button it was held for
+        if self.latched and not name.startswith(("PAD-", "TRACK-", "QLINK")):
+            self.root.after(350, self.release_all_held)
+
     def set_status(self, text, error=False):
         super().set_status(text, error)
         if error:
@@ -318,7 +350,7 @@ class ForceApp(App):
             job = getattr(self, "_banner_job", None)
             if job is not None:
                 self.root.after_cancel(job)
-            self._banner_job = self.root.after(ms, lambda: self.canvas.delete("banner"))
+            self._banner_job = None if ms is None else self.root.after(ms, self._held_banner)
         except Exception:
             pass
 
