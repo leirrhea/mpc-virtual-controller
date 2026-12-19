@@ -3126,6 +3126,7 @@ class App:
             self.led_map = {}
         self.pad_zone_count = 4 if self.model == "live3" else 1
         self.pad_zones, self.seq_colours, self.dev_button_leds = {}, {}, {}
+        self.qlink_dot_values, self.strip_light_values = [], []
         self.dial_center = tuple(lay["dial"]["center"])
         # layout r = outer ring; the renderer draws the ring at 67/49.5 of dial_r
         self.dial_r = lay["dial"]["r"] * 49.5 / 67.0
@@ -3272,6 +3273,13 @@ class App:
             if lay.get(key):
                 _draw_round_gradient(img, rect_px(*lay[key]["rect"]), 5 * R, (36, 36, 38), (20, 20, 22),
                                      (70, 70, 72), 1.5 * R, shadow=False)
+        if lay.get("rate_lights") and getattr(self, "led_map", {}).get("strip_lights"):
+            x, y, w, h = lay["rate_lights"]["rect"]       # the strip's 25 light sockets, light 1 at the bottom
+            n = len(self.led_map["strip_lights"])
+            r = min(w * 0.11, h / n * 0.3)
+            for i in range(n):
+                cy = y + h - (i + 0.5) * h / n
+                _ellipse(d, (x + w * 0.22) * R, cy * R, r * R, fill=(58, 20, 18, 255))
         if lay.get("crossfader"):
             cf = lay["crossfader"]
             d.rounded_rectangle(rect_px(*cf["rect"]), radius=3 * R, fill=(10, 10, 10, 255))
@@ -3887,6 +3895,30 @@ class App:
             X0, Y0 = self._px(x + w * 0.2, y + h * 0.3)
             X1, Y1 = self._px(x + w * 0.8, y + h * 0.6)
             self.canvas.create_rectangle(X0, Y0, X1, Y1, fill="#%02x%02x%02x" % rgb, outline="", tags=("btleds",))
+        for i, val in enumerate(self.qlink_dot_values):
+            if val > 0 and i < len(self.led_centers):
+                cx, cy = self.led_centers[i]
+                r = self.led_r
+                k = 0.45 + 0.55 * min(1.0, val / 3.0) if val <= 3 else 0.45 + 0.55 * min(1.0, val / 127.0)
+                X0, Y0 = self._px(cx - r, cy - r)
+                X1, Y1 = self._px(cx + r, cy + r)
+                self.canvas.create_oval(X0, Y0, X1, Y1, fill="#%02x%02x%02x" % (int(255 * k), int(40 * k), int(30 * k)),
+                                        outline="", tags=("btleds",))
+        rl = self.device_layout.get("rate_lights")
+        if rl and self.strip_light_values:
+            x, y, w, h = rl["rect"]
+            n = len(self.strip_light_values)
+            r = min(w * 0.11, h / n * 0.3)
+            for i, val in enumerate(self.strip_light_values):        # light 1 at the bottom
+                if val <= 0:
+                    continue
+                cy = y + h - (i + 0.5) * h / n
+                cx = x + w * 0.22
+                k = 0.35 + 0.65 * min(1.0, val / 127.0)
+                X0, Y0 = self._px(cx - r, cy - r)
+                X1, Y1 = self._px(cx + r, cy + r)
+                self.canvas.create_oval(X0, Y0, X1, Y1, fill="#%02x%02x%02x" % (int(255 * k), int(36 * k), int(28 * k)),
+                                        outline="", tags=("btleds",))
         try:
             self.canvas.tag_raise("latched")
             self.canvas.tag_raise("press")
@@ -3966,6 +3998,38 @@ class App:
             self._fader_busy = True
             self.submit(self._fader_send, self._fader_sent)
 
+    def _strip_to(self, by):
+        """Touch strip: bottom = 0, top = 16383 (Akai's docs leave the direction open), MSB then LSB."""
+        tx, ty, tw, th = self.device_layout["touch_strip"]["rect"]
+        pos = int(round(max(0.0, min(1.0, (ty + th - by) / th)) * 16383))
+        pos &= 0x3FF0                                  # MPC uses the top 10 bits only
+        if pos == getattr(self, "strip_value", None):
+            return
+        self.strip_value = pos
+        self.canvas.delete("strip")
+        X0, Y = self._px(tx, ty + th - pos / 16383.0 * th)
+        X1, _ = self._px(tx + tw, ty)
+        self.canvas.create_line(X0 + 2, Y, X1 - 2, Y, fill="#f2eadc", width=max(2, int(self._scale * 1.5)),
+                                tags=("strip",))
+        self._strip_pending = pos
+        if not getattr(self, "_strip_busy", False):
+            self._strip_busy = True
+            self.submit(self._strip_send, self._strip_sent)
+
+    def _strip_send(self):
+        v = self._strip_pending
+        self.conn.set_value("TOUCH-STRIP", v >> 7)
+        self.conn.set_value("TOUCH-STRIP-LSB", v & 127)
+        return v
+
+    def _strip_sent(self, sent, err):
+        self._strip_busy = False
+        if err is not None:
+            self.set_status("Touch strip failed: %s" % err, error=True)
+        elif self._strip_pending != sent:
+            self._strip_busy = True
+            self.submit(self._strip_send, self._strip_sent)
+
     def _draw_fader(self):
         cf = (getattr(self, "device_layout", None) or {}).get("crossfader")
         if not cf or not self._scale:
@@ -4009,6 +4073,8 @@ class App:
                           for name, ids in m.get("pad_ids", {}).items()}
         self.seq_colours = {name: led7(rgb[str(i)]) if str(i) in rgb else None
                             for name, i in m.get("seq_ids", {}).items()}
+        self.qlink_dot_values = [int(cc.get("1:%d" % n, 0)) for n in m.get("qlink_dots", [])]
+        self.strip_light_values = [int(cc.get("1:%d" % n, 0)) for n in m.get("strip_lights", [])]
         self._layout_pads()
         self._layout_button_leds()
 
@@ -4867,6 +4933,11 @@ class App:
         for i, (cx, cy) in enumerate(self.knob_centers):
             if (bx - cx) ** 2 + (by - cy) ** 2 <= self.knob_hit_r ** 2:
                 return ("knob", i)
+        ts = (getattr(self, "device_layout", None) or {}).get("touch_strip")
+        if ts and "TOUCH-STRIP" in getattr(self, "available", ()):
+            tx, ty, tw, th = ts["rect"]
+            if tx <= bx <= tx + tw and ty <= by <= ty + th:
+                return ("strip", None)
         cf = (getattr(self, "device_layout", None) or {}).get("crossfader")
         if cf:
             tx, ty, tw, th = cf["rect"]
@@ -5083,6 +5154,11 @@ class App:
         elif kind == "fader":
             self._drag = "fader"
             self._fader_to(bx)
+        elif kind == "strip":
+            self._drag = "strip"
+            if "TOUCH-STRIP-PRESS" in self.available:
+                self.submit(lambda: self.conn.button("TOUCH-STRIP-PRESS", action="down"))
+            self._strip_to(by)
         elif kind == "dial":
             self._drag = "dial"
             self._dial_drag = {"last_y": by, "accum": 0.0, "moved": 0}
@@ -5132,6 +5208,8 @@ class App:
                 self.qlink_turn(i, steps)
         elif self._drag == "fader":
             self._fader_to(bx)
+        elif self._drag == "strip":
+            self._strip_to(by)
         elif self._drag == "dial" and self._dial_drag:
             d = self._dial_drag
             dy = d["last_y"] - by
@@ -5151,6 +5229,10 @@ class App:
         self._drag = None
         if drag == "screen":
             self._touch_up()
+        elif drag == "strip":
+            self.canvas.delete("strip")
+            if "TOUCH-STRIP-PRESS" in self.available:
+                self.submit(lambda: self.conn.button("TOUCH-STRIP-PRESS", action="up"))
         elif drag == "knob" and self._knob_drag:
             i = self._knob_drag["i"]
             self._knob_drag = None

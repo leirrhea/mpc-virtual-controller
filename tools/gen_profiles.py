@@ -76,6 +76,11 @@ def main():
         for n in range(1, nq + 1):
             lines.append("QLINK%d-TURN=cc%d 1" % (n, 15 + n))
         lines.append("WHEEL=cc100 1")
+        if "touch_strip_press" in ctl:
+            lines.append("# touch strip: 14-bit absolute position, MSB then LSB (sent with the addin's /set), press note")
+            lines.append("TOUCH-STRIP=cc33 1")
+            lines.append("TOUCH-STRIP-LSB=cc34 1")
+            lines.append("TOUCH-STRIP-PRESS=%d 1" % ctl["touch_strip_press"]["notes"][0])
         if data.get("crossfader"):
             lines.append("# crossfader: absolute 0-127 (sent with the addin's /set)")
             lines.append("CROSSFADER=cc32 1")
@@ -91,10 +96,16 @@ def main():
             # captured on the Force 2026-12-19: 64-71 track assign bars, 72-79 track select buttons
             seq_ids = {"ASSIGN%d" % n: 63 + n for n in range(1, 9)}
             seq_ids.update({"TRACK%d" % n: 71 + n for n in range(1, 9)})
+        lights = {l["control"]: l["cc"] for l in data.get("lights", [])}
+        extra = {}
+        if "qlink_bank_light_1" in lights:
+            extra["qlink_dots"] = [lights["qlink_bank_light_%d" % n] for n in range(1, 5)]
+        if "touch_strip_light_1" in lights:
+            extra["strip_lights"] = [lights["touch_strip_light_%d" % n] for n in range(1, 26)]
         with open(os.path.join(here, "devices", model, "leds.json"), "w", encoding="ascii") as f:
             json.dump({"source": "mpc-sdk %s.json (button LED = CC on channel 1); Live III colour ids captured "
                                  "on the device (docs/LIVE3_FORCE.md)" % mapname,
-                       "cc": leds, "pad_ids": pad_ids, "seq_ids": seq_ids}, f, indent=1)
+                       "cc": leds, "pad_ids": pad_ids, "seq_ids": seq_ids, **extra}, f, indent=1)
         print("%s: %d profile lines, %d button LEDs" % (out, len(lines) - 3, len(leds)))
 
 
