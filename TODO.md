@@ -60,9 +60,23 @@ mode and OBS paths still work.
   side already reads `max_fps` when present and flags a cap below 30; until the
   upstream field ships it reports the value as not reported / default 10.
 
+## Audio output selection / ASIO (investigate)
+
+- The app currently opens only the Windows default output through winmm `waveOut`
+  (`WAVE_MAPPER`), with no device picker and no ASIO/WASAPI backend.
+- Dev-PC check: `waveOutGetNumDevs()` lists only the HD Audio speakers right now;
+  ASIO drivers are registered (Focusrite USB ASIO, Focusrite Thunderbolt ASIO,
+  UMC ASIO Driver, Audio 4 DJ) but their PnP devices are not present/connected, so
+  they cannot be opened/tested until an interface is attached.
+- Link Audio side: the `mpcLinkAudio` tap publishes one stereo channel
+  (`MPC Main`, `mpc-link-audio.cfg`: ENABLED/PEER/CHANNEL/PORT=9000); it offers no
+  bus/output selection. `linkaudio-rx` itself can subscribe to other announced
+  channels if another sender publishes them.
+- Options: waveOut device picker (easy), WASAPI shared/exclusive backend (lower
+  latency, no extra SDK), native ASIO helper (needs ASIO SDK/COM and hardware to
+  test). Decide whether to add selectable output device first.
+
 ## Other known gaps
 
-- SSH Link Audio fallback does not automatically reconnect if the remote
-  receiver stream dies; relaunching/restarting audio recovers. Needs a soak test.
 - Only the stereo Link Audio `MPC Main` source is supported; controller-mode
   32-in/32-out USB audio is out of scope.

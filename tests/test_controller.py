@@ -477,6 +477,86 @@ class DiscoveryAndAddinTests(unittest.TestCase):
         self.assertIsNotNone(m.linkaudio_remote_helper_path())
         self.assertTrue(os.path.exists(m.linkaudio_remote_helper_path()))
 
+    def test_link_audio_relay_auto_reconnect(self):
+        class FakeProc:
+            def __init__(self, alive=True):
+                self.alive = alive
+                self.terminated = False
+            def poll(self):
+                return None if self.alive else 1
+            def terminate(self):
+                self.alive = False
+                self.terminated = True
+            def kill(self):
+                self.alive = False
+
+        r = m.LinkAudioReceiver(remote_host="mpc")
+        r._read_status = lambda p: None
+        r._read_audio = lambda p: None
+        sent = []
+        r._send = lambda p, line: sent.append((p, line))
+
+        # Healthy remote relay: no relaunch.
+        healthy = FakeProc(True)
+        r.via, r._proc = "remote", healthy
+        r.peers, r._channels = 1, [("id", "Akai MPC", "MPC Main")]
+        with mock.patch.object(r, "_launch_remote_receiver") as launch:
+            r._supervise_relay()
+            launch.assert_not_called()
+
+        # Dead remote relay: relaunch, reset state, quit old handle.
+        dead = FakeProc(False)
+        new = FakeProc(True)
+        r.via, r._proc = "remote", dead
+        r.peers, r._channels = 1, [("id", "Akai MPC", "MPC Main")]
+        r.source, r.rate, r.nch = "Akai MPC - MPC Main", 44100, 2
+        r.remote_error, r._fallback_retry_at = "old error", 0.0
+        r._retry_delay = r.REMOTE_RETRY_MIN
+        with mock.patch.object(r, "_launch_remote_receiver", return_value=new):
+            r._supervise_relay()
+        self.assertIs(r._proc, new)
+        self.assertEqual(r.via, "remote")
+        self.assertEqual((r.peers, r._channels, r.source, r.rate, r.nch), (0, [], "", 0, 0))
+        self.assertEqual(r.remote_error, "")
+        self.assertEqual(sent, [(dead, "quit")])
+
+        # Failed relaunch: keep old handle and back off (2 s, then 4 s).
+        r._proc = FakeProc(False)
+        r._fallback_retry_at = 0.0
+        r._retry_delay = 2.0
+        before = time.monotonic()
+        with mock.patch.object(r, "_launch_remote_receiver", return_value=None):
+            r._supervise_relay()
+            self.assertGreaterEqual(r._fallback_retry_at - before, 1.9)
+            self.assertEqual(r._retry_delay, 4.0)
+            r._supervise_relay()
+        self.assertIsNotNone(r._proc)
+
+        # Dead local helper: restart once, then wait for the local retry delay.
+        r2 = m.LinkAudioReceiver(remote_host="mpc")
+        r2.via, r2._proc = "local", FakeProc(False)
+        r2._local_retry_at = 0.0
+        with mock.patch.object(r2, "_ensure_started_locked") as ensure:
+            r2._supervise_relay()
+            ensure.assert_called_once()
+            r2._supervise_relay()
+            self.assertEqual(ensure.call_count, 1)
+        r._stop = r2._stop = True
+
+    def test_audio_status_reconnecting_remote_relay(self):
+        app = DummyApp()
+        app.audio_player = types.SimpleNamespace(
+            status=lambda: {"enabled": True, "playing": False, "error": None})
+        app.audio = types.SimpleNamespace(
+            status=lambda: {"running": False, "via": "remote",
+                            "remote_error": "MPC LINK AUDIO is not running"})
+        text = m.App._audio_status_text(app)
+        self.assertIn("Reconnecting", text)
+        self.assertIn("MPC LINK AUDIO is not running", text)
+        badge, color = m.App._audio_badge(app)
+        self.assertIn("reconnecting", badge)
+        self.assertEqual(color, m.ACCENT)
+
     def test_parse_button_listen(self):
         text = ("3 message(s) from the device's controls in 1000 ms:\n"
                 "ch1 note  52 down vel 127  = MAIN\n"

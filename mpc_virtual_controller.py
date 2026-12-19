@@ -967,6 +967,9 @@ def linkaudio_helper_path():
 class LinkAudioReceiver:
     """Run linkaudio-rx (GPL helper) and fan its PCM records out to local /audio/stream clients."""
 
+    REMOTE_RETRY_MIN = 2.0
+    REMOTE_RETRY_MAX = 15.0
+
     def __init__(self, remote_host=None, remote_user="root"):
         self._lock = threading.Lock()
         self._subs = set()
@@ -986,6 +989,8 @@ class LinkAudioReceiver:
         self._watchdog_started = False
         self._local_ok_since = 0.0
         self._fallback_retry_at = 0.0
+        self._local_retry_at = 0.0
+        self._retry_delay = self.REMOTE_RETRY_MIN
         self._deploying = False
 
     @staticmethod
@@ -1034,6 +1039,8 @@ class LinkAudioReceiver:
         self._current = ""
         self._local_ok_since = time.monotonic()
         self._fallback_retry_at = 0.0
+        self._local_retry_at = 0.0
+        self._retry_delay = self.REMOTE_RETRY_MIN
         threading.Thread(target=self._read_status, args=(p,), daemon=True).start()
         threading.Thread(target=self._read_audio, args=(p,), daemon=True).start()
 
@@ -1096,63 +1103,102 @@ class LinkAudioReceiver:
             self.remote_error = "MPC-side receiver failed: %s" % e
             return None
 
+    def _supervise_relay(self):
+        """One watchdog pass: restart a dead local helper, fall back, or reconnect the remote relay."""
+        now = time.monotonic()
+        with self._lock:
+            if self._stop or self._deploying:
+                return
+            p = self._proc
+            alive = p is not None and p.poll() is None
+            if self.via == "remote":
+                if alive or now < self._fallback_retry_at:
+                    return
+                # The SSH relay or its remote receiver exited: relaunch it below.
+                self._deploying = True
+            else:
+                if not alive:
+                    # The local helper exited: restart it on a short delay.
+                    if now >= self._local_retry_at:
+                        self._local_retry_at = now + 2.0
+                        self._ensure_started_locked()
+                    return
+                if self.peers > 0 or self._channels:
+                    self._local_ok_since = now
+                    return
+                if now < self._fallback_retry_at or now - self._local_ok_since < 5.0:
+                    return
+                self._deploying = True
+        err = None
+        try:
+            new_p = self._launch_remote_receiver()
+        except Exception as e:
+            new_p = None
+            err = str(e)
+        old = None
+        with self._lock:
+            self._deploying = False
+            if new_p is None:
+                if err:
+                    self.remote_error = "MPC-side receiver failed: %s" % err
+                delay = self._retry_delay
+                self._fallback_retry_at = time.monotonic() + delay
+                self._retry_delay = min(self.REMOTE_RETRY_MAX, delay * 2.0)
+                return
+            if self._stop:
+                try:
+                    new_p.terminate()
+                except Exception:
+                    pass
+                return
+            old = self._proc
+            self._proc = new_p
+            self.via = "remote"
+            self.remote_error = ""
+            self._channels = []
+            self._current = ""
+            self.peers = 0
+            self.source = ""
+            self.rate = 0
+            self.nch = 0
+            self._fallback_retry_at = 0.0
+            self._local_retry_at = 0.0
+            self._retry_delay = self.REMOTE_RETRY_MIN
+        if old is not None and old is not new_p:
+            try:
+                self._send(old, "quit")
+            except Exception:
+                pass
+            try:
+                if old.poll() is None:
+                    old.terminate()
+            except Exception:
+                pass
+            self._dispose_proc(old)
+        threading.Thread(target=self._read_status, args=(new_p,), daemon=True).start()
+        threading.Thread(target=self._read_audio, args=(new_p,), daemon=True).start()
+
     def _remote_watchdog(self):
         while not self._stop:
             time.sleep(0.5)
             try:
-                now = time.monotonic()
-                with self._lock:
-                    if self._stop or self.via != "local":
-                        return
-                    active = self._proc is not None and self._proc.poll() is None
-                    if self.peers > 0 or self._channels:
-                        self._local_ok_since = now
-                        continue
-                    if not active or self._deploying or now < self._fallback_retry_at:
-                        continue
-                    if now - self._local_ok_since < 5.0:
-                        continue
-                    self._deploying = True
-                p = self._launch_remote_receiver()
-                old = None
-                with self._lock:
-                    self._deploying = False
-                    if p is None:
-                        self._fallback_retry_at = time.monotonic() + 15.0
-                        continue
-                    if self._stop:
-                        try:
-                            p.terminate()
-                        except Exception:
-                            pass
-                        return
-                    old = self._proc
-                    self._proc = p
-                    self.via = "remote"
-                    self.remote_error = ""
-                    self._channels = []
-                    self._current = ""
-                    self.peers = 0
-                    self.source = ""
-                    self.rate = 0
-                    self.nch = 0
-                if old is not None:
-                    try:
-                        self._send(old, "quit")
-                    except Exception:
-                        pass
-                    try:
-                        old.terminate()
-                    except Exception:
-                        pass
-                threading.Thread(target=self._read_status, args=(p,), daemon=True).start()
-                threading.Thread(target=self._read_audio, args=(p,), daemon=True).start()
-                return
+                self._supervise_relay()
             except Exception as e:
                 with self._lock:
                     self._deploying = False
                     self.remote_error = "MPC-side receiver failed: %s" % e
                 time.sleep(1.0)
+
+    @staticmethod
+    def _dispose_proc(p):
+        if p is None:
+            return
+        for f in (getattr(p, "stdin", None), getattr(p, "stdout", None), getattr(p, "stderr", None)):
+            if f is not None:
+                try:
+                    f.close()
+                except Exception:
+                    pass
 
     def _send(self, p, line):
         try:
@@ -1174,73 +1220,79 @@ class LinkAudioReceiver:
     def _read_status(self, p):
         in_list = False
         chans = []
-        while not self._stop:
-            raw = p.stderr.readline()
-            if not raw:
-                break
-            if p is not self._proc:
-                break
-            line = raw.decode("utf-8", "replace").strip()
-            if line.startswith("peers "):
-                try:
-                    self.peers = int(line.split(None, 1)[1])
-                except Exception:
-                    pass
-            elif line == "chs":
-                in_list = True
-                chans = []
-            elif in_list and line.startswith("ch "):
-                parts = line[3:].split("\t")
-                if len(parts) >= 3:
-                    chans.append((parts[0].strip(), parts[1].strip(), parts[2].strip()))
-            elif line == "end":
-                in_list = False
-                self._channels = chans
-                pick = self.pick_channel(chans)
-                if pick and pick != self._current:
-                    self._current = pick
-                    self._send(p, "sub " + pick)
-                    self.source = next(("%s - %s" % (c[1], c[2]) for c in chans if c[0] == pick), pick)
-                elif not pick and self._current:
-                    self._current = ""
-                    self.source = ""
-                    self._send(p, "off")
-            elif line.startswith("sub "):
-                self._current = line[4:].strip()
+        try:
+            while not self._stop:
+                raw = p.stderr.readline()
+                if not raw:
+                    break
+                if p is not self._proc:
+                    break
+                line = raw.decode("utf-8", "replace").strip()
+                if line.startswith("peers "):
+                    try:
+                        self.peers = int(line.split(None, 1)[1])
+                    except Exception:
+                        pass
+                elif line == "chs":
+                    in_list = True
+                    chans = []
+                elif in_list and line.startswith("ch "):
+                    parts = line[3:].split("\t")
+                    if len(parts) >= 3:
+                        chans.append((parts[0].strip(), parts[1].strip(), parts[2].strip()))
+                elif line == "end":
+                    in_list = False
+                    self._channels = chans
+                    pick = self.pick_channel(chans)
+                    if pick and pick != self._current:
+                        self._current = pick
+                        self._send(p, "sub " + pick)
+                        self.source = next(("%s - %s" % (c[1], c[2]) for c in chans if c[0] == pick), pick)
+                    elif not pick and self._current:
+                        self._current = ""
+                        self.source = ""
+                        self._send(p, "off")
+                elif line.startswith("sub "):
+                    self._current = line[4:].strip()
+        except Exception:
+            pass
 
     def _read_audio(self, p):
         out = p.stdout
-        while not self._stop:
-            hdr = self._read_exact(out, 16)
-            if hdr is None:
-                break
-            if p is not self._proc:
-                break
-            if hdr[0:2] != b"LA":
-                continue
-            nch = hdr[2]
-            frames = struct.unpack_from("<H", hdr, 4)[0]
-            rate = struct.unpack_from("<I", hdr, 8)[0]
-            size = nch * frames * 2
-            if size > 4 * 1024 * 1024:
-                break
-            payload = self._read_exact(out, size) if size else b""
-            if payload is None:
-                break
-            rec = hdr + payload
-            with self._lock:
-                self.rate, self.nch = rate, nch
-                self.last_audio = time.monotonic()
-                subs = list(self._subs)
-            for q in subs:
-                try:
-                    q.put_nowait(rec)
-                except queue.Full:
+        try:
+            while not self._stop:
+                hdr = self._read_exact(out, 16)
+                if hdr is None:
+                    break
+                if p is not self._proc:
+                    break
+                if hdr[0:2] != b"LA":
+                    continue
+                nch = hdr[2]
+                frames = struct.unpack_from("<H", hdr, 4)[0]
+                rate = struct.unpack_from("<I", hdr, 8)[0]
+                size = nch * frames * 2
+                if size > 4 * 1024 * 1024:
+                    break
+                payload = self._read_exact(out, size) if size else b""
+                if payload is None:
+                    break
+                rec = hdr + payload
+                with self._lock:
+                    self.rate, self.nch = rate, nch
+                    self.last_audio = time.monotonic()
+                    subs = list(self._subs)
+                for q in subs:
                     try:
-                        q.get_nowait()
                         q.put_nowait(rec)
-                    except Exception:
-                        pass
+                    except queue.Full:
+                        try:
+                            q.get_nowait()
+                            q.put_nowait(rec)
+                        except Exception:
+                            pass
+        except Exception:
+            pass
 
     def close(self):
         self._stop = True
@@ -1259,6 +1311,7 @@ class LinkAudioReceiver:
                     p.kill()
                 except Exception:
                     pass
+        self._dispose_proc(p)
 
 
 class _WAVEFORMATEX(ctypes.Structure):
@@ -5467,6 +5520,11 @@ class App:
             nch = st.get("nch") or rs.get("nch") or 0
             return "Playing %s%s (%d Hz, %d ch) on the Windows default output." % (src, via_note, rate, nch)
         if not rs.get("running"):
+            if via == "remote":
+                msg = "Reconnecting the MPC-side Link Audio receiver (SSH)..."
+                if rs.get("remote_error"):
+                    msg += " " + str(rs["remote_error"]).rstrip(".") + "."
+                return msg
             return "Waiting for the Link Audio receiver to start..."
         peers = rs.get("peers", 0)
         channels = rs.get("channels", 0)
@@ -5497,6 +5555,8 @@ class App:
         if st.get("playing"):
             return ("audio: playing (MPC relay)" if rs.get("via") == "remote" else "audio: playing"), GREEN
         if not rs.get("running"):
+            if rs.get("via") == "remote":
+                return "audio: reconnecting (MPC relay)", ACCENT
             return "audio: starting", MUTED
         if rs.get("peers", 0) == 0:
             return "audio: no Link Audio peers", ACCENT

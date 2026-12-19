@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Link Audio SSH fallback now auto-reconnects when the SSH relay or the MPC-side
+  receiver exits (network drop, MPC restart): it relaunches with backoff and shows
+  `audio: reconnecting (MPC relay)` until samples flow again. Dead local helpers
+  are restarted too, and old relay pipes are cleaned up.
+- Tests for live screen-stream mode switching/reconnect and Link Audio relay
+  auto-reconnect.
+
 ## 1.0.1 - 2026-12-19
 
 Desktop companion for Akai MPC One / MPC One+ / other MPC OS 3.x units with a
