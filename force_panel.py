@@ -36,7 +36,7 @@ MIDI_DIN_CABLE = 2                     # USB-MIDI cable of the Force's MIDI port
 PLATE_RGB = (40, 40, 42)               # faceplate colour of the art (tools/gen_force_panel.py PANEL)
 # Buttons the Force uses held down together with another control (hold ASSIGN A + a track button, hold COPY +
 # a pad ...): a click holds them, a second click lets go, like SHIFT.
-HOLD_BUTTONS = ("SHIFT", "NAVIGATE", "ASSIGN-A", "ASSIGN-B", "SELECT", "EDIT", "COPY", "DELETE")
+HOLD_BUTTONS = ("SHIFT", "ASSIGN-A", "ASSIGN-B", "SELECT", "EDIT", "COPY", "DELETE")
 XFADER_CC = 0x20                       # crossfader: absolute, 0 = fully A, 127 = fully B
 
 
