@@ -1,0 +1,70 @@
+# Changelog
+
+## 1.0.1 (unreleased)
+
+Desktop companion for Akai MPC One / MPC One+ / other MPC OS 3.x units with a
+compatible button profile. Tested on an MPC One+ (Gen1, MPC OS 3.11.0.12) with
+the free **mpc-addin-remote** add-in (127.0.0.1:6720) and root SSH.
+
+### Added
+
+- **OBS output:** `OBS` toolbar button starts a local browser-source page at
+  `http://localhost:6721/obs` (full controller view or `?view=screen` clean
+  1280x800 screen) with the click trail when enabled.
+- **Desktop / OBS audio:** plays the MPC Main Link Audio stream on the Windows
+  default output and in OBS via Web Audio. Bundles `linkaudio-rx`; when LAN
+  multicast cannot reach the PC (NAT), it automatically uploads/run an armv7
+  receiver over SSH and relays PCM back (`audio: playing (MPC relay)`).
+- **Click trail for demos/OBS:** layered computer-touch, human-input and
+  MPC-direct (live USB-MIDI) markers; large ring collapsing inward (~0.6 s);
+  optional alignment to the desktop audio buffering; customizable colours and a
+  colorblind palette.
+- **Macros:** record in-app button/pad/Q-Link/dial/screen actions with pauses,
+  then edit, reorder, add waits, play once or loop. Saved in `macros.json`.
+- **Fast live screen (Settings > Live screen):** half-resolution 640x400
+  stream (up to 30 fps requested) for lower latency and less data than full
+  1280x800 (8 fps).
+- Diagnostics now reports the add-in screen stream cap when `/info` exposes
+  `max_fps`, and warns when it is below 30.
+
+### Changed / Improved
+
+- **Pad LEDs:** incremental 60 Hz updates, 45 ms minimum flash visibility and
+  preserved dim/bright LED levels (dim pads stay visibly dimmer than flashes).
+- **UI:** responsive wrapping toolbar, redesigned card-based dialogs with
+  rounded controls and dark scrollbars, dialogs centred in the work area, and
+  Expand/Contract naming.
+- **Loader:** puts the remote add-in first in `LD_PRELOAD` and excludes the
+  problematic `hakai_driver.so`.
+- **Discovery / loading:** first-run MPC network discovery and automatic add-in
+  loading on new firmware (asks before restarting the MPC when it might drop
+  unsaved work).
+- **OBS static screen:** resends the last frame so browsers display an unchanged
+  screen.
+
+### Fast screen note
+
+`Settings > Live screen > Fast screen` asks for 30 fps at 640x400, but the
+add-in clamps stream requests to its `max_fps` setting. The add-in default is
+**10 fps**, so Fast screen only exceeds 10 fps after raising the cap on the MPC:
+
+```sh
+ssh root@<mpc-ip>
+cd /data/mpc-addins/remote
+cp -p mpc_remote_addin.conf mpc_remote_addin.conf.bak
+sed -i 's/^max_fps=.*/max_fps=30/' mpc_remote_addin.conf
+```
+
+Then restart the MPC so the add-in reloads the file (updating/reinstalling the
+add-in can reset it to 10). The app cannot change this file itself. Full
+1280x800 remains limited to about 8-9 fps regardless of the cap.
+
+### Requirements
+
+- Windows 10/11 x64.
+- Root SSH access to the MPC and the free **mpc-addin-remote** add-in running
+  on `127.0.0.1:6720`.
+- Full-resolution screen streaming needs Pillow (bundled in the standalone exe).
+
+MIT-licensed source; not affiliated with or endorsed by Akai Professional /
+inMusic. See `README.md`, `LICENSE` and `THIRD_PARTY.txt`.
