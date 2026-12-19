@@ -318,7 +318,7 @@ class DiscoveryAndAddinTests(unittest.TestCase):
         app.screen_fast = False
         self.assertEqual(m.App._screen_stream_params(app), (0 if m.HAVE_PIL else 1, 8))
         app.screen_fast = True
-        self.assertEqual(m.App._screen_stream_params(app), (1, 10))
+        self.assertEqual(m.App._screen_stream_params(app), (1, 30))
 
     def test_link_audio_pick_channel(self):
         pick = m.LinkAudioReceiver.pick_channel

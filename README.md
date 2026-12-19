@@ -118,11 +118,13 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
 - Responsive toolbar: on windows narrower than ~1050 px the toolbar buttons wrap
   onto a second row so OBS, Full screen, Expand/Contract, Big screen, All buttons,
   Q-Link modes, Settings and Diagnostics all stay visible.
-- **Fast live screen (Settings ? Live screen):** off by default, streams 1280x800
+- **Fast live screen (Settings > Live screen):** off by default, streams 1280x800
   at 8 fps. Ticking *Fast screen (640x400, lower latency)* switches immediately to
-  the addin's half-resolution stream at up to 10 fps, cutting per-frame PNG time and
-  data (measured raw stream change latency drops from ~0.77-0.87 s to ~0.35-0.57 s
-  median ~0.47 s). Saved as `screen_fast` in config.json.
+  the addin's half-resolution stream and requests 30 fps. The addin clamps requests
+  to its own `max_fps` (default 10; set `max_fps=30` in `mpc_remote_addin.conf` and
+  restart MPC to unlock the extra rate; the MPC sustains about 30 fps at 640x400,
+  while full 1280x800 tops out around 8-9 fps regardless). Saved as `screen_fast`
+  in config.json.
 - **Redesigned windows:** Settings, OBS output, Diagnostics, the MPC address
   chooser, All buttons and Q-Link modes share card sections, rounded buttons with
   hover/pressed states, custom checkboxes and dark scrollbars. Settings scrolls when

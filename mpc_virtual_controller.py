@@ -3621,7 +3621,7 @@ class App:
     def _screen_stream_params(self):
         fast = bool(getattr(self, "screen_fast", False))
         half = 1 if (fast or not HAVE_PIL) else 0
-        fps = 10 if fast else 8
+        fps = 30 if fast else 8
         return half, fps
 
     def _close_screen_stream(self):
@@ -5539,7 +5539,7 @@ class App:
 
         RoundCheck(body, "Fast screen (640x400, lower latency)", screen_fast_var,
                    screen_fast_changed, bg=CARD_BG).pack(anchor="w", pady=(0, 2))
-        tk.Label(body, text="Streams half-resolution frames (640x400 at up to 10 fps) instead of full 1280x800, "
+        tk.Label(body, text="Streams half-resolution frames (640x400 at up to 30 fps) instead of full 1280x800, "
                             "cutting MPC PNG time and network traffic. Takes effect immediately.",
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                  font=("Segoe UI", 8)).pack(anchor="w")
