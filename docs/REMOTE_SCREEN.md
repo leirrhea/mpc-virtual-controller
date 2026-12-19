@@ -1,0 +1,63 @@
+# MPC screen sharing (Remote Screen) and recording
+
+## `--screen akai`
+
+```
+python mpc_virtual_controller.py --host <mpc-address> --screen akai
+```
+
+takes the picture, touch and audio from the MPC's own screen sharing instead of the add-in's screen
+stream. Buttons, pads, knobs and LEDs still go through the add-in as before. Works with any panel.
+
+- On the MPC (MPC OS 3.10.1 or later): Preferences > Enhancements > Enable Enhancements and
+  **Remote Screen**; **Share Audio** for sound. The MPC shows its password when Remote Screen is
+  switched on.
+- **Network:** this is a **direct TCP connection to port 7447 on the MPC**, outside the SSH tunnel.
+  The login is a challenge-response (PBKDF2 + HMAC, the password itself is not sent) and the MPC
+  proves it knows the password too, but the picture, touches and audio are **not encrypted**. Use it
+  on a network you trust.
+- **Password:** asked for at start. Saving it is **opt-in**: the app asks "Remember this Remote Screen
+  password on this computer?" (default No). If you say yes it is stored **as plain text** in
+  `config.json` next to the app, under `rscreen_passwords`; delete that entry to forget it.
+- If the MPC refuses the password, the app does not retry with it (the MPC delays repeated attempts):
+  it asks for the password again, or stops screen sharing if you cancel. Dropped connections (MPC
+  restart, Wi-Fi) are retried every 5 s.
+- One viewer at a time: while the app is connected, Akai's Remote Screen Viewer cannot connect to
+  that MPC, and the reverse.
+- `--screen` applies to that launch only; it is not saved as a default.
+
+The protocol is documented in Akai's MPC SDK (features/protocols/screen-sharing, MIT); `rscreen.py`
+implements version 2: Raw, Solid, LZ4, Zstd and JPEG rectangles (Zstd and fast LZ4 when the optional
+`zstandard` / `lz4` packages are installed; a built-in LZ4 decoder otherwise), lossless or PCM audio,
+keep-alive, the server's quality level and round-trip time.
+
+### Audio
+
+The screen-sharing audio is offered with the same interface as the Link Audio receiver
+(`rscreen.RemoteScreenAudio`), so desktop playback, the output picker (waveOut / ASIO), the toolbar audio
+badge and the OBS page's audio all work with it unchanged. In `--screen akai` mode it replaces Link
+Audio as the source.
+
+## Record
+
+The toolbar's **Record** button writes an MP4 of the app window to `Videos\MPC Virtual Controller\`:
+the frames come from the same window capture as the OBS controller view (so it shows exactly what the
+window shows: panel, live screen, LEDs, click trails), at 25 fps in real time, with the current audio
+source (Link Audio, or the MPC's audio in `--screen akai` mode). It needs **ffmpeg** on the PATH
+(`winget install ffmpeg` or `scoop install ffmpeg`) and Windows.
+
+Stopping writes the file in the background (ffmpeg finalising takes a few seconds); closing the app
+while recording finishes the file first, without blocking the window.
+
+## Tests
+
+- `tests/test_rscreen.py`: a session against a fake screen-sharing server (login proof both ways,
+  frames, acks, ping/pong, input), a refused password, the LZ4 decoder, Zstd, a lossless-audio round
+  trip against a reference encoder (all predictor orders, raw channels, escape codes, real-time check),
+  and the audio records against the Link Audio record format.
+- `tests/test_recorder.py`: the recorder with a stand-in ffmpeg (frames in real time, audio muxed,
+  no audio, ffmpeg missing).
+- `tests/test_remote_screen_app.py`: touch routing, no reconnect after a refused password, a new
+  password after a refusal, closing while recording without blocking.
+- `tools/rscreen_shot.py <host> <out.png> [seconds] [--audio out.wav]`: screen sharing from the command
+  line (password in `MPC_RSCREEN_PASSWORD`).

@@ -171,6 +171,14 @@ Diagnostics shows the add-in's effective cap when `/info` reports `max_fps` and
 warns if it is below 30; older add-ins that do not report the field are shown as
 unknown/default (10 fps).
 
+## MPC screen sharing and recording
+
+`--screen akai` takes the picture, touch and audio from the MPC's own screen sharing (MPC OS 3.10.1+,
+Preferences > Enhancements > Remote Screen): a direct, unencrypted TCP connection to the MPC's port 7447,
+outside the SSH tunnel; saving its password is opt-in (plain text in `config.json`). The toolbar's
+**Record** button writes an MP4 of the window with the current audio (needs ffmpeg). See
+[docs/REMOTE_SCREEN.md](docs/REMOTE_SCREEN.md).
+
 ## Requirements
 
 - Windows 10/11 x64 (with built-in OpenSSH `ssh.exe` / `scp.exe` in PATH).

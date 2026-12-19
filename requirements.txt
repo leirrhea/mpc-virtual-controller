@@ -1,1 +1,3 @@
 Pillow>=10
+lz4>=4              # optional: faster screen-sharing frames (a built-in decoder is used otherwise)
+zstandard>=0.22     # optional: Zstd screen-sharing frames

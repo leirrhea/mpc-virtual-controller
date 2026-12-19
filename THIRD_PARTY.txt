@@ -7,6 +7,9 @@ Bundled in the executable (built with PyInstaller --onefile --windowed):
 - Pillow (HPND License)
 - PyInstaller bootloader (GPLv2 with the PyInstaller exception; this app is
   MIT-licensed, see LICENSE)
+- python-lz4 (BSD-3-Clause) with LZ4 (BSD-2-Clause) and python-zstandard
+  (BSD-3-Clause) with Zstandard (BSD) - screen-sharing frames, when installed in
+  the build environment (optional)
 - linkaudio-rx (GPL-2.0-or-later, separate executable built with the Ableton Link
   SDK; source and licence in third_party/linkaudio/) - Windows x64 receiver and an
   armv7 Linux receiver uploaded over SSH when LAN multicast cannot reach the PC.
@@ -29,6 +32,9 @@ Not bundled - required on the MPC or used as reference:
 - inmusic-software/mpc-sdk controller-mode MIDI maps/docs - source of the
   MPC One+ button notes and LED CC numbers in buttons.conf:
   https://github.com/inmusic-software/mpc-sdk
+- inmusic-software/mpc-sdk (MIT) screen-sharing protocol docs - basis of rscreen.py:
+  https://github.com/inmusic-software/mpc-sdk
+- ffmpeg - used for recordings if installed on the computer; not bundled.
 - Linux usbmon binary API (/dev/usbmon1) and USB-MIDI protocol.
 - Akai Professional / inMusic MPC OS: target platform only; no Akai software,
   DLLs, artwork or trademarks are included. "MPC" and "Akai" are their owners'
