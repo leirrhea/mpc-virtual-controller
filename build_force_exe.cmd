@@ -44,7 +44,11 @@ copy /Y "%~dp0config.json" "%~dp0release\dist\config.json" >nul 2>&1
 echo.
 echo Done. The program is here:
 echo   %~dp0release\dist\Force Virtual Controller.exe
-explorer "%~dp0release\dist"
+if not defined CI explorer "%~dp0release\dist"
+echo.
+if not defined CI pause
+exit /b 0
 :end
 echo.
-pause
+if not defined CI pause
+exit /b 1
