@@ -2361,6 +2361,9 @@ class App:
         self.audio = LinkAudioReceiver(remote_host=self.conn.host,
                                        remote_user=getattr(self.conn, "user", "root"))
         self.desktop_audio_enabled = bool(_cfg.get("audio", True))
+        self.screen_fast = bool(_cfg.get("screen_fast", False))
+        self._screen_gen = 0
+        self._screen_resp = None
         self.audio_player = DesktopAudioPlayer(self.audio)
         self._audio_badge_next = 0.0
         self._obs_capture_lock = threading.Lock()
@@ -3615,24 +3618,68 @@ class App:
                                          width=max(2, int(round(2.5 * sc))), tags=("latched",))
 
     # ------------------------------------------------------- screen stream
+    def _screen_stream_params(self):
+        fast = bool(getattr(self, "screen_fast", False))
+        half = 1 if (fast or not HAVE_PIL) else 0
+        fps = 10 if fast else 8
+        return half, fps
+
+    def _close_screen_stream(self):
+        resp = getattr(self, "_screen_resp", None)
+        if resp is None:
+            return
+        try:
+            sock = resp.fp.raw._sock
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+            sock.close()
+        except Exception:
+            pass
+        try:
+            resp.close()
+        except Exception:
+            pass
+
+    def set_screen_fast(self, enabled):
+        enabled = bool(enabled)
+        if enabled == getattr(self, "screen_fast", False):
+            return
+        self.screen_fast = enabled
+        c = load_config()
+        c["screen_fast"] = enabled
+        save_config(c)
+        self._screen_gen = getattr(self, "_screen_gen", 0) + 1
+        self._close_screen_stream()
+        self.set_status("Live screen: %s" % ("fast 640x400" if enabled else "full 1280x800"))
+
     def _screen_loop(self):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        half = 0 if HAVE_PIL else 1
         reported = False
         while not self._closing:
             port = self.conn.local_port
             if not port:
                 time.sleep(0.3)
                 continue
-            url = "http://127.0.0.1:%d/stream?half=%d&fps=8" % (port, half)
+            gen = getattr(self, "_screen_gen", 0)
+            half, fps = self._screen_stream_params()
+            url = "http://127.0.0.1:%d/stream?half=%d&fps=%d" % (port, half, fps)
+            resp = None
             try:
                 # No read timeout: /stream intentionally sends nothing while the screen is unchanged.
-                with opener.open(url, timeout=None) as resp:
-                    reported = False
+                resp = opener.open(url, timeout=None)
+                self._screen_resp = resp
+                if gen != getattr(self, "_screen_gen", 0):
+                    raise EOFError("screen mode changed")
+                reported = False
+                with resp:
                     while not self._closing:
                         line = resp.readline()
                         if not line:
                             raise EOFError("screen stream closed")
+                        if gen != getattr(self, "_screen_gen", 0):
+                            raise EOFError("screen mode changed")
                         if not line.lower().startswith(b"content-length:"):
                             continue
                         try:
@@ -3653,14 +3700,28 @@ class App:
                         data = resp.read(length)
                         if len(data) != length:
                             raise EOFError("short screen frame")
+                        if gen != getattr(self, "_screen_gen", 0):
+                            raise EOFError("screen mode changed")
                         self._accept_screen_frame(data)
             except Exception as e:
                 if self._closing:
                     break
+                if gen != getattr(self, "_screen_gen", 0):
+                    if resp is not None:
+                        try:
+                            resp.close()
+                        except Exception:
+                            pass
+                    if self._screen_resp is resp:
+                        self._screen_resp = None
+                    continue
                 if not reported:
                     reported = True
                     self.post(lambda e=e: self.set_status("Screen stream: %s (retrying)" % e, error=True))
                 time.sleep(1.0)
+            finally:
+                if resp is not None and self._screen_resp is resp:
+                    self._screen_resp = None
 
     def _accept_screen_frame(self, data):
         if not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) < 24:
@@ -5469,6 +5530,20 @@ class App:
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                  font=("Segoe UI", 8)).pack(anchor="w")
 
+        # ---- Live screen card
+        card, body = _ui_card(cards_parent, "Live screen", {"fill": "x", "padx": 18, "pady": (0, 10)})
+        screen_fast_var = tk.BooleanVar(value=bool(getattr(self, "screen_fast", False)))
+
+        def screen_fast_changed():
+            self.set_screen_fast(bool(screen_fast_var.get()))
+
+        RoundCheck(body, "Fast screen (640x400, lower latency)", screen_fast_var,
+                   screen_fast_changed, bg=CARD_BG).pack(anchor="w", pady=(0, 2))
+        tk.Label(body, text="Streams half-resolution frames (640x400 at up to 10 fps) instead of full 1280x800, "
+                            "cutting MPC PNG time and network traffic. Takes effect immediately.",
+                 bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
+                 font=("Segoe UI", 8)).pack(anchor="w")
+
         # ---- Panel skin card
         card, body = _ui_card(cards_parent, "Panel skin", {"fill": "x", "padx": 18, "pady": (0, 10)})
         skin_var = tk.StringVar(value=self.skin_key)
@@ -5626,6 +5701,7 @@ class App:
             c["trail_controls"] = self.trail_controls
             c["trail_hardware"] = self.trail_hardware
             c["trail_sync"] = getattr(self, "trail_sync", True)
+            c["screen_fast"] = bool(getattr(self, "screen_fast", False))
             c["trail_color_screen"] = self.trail_colors["screen"]
             c["trail_color_controls"] = self.trail_colors["controls"]
             c["trail_color_hardware"] = self.trail_colors["hardware"]

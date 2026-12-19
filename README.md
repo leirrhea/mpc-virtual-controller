@@ -118,6 +118,11 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
 - Responsive toolbar: on windows narrower than ~1050 px the toolbar buttons wrap
   onto a second row so OBS, Full screen, Expand/Contract, Big screen, All buttons,
   Q-Link modes, Settings and Diagnostics all stay visible.
+- **Fast live screen (Settings ? Live screen):** off by default, streams 1280x800
+  at 8 fps. Ticking *Fast screen (640x400, lower latency)* switches immediately to
+  the addin's half-resolution stream at up to 10 fps, cutting per-frame PNG time and
+  data (measured raw stream change latency drops from ~0.77-0.87 s to ~0.35-0.57 s
+  median ~0.47 s). Saved as `screen_fast` in config.json.
 - **Redesigned windows:** Settings, OBS output, Diagnostics, the MPC address
   chooser, All buttons and Q-Link modes share card sections, rounded buttons with
   hover/pressed states, custom checkboxes and dark scrollbars. Settings scrolls when
@@ -189,7 +194,7 @@ Covers the usbmon binary/hex USB-MIDI parser (multi-pad 64-byte URBs, split SysE
 bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the button
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
-button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling and expander button labels. 40 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode and expander button labels. 41 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).

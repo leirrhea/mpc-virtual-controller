@@ -313,6 +313,13 @@ class DiscoveryAndAddinTests(unittest.TestCase):
         self.assertIn("colorblind", m.SKINS)
         self.assertIn("colorblind", m.SKIN_ORDER)
 
+    def test_screen_stream_params_fast_mode(self):
+        app = DummyApp()
+        app.screen_fast = False
+        self.assertEqual(m.App._screen_stream_params(app), (0 if m.HAVE_PIL else 1, 8))
+        app.screen_fast = True
+        self.assertEqual(m.App._screen_stream_params(app), (1, 10))
+
     def test_link_audio_pick_channel(self):
         pick = m.LinkAudioReceiver.pick_channel
         self.assertEqual(pick([("a", "Other", "Main"), ("b", "Akai MPC", "MPC Main")]), "b")
