@@ -652,6 +652,7 @@ class App:
     TOUCH_NAMES = TOUCH_NAMES
     SKIN_KEY = "skin"                 # config.json key of this panel's skin
     DEFAULT_SKIN = "red"
+    SCREEN_RESAMPLE = None            # None = Lanczos; a panel with a fast picture source may pick a quicker filter
     DIAL_PRESS = "CURSOR-CENTRE"      # sent when the data dial is clicked without turning (None = nothing)
 
     def __init__(self, root, conn, info, buttons, knobs, meta):
@@ -1793,7 +1794,7 @@ class App:
         w = max(1, int(round(self.screen_rect[2] * self._scale)))
         h = max(1, int(round(self.screen_rect[3] * self._scale)))
         im = self._last_frame_pil
-        small = im.resize((w, h), _LANCZOS) if im.size != (w, h) else im
+        small = im.resize((w, h), self.SCREEN_RESAMPLE or _LANCZOS) if im.size != (w, h) else im
         self._screen_photo = ImageTk.PhotoImage(small)
         self._update_screen_item()
 

@@ -10,10 +10,12 @@ What the Force sends to its panel is read with usbmon on the Force's own USB bus
 """
 import os
 import subprocess
+import threading
 import time
 import tkinter as tk
 from tkinter import messagebox
 
+import akai_screen
 import force_layout as FL
 import mpc_virtual_controller as m
 from mpc_virtual_controller import App, HAVE_PIL, _LANCZOS, SSH_OPTS, _no_window
@@ -157,6 +159,11 @@ class ForceApp(App):
     DEFAULT_SKIN = "black"            # the Force's own dark faceplate
 
     def __init__(self, *a, **kw):
+        self._rs = None                   # akai_screen.RemoteScreen while the Akai picture is in use
+        self._rs_password = None
+        self._rs_answer = threading.Event()
+        self._rs_frame = None
+        self._rs_pending = False
         super().__init__(*a, **kw)
         self.root.title("%s - Force" % m.APP_NAME)
         self.root.after(600, self._check_profile)
@@ -288,6 +295,113 @@ class ForceApp(App):
             self.set_status("Force profile not uploaded: only the addin's built-in Force buttons work", error=True)
             return
         self.upload_profile()
+
+    # ------------------------------------------------------------- picture: Akai Remote Screen
+    def _screen_loop(self):
+        """Take the picture from Akai's Remote Screen (port 7447: only what changed is sent, so it is far
+        quicker than the add-in's whole-frame PNGs). Falls back to the add-in's picture when the Force has
+        no Remote Screen, the password is not given, or config.json has "force_screen": "addin"."""
+        cfg = m.load_config()
+        if cfg.get("force_screen", "akai") != "akai":
+            return super()._screen_loop()
+        self._rs_password = os.environ.get("MPC_SCREEN_PASSWORD") or cfg.get("force_screen_password") or ""
+        failures = 0
+        while not self._closing:
+            rs = akai_screen.RemoteScreen(self.conn.host, self._rs_password, on_frame=self._rs_on_frame,
+                                          on_init=self._rs_on_init)
+            try:
+                rs.connect()
+                self._rs = rs
+                failures = 0
+                rs.run()
+            except akai_screen.PasswordNeeded:
+                if not self._rs_ask_password("The Force's Remote Screen asks for its password."):
+                    break
+                continue
+            except akai_screen.AuthRefused as e:
+                self._rs_password = ""
+                if not self._rs_ask_password("The Force refused the Remote Screen password (%s)." % e):
+                    break
+                time.sleep(2.0)
+                continue
+            except Exception as e:
+                failures += 1
+                if self._closing:
+                    return
+                self.post(lambda e=e: self.set_status("Akai Remote Screen: %s" % e, error=True))
+                if failures >= 3:
+                    break
+                time.sleep(2.0)
+            finally:
+                self._rs = None
+                rs.close()
+        if not self._closing:
+            self.post(lambda: self.set_status("Picture: the add-in's stream (Akai Remote Screen not in use)"))
+            super()._screen_loop()
+
+    def _rs_ask_password(self, why):
+        """Ask on the Tk thread; the screen thread waits. False = the user cancelled."""
+        self._rs_answer.clear()
+        self.post(lambda: self._rs_password_dialog(why))
+        while not self._rs_answer.wait(0.5):
+            if self._closing:
+                return False
+        return bool(self._rs_password)
+
+    def _rs_password_dialog(self, why):
+        w = tk.Toplevel(self.root)
+        w.title("Remote Screen password")
+        w.configure(bg=m.BG)
+        w.transient(self.root)
+        tk.Label(w, text=why + "\nIt is the password you use in the MPC Remote Screen Viewer.", bg=m.BG, fg=m.FG,
+                 justify=tk.LEFT, font=("Segoe UI", 10)).pack(anchor="w", padx=14, pady=(14, 6))
+        var = tk.StringVar()
+        ent = tk.Entry(w, textvariable=var, show="*", width=30, font=("Segoe UI", 10))
+        ent.pack(anchor="w", padx=14)
+        keep = tk.IntVar(value=0)
+        tk.Checkbutton(w, text="Remember it on this PC (saved as plain text in config.json)", variable=keep,
+                       bg=m.BG, fg=m.FG, selectcolor="#333333", activebackground=m.BG, activeforeground=m.FG,
+                       font=("Segoe UI", 9)).pack(anchor="w", padx=12, pady=(6, 0))
+        tk.Label(w, text="Cancel uses the add-in's slower picture instead.", bg=m.BG, fg=m.DIM,
+                 font=("Segoe UI", 8)).pack(anchor="w", padx=14, pady=(4, 0))
+
+        def done(ok):
+            self._rs_password = var.get() if ok else ""
+            if ok and keep.get() and self._rs_password:
+                c = m.load_config()
+                c["force_screen_password"] = self._rs_password
+                m.save_config(c)
+            try:
+                w.destroy()
+            except Exception:
+                pass
+            self._rs_answer.set()
+
+        row = tk.Frame(w, bg=m.BG)
+        row.pack(anchor="e", padx=14, pady=12)
+        tk.Button(row, text="OK", width=8, command=lambda: done(True)).pack(side=tk.LEFT, padx=4)
+        tk.Button(row, text="Cancel", width=8, command=lambda: done(False)).pack(side=tk.LEFT)
+        ent.bind("<Return>", lambda e: done(True))
+        w.protocol("WM_DELETE_WINDOW", lambda: done(False))
+        ent.focus_set()
+
+    def _rs_on_init(self, width, height, name, caps):
+        self.post(lambda: self.set_status("Picture: Akai Remote Screen (%d x %d)" % (width, height)))
+
+    def _rs_on_frame(self, im):
+        self._rs_frame = im
+        if not self._rs_pending:          # one redraw queued at a time: a busy window skips frames, no backlog
+            self._rs_pending = True
+            self.post(self._rs_apply)
+
+    def _rs_apply(self):
+        self._rs_pending = False
+        im = self._rs_frame
+        if im is None or self._closing:
+            return
+        self._last_frame_pil = im
+        self._update_screen_photo()
+        self._update_big_screen(im)
 
     # ------------------------------------------------------------- colours / state files
     def _load_pad_colors(self):

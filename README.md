@@ -70,6 +70,11 @@ on the command line too).
 - First start: the app offers to copy `buttons_force.conf` to the Force as the
   add-in's `buttons.conf` (the add-in only knows about 20 Force buttons by itself).
   Diagnostics > Upload buttons profile does the same later.
+- Picture: taken from Akai's own Remote Screen (port 7447, protocol from the mpc-sdk
+  screen-sharing docs) when the Force has it; only what changed is sent, so it is much
+  quicker than the add-in's PNG stream. It asks for the Remote Screen password. Without
+  Remote Screen (or with `"force_screen": "addin"` in config.json) it uses the add-in's
+  picture. Touch always goes through the add-in.
 - Crossfader: needs an mpc-addin-remote with the `/cc` route (absolute controller,
   CC 0x20). Without it the app says so and everything else works.
 - Master volume is an analogue knob on the Force: it is drawn but cannot be turned
