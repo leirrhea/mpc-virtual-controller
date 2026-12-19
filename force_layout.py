@@ -41,11 +41,12 @@ def build(mode="square"):
     else:
         mode = "square"
         o = 20 - 145 * 1.6
-        blocks = {"L": (1.6, o, o), "R": (1.6, o, o), "P": (1.6, o, o)}
+        # The two upper control blocks sit a little further out than on the hardware, which leaves room for a
+        # larger screen between them (the screen is what has to stay readable).
+        blocks = {"L": (1.6, o - 33, o), "R": (1.6, o + 35, o), "P": (1.6, o, o)}
         design = (int((1015 - 145) * 1.6 + 40), int((1090 - 145) * 1.6 + 40))
-        sx = 362 * 1.6 + o
-        sw = (796 - 362) * 1.6
-        screen = (sx, 198 * 1.6 + o, sw, sw / 1.6)
+        sx, sw = 321.0, 781.0
+        screen = (sx, 92.0, sw, sw / 1.6)
         slope_ref = (145, 503, 1015, 572)
 
     def R(blk, x0, y0, x1, y1):
