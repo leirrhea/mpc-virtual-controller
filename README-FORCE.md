@@ -5,6 +5,10 @@ Windows PC, with the Force's own screen live in the middle. Everything you click
 the Force as if you had pressed it on the hardware, and the Force's lights, pad colours
 and knob displays come back to the panel.
 
+**Status: fully tested on a real Akai Force** (MPC OS 3.9.1 with MockbaMod), December 2026:
+every button, pad, Q-Link, the data dial, the crossfader, NAVIGATE and the arrows, the lights and the
+screen.
+
 Unofficial; not affiliated with or endorsed by Akai Professional / inMusic.
 
 ## What you need
@@ -19,6 +23,19 @@ Unofficial; not affiliated with or endorsed by Akai Professional / inMusic.
   password. Without it the app falls back to the add-in's picture, which is slower.
 
 ## Start
+
+### With the program (no windows besides the panel)
+
+Double-click **`Force Virtual Controller.exe`**. It does everything the start file below does:
+copies and starts the add-in on the Force, opens the panel, and stops the add-in again when you
+close the panel. The first time, it asks for the Force address and saves it in `config.json` next
+to the program.
+
+To make the program from this folder: double-click **`build_force_exe.cmd`** (it installs
+PyInstaller if missing). The program appears in `release\dist\`. It holds everything it needs,
+so you can copy it anywhere.
+
+### With the start file
 
 1. Double-click **`START-FORCE-CONTROLLER.bat`**.
 2. The first time, it asks for your **Force address** (its IP on your network). It is saved
@@ -102,7 +119,9 @@ Click **Expander** again to go back. The app remembers the last layout.
 
 | File | What it is |
 |---|---|
-| `START-FORCE-CONTROLLER.bat` | starts the add-in on the Force and the panel |
+| `Force Virtual Controller.exe` | the program: starts the add-in on the Force and the panel |
+| `force_launcher.py`, `build_force_exe.cmd` | its source and the script that makes it |
+| `START-FORCE-CONTROLLER.bat` | starts the add-in on the Force and the panel (without the program) |
 | `force_panel.py`, `force_layout.py`, `force_font5x7.py` | the Force panel |
 | `akai_screen.py` | reads Akai's Remote Screen picture |
 | `buttons_force.conf` | every Force button, pad and Q-Link with its MIDI number |
