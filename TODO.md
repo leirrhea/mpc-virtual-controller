@@ -52,16 +52,13 @@ mode and OBS paths still work.
 
 ## Follow-ups before the next release
 
-- README: the early "Pads" bullet still says pad colours are normalised to full
-  brightness; later text and code preserve dim/bright LED levels. Fix the stale
-  bullet.
-- README known limitations still says the screen stream costs about 2.5% of one
-  MPC core; replace with the measured figures (~0.6-0.76 core depending on mode,
-  see above).
-- Fast screen needs `max_fps` >= 30 in `mpc_remote_addin.conf` (read only when the
-  add-in starts, so an MPC restart is required). The app does not detect or warn
-  when the add-in is still capped lower (e.g. after reinstalling the add-in
-  resets it to default 10); consider a diagnostics check or status note.
+- Upstream (`mpc-addin-remote`): expose `max_fps` in `/info` so clients can see the
+  effective stream cap (tiny change in `src/remote.c` `serve_info`); also ask the
+  maintainer about the default cap of 10 and whether a different default or docs
+  note makes sense for half-res screen streaming.
+- App Diagnostics: once `/info` reports `max_fps`, flag a lower cap (e.g. 10 when
+  Fast screen requests 30) with a hint to raise `max_fps` and restart MPC. Keep the
+  README how-to in sync. The app also cannot edit the MPC config itself yet.
 - Add small unit/integration coverage for `_screen_loop` stream reconnect and
   mode switching (currently only `_screen_stream_params` is unit-tested).
 

@@ -45,8 +45,9 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   glossy lit caps with a glow; values: 0 off, 1 first colour dim, 2 second colour
   dim, 3 first colour full (white), 4 second colour full (red); pad-bank A/B/C/D
   show red with the active bank brighter.
-- Pads: live pad RGB colours from the MPC pad-colour SysEx, normalised to full
-  brightness regardless of the MPC's LED brightness setting.
+- Pads: live pad RGB colours from the MPC pad-colour SysEx, preserving the MPC's
+  dim/bright LED levels so dim pads stay visibly dimmer than bright note flashes
+  (see *Pad LED updates* below).
 - Q-Link bank LEDs follow hardware Q-LINK presses (usbmon) and the plugin page's
   orange Q-Link highlight.
 - **First-run MPC discovery:** the first-run dialog scans the local /24 network(s)
@@ -123,8 +124,11 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   the addin's half-resolution stream and requests 30 fps. The addin clamps requests
   to its own `max_fps` (default 10; set `max_fps=30` in `mpc_remote_addin.conf` and
   restart MPC to unlock the extra rate; the MPC sustains about 30 fps at 640x400,
-  while full 1280x800 tops out around 8-9 fps regardless). Saved as `screen_fast`
-  in config.json.
+  while full 1280x800 tops out around 8-9 fps regardless). On a test MPC One+,
+  screen-change latency in the app was ~0.3 s in Fast 30 fps mode versus ~0.7 s at
+  full resolution. Saved as `screen_fast` in config.json. See
+  [Raising the add-in stream cap](#raising-the-add-in-stream-cap) for the one-time
+  MPC config edit and what happens after an add-in update.
 - **Redesigned windows:** Settings, OBS output, Diagnostics, the MPC address
   chooser, All buttons and Q-Link modes share card sections, rounded buttons with
   hover/pressed states, custom checkboxes and dark scrollbars. Settings scrolls when
@@ -133,6 +137,26 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
 - Settings (host address, skin, click trail options), Diagnostics (health report,
   button capture, profile upload), full button list and Q-Link modes windows.
 - Standalone Windows exe (bundles Python/Tkinter/Pillow); no console window.
+
+## Raising the add-in stream cap
+
+`max_fps` is an **mpc-addin-remote** setting on the MPC, not an app setting. Its
+default is 10 fps; Fast screen asks for 30 fps but the add-in clamps the request
+to `max_fps` and reads the file only when it starts. To raise it (once per
+install; an add-in update/reinstall can reset it):
+
+```sh
+ssh root@<mpc-ip>
+cd /data/mpc-addins/remote             # add-in folder used by the standard install
+cp -p mpc_remote_addin.conf mpc_remote_addin.conf.bak
+sed -i 's/^max_fps=.*/max_fps=30/' mpc_remote_addin.conf
+```
+
+Then restart the MPC (power-cycle it, or restart the MPC app) so the add-in
+reloads the file. `max_fps` accepts 1-60; 30 is the practical setting for
+640x400 because the MPC's PNG stream tops out around 30 fps. Full 1280x800
+stays around 8-9 fps whatever the cap. The app cannot change or detect this cap
+yet; if the cap is still 10, Fast screen simply runs at 10 fps.
 
 ## Requirements
 
@@ -242,5 +266,8 @@ See `THIRD_PARTY.txt` and `LICENSE` (MIT).
   for Link Audio multicast; without it the OBS page is silent.
 - First-run discovery scans the PC's local /24 networks; if the MPC is routed through
   another subnet/VPN, type its address manually (or pass `--host`).
-- The screen stream costs about 2.5% of one MPC CPU core while the window is open
-  (the collector daemon idles near 0%).
+- The live screen stream is the main CPU cost on the MPC: on a test MPC One+ the
+  add-in's capture/PNG stream used about 0.73-0.76 of one MPC core at full
+  1280x800 / 8 fps and about 0.62-0.65 core at 640x400 / 30 fps (the collector
+  daemon idles near 0%). On the PC the app used about 0.5-0.6 of one core while
+  showing Fast 30 fps.
