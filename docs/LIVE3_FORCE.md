@@ -26,6 +26,9 @@ the link dot follows real reachability: a failed request turns it red, and a bac
 every couple of seconds turns it green again when the add-in answers (an HTTP error from an older
 add-in without `/info` still counts as answering).
 
+Both panels have a single layout: the toolbar `Expand` button (MPC One's wide layout)
+is hidden for Live III and Force, and a saved `layout: wide` is ignored for them.
+
 ## How the panels are made
 
 Upstream draws the MPC One from coordinates measured by hand on Akai's top-panel diagram. The new

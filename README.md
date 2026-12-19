@@ -129,7 +129,7 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   The app cannot tell a human mouse click from an automated click at
   OS level; the screen/panel split is by zone.
 - Responsive toolbar: on windows narrower than ~1050 px the toolbar buttons wrap
-  onto a second row so OBS, Full screen, Expand/Contract, Big screen, All buttons,
+  onto a second row so OBS, Full screen, Expand/Contract (MPC One only), Big screen, All buttons,
   Q-Link modes, Settings and Diagnostics all stay visible.
 - **Fast live screen (Settings > Live screen):** off by default, streams 1280x800
   at 8 fps. Ticking *Fast screen (640x400, lower latency)* switches immediately to
@@ -211,7 +211,8 @@ the touch strip need mpc-addin-remote with the routes from jacob-sabella/mpc-add
    `--version` prints the version; `MPC_HOST` / `MPC_SSH_USER` env vars also work.
 4. Toolbar: `Settings` (MPC address, audio, panel skins), `Diagnostics`,
    `Q-Link modes`, `Macros`, `All buttons`, `Big screen` (hidden while Fast screen
-   is enabled), `Expand: Off` / `Expand: On` (lit when the wide layout is active),
+   is enabled), `Expand: Off` / `Expand: On` (lit when the wide layout is active;
+   hidden on the MPC Live III and Force panels, which have a single size),
    `Full screen`, `OBS`.
 
 State files created next to the exe (delete to reset): `config.json`,
@@ -247,8 +248,8 @@ Covers the usbmon binary/hex USB-MIDI parser (multi-pad 64-byte URBs, split SysE
 bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the button
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
-button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode, screen-cap Diagnostics warning, live screen-loop mode switching/reconnect, Link Audio relay auto-reconnect, waveOut/ASIO device selection, expander button state and Fast-screen toolbar visibility, audio backlog trimming, Live III/Force
-device layouts/profiles/light maps and direct-mode connection liveness. 65 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode, screen-cap Diagnostics warning, live screen-loop mode switching/reconnect, Link Audio relay auto-reconnect, waveOut/ASIO device selection, expander button state/visibility and Fast-screen toolbar visibility, audio backlog trimming, Live III/Force
+device layouts/profiles/light maps and direct-mode connection liveness. 67 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).

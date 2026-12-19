@@ -1135,6 +1135,55 @@ class AudioAndToolbarTests(unittest.TestCase):
         self.assertEqual(len(app.big_screen_btn.calls), n)
 
 
+class DeviceToolbarTests(unittest.TestCase):
+    class FakeButton:
+        def __init__(self, manager="pack"):
+            self.manager = manager
+            self.calls = []
+
+        def winfo_manager(self):
+            return self.manager
+
+        def pack(self, **kw):
+            self.manager = "pack"
+            self.calls.append(kw)
+
+        def pack_forget(self):
+            self.manager = ""
+            self.calls.append("forget")
+
+    def test_expander_hidden_for_live3_and_force(self):
+        app = DummyApp()
+        app.model = "live3"
+        app.expander_btn = self.FakeButton("pack")
+        m.App._sync_expander_button(app)
+        self.assertEqual(app.expander_btn.manager, "")
+        app.model = "force"
+        m.App._sync_expander_button(app)
+        self.assertEqual(app.expander_btn.manager, "")
+        # back on MPC One: restored right after Full screen
+        app.model = "one"
+        fs = object()
+        app._fullscreen_btn = fs
+        m.App._sync_expander_button(app)
+        self.assertEqual(app.expander_btn.manager, "pack")
+        self.assertIs(app.expander_btn.calls[-1].get("after"), fs)
+
+    def test_big_screen_follows_fullscreen_when_expander_hidden(self):
+        app = DummyApp()
+        app.model = "live3"
+        app.expander_btn = self.FakeButton("")
+        app._fullscreen_btn = object()
+        app.big_screen_btn = self.FakeButton("")
+        app.screen_fast = False
+        m.App._sync_big_screen_button(app)
+        self.assertEqual(app.big_screen_btn.manager, "pack")
+        self.assertIs(app.big_screen_btn.calls[-1].get("after"), app._fullscreen_btn)
+        app.screen_fast = True
+        m.App._sync_big_screen_button(app)
+        self.assertEqual(app.big_screen_btn.manager, "")
+
+
 class DirectConnectionTests(unittest.TestCase):
     class FakeOpener:
         def __init__(self):

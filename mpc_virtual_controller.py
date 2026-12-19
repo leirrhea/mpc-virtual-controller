@@ -2926,7 +2926,9 @@ class App:
         _cfg = load_config()
         self.skin_key = _cfg.get("skin") if _cfg.get("skin") in SKINS else "red"
         self.skin = SKINS[self.skin_key]
-        self.layout_mode = _cfg.get("layout") if _cfg.get("layout") in ("square", "wide") else "square"
+        # The wide ("Expand") layout is the MPC One panel only; Live III/Force have one panel size.
+        self.layout_mode = (_cfg.get("layout") if _cfg.get("layout") in ("square", "wide") else "square") \
+            if getattr(self, "model", "one") == "one" else "square"
         self.trail_enabled = bool(_cfg.get("trail", False))
         self.trail_screen = bool(_cfg.get("trail_screen", True))
         self.trail_controls = bool(_cfg.get("trail_controls", True))
@@ -3492,6 +3494,7 @@ class App:
         self.tb_hint.pack(side=tk.RIGHT, padx=10)
         self.expander_btn = None
         self.big_screen_btn = None
+        self._fullscreen_btn = None
         for text, cmd in (("OBS", self.open_obs),
                           ("Full screen", self.toggle_fullscreen),
                           ("Expand: Off", self.toggle_expander),
@@ -3507,8 +3510,11 @@ class App:
             else:
                 btn = ToolbarButton(self.tb_buttons, text, cmd, accent=(text == "OBS"))
                 btn.pack(side=tk.LEFT, padx=2, pady=4)
-                if text == "Big screen":
+                if text == "Full screen":
+                    self._fullscreen_btn = btn
+                elif text == "Big screen":
                     self.big_screen_btn = btn
+        self._sync_expander_button()
         self._sync_expander_label()
         self._sync_big_screen_button()
         self._toolbar_compact = None
@@ -3517,6 +3523,24 @@ class App:
         self._apply_toolbar_layout(initial_compact)
         self._toolbar_compact = initial_compact
         self.root.after(50, self._toolbar_check_compact)
+
+    def _sync_expander_button(self):
+        btn = getattr(self, "expander_btn", None)
+        if btn is None:
+            return
+        want = getattr(self, "model", "one") == "one"
+        try:
+            managed = bool(btn.winfo_manager())
+            if want and not managed:
+                anchor = getattr(self, "_fullscreen_btn", None)
+                if anchor is not None:
+                    btn.pack(side=tk.LEFT, padx=2, pady=4, after=anchor)
+                else:
+                    btn.pack(side=tk.LEFT, padx=2, pady=4)
+            elif not want and managed:
+                btn.pack_forget()
+        except Exception:
+            pass
 
     def _sync_expander_label(self):
         try:
@@ -3536,7 +3560,23 @@ class App:
         try:
             managed = bool(btn.winfo_manager())
             if want and not managed:
-                btn.pack(side=tk.LEFT, padx=2, pady=4, after=self.expander_btn)
+                # Expand/Contract is MPC One only; Live III/Force have one panel size.
+                anchor = None
+                if getattr(self, "model", "one") == "one":
+                    exp = getattr(self, "expander_btn", None)
+                    if exp is not None:
+                        try:
+                            shown = bool(exp.winfo_manager())
+                        except Exception:
+                            shown = True        # dummy widget in tests
+                        if shown:
+                            anchor = exp
+                if anchor is None:
+                    anchor = getattr(self, "_fullscreen_btn", None)
+                if anchor is not None:
+                    btn.pack(side=tk.LEFT, padx=2, pady=4, after=anchor)
+                else:
+                    btn.pack(side=tk.LEFT, padx=2, pady=4)
             elif not want and managed:
                 btn.pack_forget()
         except Exception:
