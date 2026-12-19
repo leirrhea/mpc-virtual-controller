@@ -9,6 +9,7 @@ codecs this client can decode (raw, solid, JPEG).
 import hashlib
 import hmac
 import os
+import select
 import socket
 import struct
 import threading
@@ -90,6 +91,7 @@ def quant_lut(q):
 
 class RemoteScreen:
     """One connection. run() blocks until the connection ends (raises on errors)."""
+    SETTLE_S = 0.35
 
     def __init__(self, host, password="", port=PORT, on_frame=None, on_init=None):
         self.host, self.port, self.password = host, port, password or ""
@@ -167,13 +169,26 @@ class RemoteScreen:
     def run(self):
         """Receive until the connection ends."""
         self.sock.settimeout(20.0)                    # the server pings after 5 s of silence
+        settle = False                                # partial updates arrived since the last whole picture
+        idle_since = None
         while not self._closing:
+            # Seen on a Force (Remote Screen 3.10.1 run on MPC 3.9.1): after partial updates some tiles keep old
+            # content. Once the picture has been still for a moment, ask for the whole screen once.
+            if settle:
+                ready, _, _ = select.select([self.sock], [], [], self.SETTLE_S)
+                if not ready:
+                    settle = False
+                    self._send(REFRESH)
+                    idle_since = True
+                    continue
             mtype, p = self._recv_msg()
             if mtype == SERVER_INIT:
                 self._server_init(p)
             elif mtype == FRAME_UPDATE and self.frame is not None:
                 seq = self._frame_update(p)
                 self._send(FRAME_ACK, struct.pack("<I", seq))
+                settle = not idle_since               # the answer to our own refresh does not ask for another
+                idle_since = None
                 if self.on_frame:
                     self.on_frame(self.upright())
             elif mtype == PING:

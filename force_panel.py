@@ -175,10 +175,10 @@ class ForceApp(App):
 
     def _window_size(self, sw, sh):
         if getattr(self, "layout_mode", "square") == "wide":
-            w = min(1900, sw - 40)
-            return w, min(int(w * 840 / 2762.0) + 80, sh - 90)
+            w = min(2602 + 20, sw - 40)
+            return w, min(int(w * 860 / 2602.0) + 80, sh - 90)
         lay = FL.build("square")
-        h = min(1100, sh - 70)
+        h = min(lay.DESIGN_H + 70, sh - 70)
         w = int(h * lay.DESIGN_W / lay.DESIGN_H) + 20
         return min(w, sw - 40), h
 

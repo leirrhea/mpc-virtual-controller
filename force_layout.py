@@ -30,11 +30,13 @@ class Layout:
 
 def build(mode="square"):
     if mode == "wide":
-        blocks = {"L": (1.6, 30 - 160 * 1.6, 150 - 180 * 1.6),
-                  "R": (1.6, 340 - 815 * 1.6, 166 - 190 * 1.6),
-                  "P": (1.2, 1730 - 160 * 1.2, 80 - 503 * 1.2)}
-        design = (2762, 840)
-        screen = (672.0, 100.0, 1024.0, 640.0)
+        # The screen at its full 1280 x 800 in the middle; both upper control blocks stacked at its left,
+        # the pad section at its right.
+        blocks = {"L": (1.3, 20 - 160 * 1.3, 30 - 180 * 1.3),
+                  "R": (1.3, 30 - 815 * 1.3, 455 - 190 * 1.3),
+                  "P": (1.2, 1580 - 160 * 1.2, 60 - 503 * 1.2)}
+        design = (2602, 860)
+        screen = (280.0, 30.0, 1280.0, 800.0)
         slope_ref = (245, 505, 925, 570)
     else:
         mode = "square"
