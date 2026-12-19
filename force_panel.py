@@ -18,7 +18,7 @@ from tkinter import messagebox
 import akai_screen
 import force_layout as FL
 
-FORCE_VERSION = "0.1.2"   # the Force panel; every changed build gets a new number
+FORCE_VERSION = "0.1.3"   # the Force panel; every changed build gets a new number
 from force_font5x7 import read_line
 import mpc_virtual_controller as m
 from mpc_virtual_controller import App, HAVE_PIL, _LANCZOS, SSH_OPTS, _no_window
@@ -198,6 +198,14 @@ class ForceApp(App):
         self._rs_pending = False
         super().__init__(*a, **kw)
         self.root.title("%s - Force %s" % (m.APP_NAME, FORCE_VERSION))
+        try:                                    # the Force's own icon on the window and the taskbar
+            self.root.iconbitmap(default=m._res("force_icon.ico"))
+        except Exception:
+            try:
+                self._force_icon = tk.PhotoImage(file=m._res("force_icon.png"))
+                self.root.iconphoto(True, self._force_icon)
+            except Exception:
+                pass
         self.root.after(600, self._check_profile)
         self.root.after(2500, self._show_route)
 

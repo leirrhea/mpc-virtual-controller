@@ -59,6 +59,8 @@ The same app drives an Akai Force. It picks the Force panel by itself when the a
 reports the Force's buttons (Settings > Hardware model overrides this; `--model force`
 on the command line too).
 
+**How to use it: see [README-FORCE.md](README-FORCE.md).**
+
 - Force panel layout: touchscreen, 8 x 8 pads, 8 Q-Link knobs with their 8 knob
   displays, KNOBS, the LAUNCH .. CLIP STOP column, 8 scene LAUNCH buttons, MASTER,
   STOP ALL, track select and track assign rows, MENU / transport / mode buttons,

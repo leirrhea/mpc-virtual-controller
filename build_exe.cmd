@@ -10,6 +10,8 @@ python -m PyInstaller --noconfirm --onefile --windowed --clean ^
   --add-data "%~dp0profile_meta.json;." ^
   --add-data "%~dp0mpc_icon.ico;." ^
   --add-data "%~dp0mpc_icon.png;." ^
+  --add-data "%~dp0force_icon.ico;." ^
+  --add-data "%~dp0force_icon.png;." ^
   --add-data "%~dp0usbmon_reader;." ^
   --distpath "%~dp0release\dist" ^
   --workpath "%~dp0release\build" ^
