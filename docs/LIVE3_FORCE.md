@@ -59,12 +59,13 @@ Without that addin route the panel works but stays unlit.
 - Offline: 23 tests (18 upstream + 5 for the new models).
 - On an MPC Live III and a Force: screen, touch, buttons and pads; pad, step and button lights; the
   Force's Q-Link displays. On the Live III the app's Q-Link knobs light the same Q-Link on the MPC
-  screen as the hardware ones, and dragging the touch strip works the right way up.
+  screen as the hardware ones, and dragging the touch strip works the right way up. The Force
+  crossfader follows the app.
 - The Windows exe (`build_exe.cmd`) builds with the new `devices/` folder bundled.
 
 ## Open
 
 - Which of a Live III pad's four LED ids is which corner is a best guess (`pad_zone_image`).
-- The Force crossfader (`/set`) is not yet confirmed on the device; its start position in the app is the middle.
+- The Force crossfader's start position in the app is the middle, not the real fader's position.
 - How MPC's button LED values map to dim / bright (`device_led_level`) is read from observation.
 - State files (`pad_colors.json` etc.) are shared between models.
