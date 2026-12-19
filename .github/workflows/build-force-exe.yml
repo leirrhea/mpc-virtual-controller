@@ -1,8 +1,6 @@
 name: Build Force Virtual Controller.exe
 on:
   workflow_dispatch:
-  push:
-    branches: [force-panel]
 permissions:
   contents: write
 jobs:
