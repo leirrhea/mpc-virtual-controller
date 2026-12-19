@@ -1169,6 +1169,28 @@ class DeviceToolbarTests(unittest.TestCase):
         self.assertEqual(app.expander_btn.manager, "pack")
         self.assertIs(app.expander_btn.calls[-1].get("after"), fs)
 
+    def test_big_screen_visible_with_remote_screen_despite_fast_setting(self):
+        app = DummyApp()
+        app.model = "one"
+        app.rs = object()                       # Remote Screen (--screen akai) always sends full frames
+        app.screen_fast = True
+        app.big_screen_btn = self.FakeButton("")
+        app.expander_btn = self.FakeButton("pack")
+        m.App._sync_big_screen_button(app)
+        self.assertEqual(app.big_screen_btn.manager, "pack")
+
+    def test_set_screen_fast_ignored_while_remote_screen_active(self):
+        app = DummyApp()
+        app.rs = object()
+        app.screen_fast = False
+        statuses = []
+        app.set_status = lambda text, error=False: statuses.append((text, error))
+        with mock.patch.object(m, "save_config") as save:
+            m.App.set_screen_fast(app, True)
+        self.assertFalse(app.screen_fast)
+        save.assert_not_called()
+        self.assertIn("Remote Screen", statuses[-1][0])
+
     def test_big_screen_follows_fullscreen_when_expander_hidden(self):
         app = DummyApp()
         app.model = "live3"

@@ -210,6 +210,7 @@ class RemoteScreenTests(unittest.TestCase):
                 Client.asked.append(on)
         src = rscreen.RemoteScreenAudio(Client())
         q = src.subscribe()
+        self.assertEqual(q.maxsize, 256)                             # same bounded queue as Link Audio
         self.assertEqual(Client.asked, [True])                       # the first listener turns MPC audio on
         pcm = struct.pack("<4h", 1, -2, 3, -4)                         # 2 stereo frames
         src.feed(44100, 2, pcm)

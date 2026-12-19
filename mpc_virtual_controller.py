@@ -46,6 +46,12 @@ except Exception:
     HAVE_PIL = False
     _LANCZOS = None
 
+try:                         # MPC screen sharing (Remote Screen) and MP4 recording; optional modules
+    import rscreen
+    import recorder
+except Exception:
+    rscreen = recorder = None
+
 if getattr(sys, "frozen", False):
     HERE = os.path.dirname(os.path.abspath(sys.executable))       # folder of the .exe
     _BUNDLE = getattr(sys, "_MEIPASS", HERE)                      # read-only resources inside the exe
@@ -426,6 +432,28 @@ def discover_mpcs(progress=None):
                 found.append(r)
     found.sort(key=lambda x: (x[0], x[1]))
     return found
+
+
+def ask_password(root, host, again=False):
+    """The MPC's Remote Screen password (Preferences > Enhancements > Remote Screen), or None to cancel."""
+    from tkinter import simpledialog
+    try:
+        return simpledialog.askstring(
+            APP_NAME, "%sRemote Screen password of %s\n(on the MPC: Preferences > Enhancements > Remote Screen;"
+            " leave empty if it has none):" % ("The MPC refused the password. " if again else "", host),
+            show="*", parent=root)
+    except Exception:
+        return None
+
+
+def remember_rscreen_password(host, password):
+    """Keep a Remote Screen password only if the user chose to remember it (stored in config.json as plain text)."""
+    cfg = load_config()
+    saved = cfg.get("rscreen_passwords", {})
+    if host in saved:                              # remembered before: keep it current
+        saved[host] = password
+        cfg["rscreen_passwords"] = saved
+        save_config(cfg)
 
 
 def ask_host(root, current=""):
@@ -2860,7 +2888,12 @@ class App:
     device_layout = None
     profile_path = None
 
-    def __init__(self, root, conn, info, buttons, knobs, meta, model="one"):
+    def __init__(self, root, conn, info, buttons, knobs, meta, model="one",
+                 screen_source="addin", rscreen_password=""):
+        self.screen_source = screen_source if rscreen is not None else "addin"
+        self.rscreen_password = rscreen_password
+        self.rs = None
+        self.recorder = None
         self.root = root
         self.model = model if model in MODELS else "one"
         self.profile_path = PROFILE_PATH if getattr(self, "model", "one") == "one" else os.path.join(DEVICES_DIR, self.model, "buttons.conf")
@@ -2970,8 +3003,19 @@ class App:
         self._obs_png = None
         self._obs_server = None
         self._obs_url = None
-        self.audio = LinkAudioReceiver(remote_host=self.conn.host,
-                                       remote_user=getattr(self.conn, "user", "root"))
+        if self.screen_source == "akai":
+            # picture, touch and audio from the MPC's own screen sharing (port 7447); the audio feeds the same
+            # desktop player, output picker and OBS audio as Link Audio does
+            self.rs = rscreen.RemoteScreen(self.conn.host, self.rscreen_password,
+                                           on_frame=self._rs_frame, on_audio=self._rs_audio,
+                                           on_status=lambda t: self.post(lambda t=t: self.set_status(
+                                               "Remote Screen: " + t.replace("screen sharing: ", ""))))
+            self.rs.want_audio = False
+            self.audio = rscreen.RemoteScreenAudio(self.rs)
+            self._route_touch_to_rscreen()
+        else:
+            self.audio = LinkAudioReceiver(remote_host=self.conn.host,
+                                           remote_user=getattr(self.conn, "user", "root"))
         self.desktop_audio_enabled = bool(_cfg.get("audio", True))
         self.audio_device = str(_cfg.get("audio_device", "") or "")
         self.screen_fast = bool(_cfg.get("screen_fast", False))
@@ -3006,7 +3050,11 @@ class App:
             self._panel_base_img = self._render_panel_base()
         self._poll_ui()
         threading.Thread(target=self._qlink_worker, daemon=True).start()
-        threading.Thread(target=self._screen_loop, daemon=True).start()
+        if self.rs is not None:
+            self.rs.start()
+            self.root.after(5000, self._watch_rscreen)
+        else:
+            threading.Thread(target=self._screen_loop, daemon=True).start()
         if getattr(self, "model", "one") == "one":      # usbmon LED/pad mirroring is MPC One specific (Live III kernels have no usbmon)
             threading.Thread(target=self._led_monitor_loop, daemon=True).start()
             threading.Thread(target=self._hardware_listen_loop, daemon=True).start()
@@ -3514,6 +3562,10 @@ class App:
                     self._fullscreen_btn = btn
                 elif text == "Big screen":
                     self.big_screen_btn = btn
+        self.record_btn = None
+        if recorder is not None:
+            self.record_btn = ToolbarButton(self.tb_buttons, "Record", self.toggle_record)
+            self.record_btn.pack(side=tk.LEFT, padx=2, pady=4)
         self._sync_expander_button()
         self._sync_expander_label()
         self._sync_big_screen_button()
@@ -3556,7 +3608,8 @@ class App:
         btn = getattr(self, "big_screen_btn", None)
         if btn is None:
             return
-        want = not bool(getattr(self, "screen_fast", False))
+        # Remote Screen (rs) always delivers full frames, so Fast screen does not hide Big screen there.
+        want = getattr(self, "rs", None) is not None or not bool(getattr(self, "screen_fast", False))
         try:
             managed = bool(btn.winfo_manager())
             if want and not managed:
@@ -4831,6 +4884,9 @@ class App:
             pass
 
     def set_screen_fast(self, enabled):
+        if getattr(self, "rs", None) is not None:
+            self.set_status("Fast screen applies to the add-in stream only (Remote Screen is active)")
+            return
         enabled = bool(enabled)
         if enabled == getattr(self, "screen_fast", False):
             return
@@ -6651,6 +6707,12 @@ class App:
             return "Audio device error: %s" % st["error"]
         via = rs.get("via", "local")
         via_note = " via the MPC-side receiver (SSH)" if via == "remote" else ""
+        if via == "rscreen" and not st.get("playing"):
+            if rs.get("remote_error"):
+                return "Remote Screen audio: %s." % rs["remote_error"]
+            if not rs.get("running"):
+                return "Connecting to the MPC's Remote Screen..."
+            return "Remote Screen connected; waiting for audio samples..."
         if st.get("playing"):
             src = rs.get("source") or "Link Audio"
             rate = st.get("rate") or rs.get("rate") or 0
@@ -6692,6 +6754,11 @@ class App:
             return "audio: device error", ERR
         if st.get("playing"):
             return ("audio: playing (MPC relay)" if rs.get("via") == "remote" else "audio: playing"), GREEN
+        if rs.get("via") == "rscreen":                 # audio from the MPC's screen sharing
+            if rs.get("remote_error"):
+                return "audio: Remote Screen - %s" % ("no Share Audio" if "Share Audio" in rs["remote_error"]
+                                                      else "not connected"), ACCENT
+            return ("audio: waiting for samples" if rs.get("running") else "audio: connecting"), ACCENT
         if not rs.get("running"):
             if rs.get("via") == "remote":
                 return "audio: reconnecting (MPC relay)", ACCENT
@@ -6819,17 +6886,23 @@ class App:
 
         # ---- Live screen card
         card, body = _ui_card(cards_parent, "Live screen", {"fill": "x", "padx": 18, "pady": (0, 10)})
-        screen_fast_var = tk.BooleanVar(value=bool(getattr(self, "screen_fast", False)))
+        if getattr(self, "rs", None) is not None:
+            tk.Label(body, text="Using the MPC's Remote Screen screen sharing (--screen akai). The Fast screen "
+                                "option applies to the add-in screen stream only.",
+                     bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
+                     font=("Segoe UI", 8)).pack(anchor="w")
+        else:
+            screen_fast_var = tk.BooleanVar(value=bool(getattr(self, "screen_fast", False)))
 
-        def screen_fast_changed():
-            self.set_screen_fast(bool(screen_fast_var.get()))
+            def screen_fast_changed():
+                self.set_screen_fast(bool(screen_fast_var.get()))
 
-        RoundCheck(body, "Fast screen (640x400, lower latency)", screen_fast_var,
-                   screen_fast_changed, bg=CARD_BG).pack(anchor="w", pady=(0, 2))
-        tk.Label(body, text="Streams half-resolution frames (640x400 at up to 30 fps) instead of full 1280x800, "
-                            "cutting MPC PNG time and network traffic. Takes effect immediately.",
-                 bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
-                 font=("Segoe UI", 8)).pack(anchor="w")
+            RoundCheck(body, "Fast screen (640x400, lower latency)", screen_fast_var,
+                       screen_fast_changed, bg=CARD_BG).pack(anchor="w", pady=(0, 2))
+            tk.Label(body, text="Streams half-resolution frames (640x400 at up to 30 fps) instead of full 1280x800, "
+                                "cutting MPC PNG time and network traffic. Takes effect immediately.",
+                     bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
+                     font=("Segoe UI", 8)).pack(anchor="w")
 
         # ---- Panel skin card
         card, body = _ui_card(cards_parent, "Panel skin", {"fill": "x", "padx": 18, "pady": (0, 10)})
@@ -7062,8 +7135,11 @@ class App:
         self._diag_text.configure(yscrollcommand=vs.set)
         self._diag_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         vs.pack(side=tk.RIGHT, fill=tk.Y, padx=(6, 0))
-        cap_warn, cap_text = screen_cap_warning(getattr(self, "info", {}))
-        cap_line = ("WARNING: " if cap_warn else "") + cap_text
+        if getattr(self, "rs", None) is not None:
+            cap_line = "Screen stream: MPC Remote Screen (screen sharing), full resolution."
+        else:
+            cap_warn, cap_text = screen_cap_warning(getattr(self, "info", {}))
+            cap_line = ("WARNING: " if cap_warn else "") + cap_text
         self._diag_show("Captures are saved in %s\n\nAudio: %s\n%s\n" % (
             CAPTURE_DIR, self._audio_status_text(), cap_line))
 
@@ -7199,10 +7275,113 @@ class App:
         self.submit(lambda: self.conn.upload_profile(self.profile_path or PROFILE_PATH), done)
 
     # ------------------------------------------------------------- close
+    def _close_when_saved(self):
+        t = getattr(self, "_closing_after_record", None)
+        if t is not None and t.is_alive():
+            self.root.after(200, self._close_when_saved)
+            return
+        self._closing_after_record = None
+        self.on_close()
+
+    # ------------------------------------------------- MPC screen sharing (--screen akai)
+    def _rs_frame(self, im):
+        """A screen-sharing frame (on its thread): hand it to the normal frame path as PNG, so the canvas,
+        big screen and OBS screen view work as with the addin's stream."""
+        buf = io.BytesIO()
+        im.save(buf, "PNG", compress_level=1)
+        self._accept_screen_frame(buf.getvalue())
+
+    def _rs_audio(self, rate, channels, position, pcm):
+        if isinstance(self.audio, rscreen.RemoteScreenAudio):
+            self.audio.feed(rate, channels, pcm)
+
+    def _route_touch_to_rscreen(self):
+        """Send screen touches over screen sharing while it is connected (else through the addin as before)."""
+        conn, rs = self.conn, self.rs
+        orig = (conn.touch_down, conn.touch_move, conn.touch_up)
+        last = [0, 0]
+
+        def down(x, y):
+            last[:] = [x, y]
+            return rs.touch(0, x, y) if rs.connected() else orig[0](x, y)
+
+        def move(x, y):
+            last[:] = [x, y]
+            return rs.touch_move(0, x, y) if rs.connected() else orig[1](x, y)
+
+        def up():
+            return rs.touch_up(0, *last) if rs.connected() else orig[2]()
+        conn.touch_down, conn.touch_move, conn.touch_up = down, move, up
+
+    def _watch_rscreen(self):
+        """Reconnect after a drop (MPC restart, network), but not with a password the MPC refused."""
+        if self._closing or self.rs is None:
+            return
+        if not self.rs.running():
+            if self.rs.auth_failed:
+                pw = ask_password(self.root, self.conn.host, again=True)
+                if pw is None:
+                    self.set_status("Remote Screen: password refused; screen sharing stopped", error=True)
+                    return
+                self.rs.password = pw
+                remember_rscreen_password(self.conn.host, pw)
+            self.rs.auth_failed = False
+            self.rs.error = None
+            self.rs.start()
+        self.root.after(5000, self._watch_rscreen)
+
+    # ------------------------------------------------- recording
+    def _grab_window(self):
+        with self._obs_capture_lock:
+            if not self._top_hwnd:
+                h = self.root.winfo_id()
+                parent = ctypes.windll.user32.GetParent(h)
+                self._top_hwnd = parent or h
+            return capture_window_client(self._top_hwnd)
+
+    def toggle_record(self):
+        if self.recorder is None:
+            if os.name != "nt":
+                self.set_status("Recording captures the window and needs Windows", error=True)
+                return
+            name = "MPC"
+            rec = recorder.Recorder(self._grab_window, self.audio, name=name)
+            try:
+                rec.start()
+            except Exception as e:
+                self.set_status("Record failed: %s" % e, error=True)
+                return
+            self.recorder = rec
+            if self.record_btn is not None:
+                self.record_btn.set_text("Stop")
+            self.set_status("Recording the window %s to %s" % (
+                "with audio" if self.audio is not None else "without audio", rec.path))
+        else:
+            rec, self.recorder = self.recorder, None
+            if self.record_btn is not None:
+                self.record_btn.set_text("Record")
+            self.set_status("Saving the recording...")
+            rec.finish(lambda path, err: self.post(lambda: self.set_status(
+                ("Saved %s" % path) if err is None else ("Recording failed: %s" % err), error=err is not None)))
+
     def on_close(self):
         if self._closing:
             return
+        pending = getattr(self, "_closing_after_record", None)
+        if self.recorder is None and pending is not None and pending.is_alive():
+            return                                   # the save worker calls _close_when_saved() when done
+        if self.recorder is not None:                # finish the file in the background, then close
+            rec, self.recorder = self.recorder, None
+            self.set_status("Saving the recording before closing...")
+            self._closing_after_record = rec.finish(lambda path, err: None)
+            self._close_when_saved()
+            return
         self._closing = True
+        if self.rs is not None:
+            try:
+                self.rs.stop()
+            except Exception:
+                pass
         try:
             if self._macro_recording is not None:
                 self._macro_recording = None
@@ -7308,6 +7487,10 @@ def main(argv=None):
     ap.add_argument("--host", default=None,
                     help="MPC address (IP or hostname); defaults to $MPC_HOST or the saved config.json")
     ap.add_argument("--user", default=os.environ.get("MPC_SSH_USER", "root"), help="SSH user (default root)")
+    ap.add_argument("--screen", choices=("addin", "akai"), default=None,
+                    help="screen source: the addin's stream (default) or the MPC's own screen sharing, which also "
+                         "brings touch and audio (Preferences > Enhancements > Remote Screen; a direct TCP "
+                         "connection to the MPC's port 7447, outside the SSH tunnel)")
     ap.add_argument("--obs", action="store_true",
                     help="open the OBS output dialog/server at launch (same as the OBS toolbar button)")
     ap.add_argument("--model", choices=sorted(MODELS), default=None,
@@ -7368,7 +7551,23 @@ def main(argv=None):
         print("connect failed: %s" % e, file=sys.stderr)
         return 1
     root.deiconify()
-    app = App(root, conn, info, buttons, knobs, meta, model=model)
+    screen_source = args.screen or "addin"            # per launch: not saved as a default
+    rs_password = ""
+    if screen_source == "akai" and rscreen is not None:
+        saved = cfg.get("rscreen_passwords", {})
+        if host in saved:
+            rs_password = saved[host]
+        else:
+            rs_password = ask_password(root, host)
+            if rs_password is None:
+                screen_source = "addin"
+            elif messagebox.askyesno(APP_NAME, "Remember this Remote Screen password on this computer?\n\n"
+                                     "It is stored as plain text in config.json next to the app.", default="no"):
+                saved[host] = rs_password
+                cfg["rscreen_passwords"] = saved
+                save_config(cfg)
+    app = App(root, conn, info, buttons, knobs, meta, model=model, screen_source=screen_source,
+              rscreen_password=rs_password or "")
     if args.obs:
         root.after(250, app.open_obs)
     try:

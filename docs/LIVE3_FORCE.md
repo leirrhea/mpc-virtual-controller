@@ -28,6 +28,8 @@ add-in without `/info` still counts as answering).
 
 Both panels have a single layout: the toolbar `Expand` button (MPC One's wide layout)
 is hidden for Live III and Force, and a saved `layout: wide` is ignored for them.
+They also work with `--screen akai` (see `docs/REMOTE_SCREEN.md`); lights, displays
+and the crossfader still come from the add-in routes above.
 
 ## How the panels are made
 

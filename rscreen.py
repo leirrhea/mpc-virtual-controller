@@ -4,7 +4,8 @@ Protocol version 2 as documented in Akai's MPC SDK (features/protocols/screen-sh
 connection to port 7447 carries the picture, touch/mouse/keyboard input and the main output's audio.
 
 Standard library + Pillow. LZ4 uses the `lz4` package when installed, else a small built-in decoder;
-JPEG is decoded by Pillow. Zstd is not requested (the server then sends LZ4).
+Zstd is requested when Python's `compression.zstd` or the `zstandard` package is available (otherwise the
+server sends LZ4); JPEG is decoded by Pillow.
 
     c = RemoteScreen("<mpc-address>", "<password>", on_frame=show, on_audio=play)
     c.start(); c.touch(0, 640, 400); c.touch_up(0, 640, 400); c.stop()
@@ -500,7 +501,7 @@ class RemoteScreenAudio:
 
     def subscribe(self):
         import queue
-        q = queue.Queue(maxsize=1500)
+        q = queue.Queue(maxsize=256)          # same small cap as LinkAudioReceiver (bounded latency)
         with self._lock:
             self._subs.add(q)
             first = len(self._subs) == 1

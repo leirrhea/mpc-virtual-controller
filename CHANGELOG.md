@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `--screen akai` (MPC OS 3.10.1+ Remote Screen): picture, touch and audio from the
+  MPC's own screen sharing instead of the add-in stream and Link Audio. Works with
+  any panel; the password is asked at launch and saved only if opted in (plain text
+  in `config.json`). Audio uses the existing desktop/waveOut/ASIO/OBS paths.
+- Toolbar `Record`: writes an MP4 of the app window with the current audio to
+  `Videos\MPC Virtual Controller\` (needs ffmpeg on PATH); stop/save runs in the
+  background and closing the app while recording finishes the file first.
+- `--screen akai` hides the add-in-only Fast screen option, keeps `Big screen`
+  available, and its audio queue uses the same 256-record cap as Link Audio.
 - `--direct` is now per-launch only (never saved to `config.json`), and in direct
   mode the link indicator follows real reachability: failed requests turn it red,
   and a background `/info` probe restores it when the add-in answers again.
