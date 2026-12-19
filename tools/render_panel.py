@@ -13,9 +13,12 @@ except ImportError:          # headless Python without Tk: the panel renderer do
     import types
     tk_stub = types.ModuleType("tkinter")
     tk_stub.Frame = object
-    tk_stub.messagebox = types.ModuleType("tkinter.messagebox")
+    tk_stub.__getattr__ = lambda name: object      # any Tk class the app subclasses at import time
+    for sub in ("messagebox", "colorchooser", "font", "simpledialog", "ttk", "filedialog"):
+        mod = types.ModuleType("tkinter." + sub)
+        setattr(tk_stub, sub, mod)
+        sys.modules["tkinter." + sub] = mod
     sys.modules["tkinter"] = tk_stub
-    sys.modules["tkinter.messagebox"] = tk_stub.messagebox
 import mpc_virtual_controller as mvc  # noqa: E402
 
 
