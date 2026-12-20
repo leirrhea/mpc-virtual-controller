@@ -188,7 +188,8 @@ jacob-sabella/mpc-addin-remote#12. See [docs/LIVE3_FORCE.md](docs/LIVE3_FORCE.md
 Preferences > Enhancements > Remote Screen): a direct, unencrypted TCP connection to the MPC's port 7447,
 outside the SSH tunnel; saving its password is opt-in (plain text in `config.json`). Works with any panel
 (MPC One, Live III, Force). The toolbar's **Record** button writes an MP4 of the window with the current
-audio (needs ffmpeg). See [docs/REMOTE_SCREEN.md](docs/REMOTE_SCREEN.md).
+audio (needs ffmpeg). Verified on an MPC One+ (MPC OS 3.11.0.12): screen, lossless audio, touch and
+MP4 recording. See [docs/REMOTE_SCREEN.md](docs/REMOTE_SCREEN.md).
 
 ## Requirements
 

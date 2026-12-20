@@ -3,7 +3,10 @@
 ## Faster live-screen stream: JPEG or dirty-rectangle updates
 
 **Status:** deferred (not started). Current approach is fine for 30 fps; this is
-the next step if we want 45-60 fps and/or lower CPU.
+the next step if we want 45-60 fps and/or lower CPU. Note: `--screen akai` (MPC
+Remote Screen, merged from #4) is now an alternative picture source that sends
+only changed rectangles and was verified on an MPC One+; the add-in `/stream`
+path remains the default/fallback.
 
 **Why:** the add-in's `/stream` sends one full PNG per changed frame
 (1280x800, or 640x400 with `half=1`) and captures + encodes it sequentially per
@@ -75,6 +78,22 @@ mode and OBS paths still work.
   (`MPC Main`, `mpc-link-audio.cfg`: ENABLED/PEER/CHANNEL/PORT=9000); it offers no
   bus/output selection. `linkaudio-rx` itself can subscribe to other announced
   channels if another sender publishes them.
+
+## Force follow-ups from closed PR #2
+
+PR #2 (sunskiefer) was closed as superseded by the merged Force panel; its unique
+pieces are preserved here for focused follow-ups:
+
+- Force `usbmon_reader` fallback for button LEDs, pad/track colours and the 8 knob
+  displays, for add-ins without `/leds` and `/oleds` (upstream #12 still open).
+  Source changes in PR #2's `usbmon_reader.c` / `force_panel.py`; tested there on a
+  real Force (OS 3.9.1 + MockbaMod).
+- Force Expander/wide layout with smooth-font OLED names (main hides Expand for
+  Live III/Force).
+- One-click latch/hold UX for Force hold buttons (`SHIFT`, `ASSIGN A/B`, `SELECT`,
+  `EDIT`, `COPY`, `DELETE`) with orange bar + Esc release.
+- Auto-detect Force + Settings > Hardware model picker (main uses `--model`/config).
+- Optional Force art/icon contribution; current panel is generated from layouts.
 
 ## Other known gaps
 

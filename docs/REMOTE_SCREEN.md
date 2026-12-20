@@ -52,6 +52,20 @@ source (Link Audio, or the MPC's audio in `--screen akai` mode). It needs **ffmp
 Stopping writes the file in the background (ffmpeg finalising takes a few seconds); closing the app
 while recording finishes the file first, without blocking the window.
 
+## Verified on hardware
+
+On an MPC One+ (MPC OS 3.11.0.12, Remote Screen enabled, Share Audio on):
+
+- `rscreen_shot.py` and the app connected at 1280x800 with input and audio offered; lossless stereo
+  44.1 kHz audio blocks arrived (silent because the MPC was not playing at the time);
+- touch input worked both directly and through the app's `--screen akai` routing (tapped the
+  Arrangement tab and back to Plugin 004);
+- a real window+audio recording with ffmpeg produced an H.264 1120x850 25 fps + AAC stereo 44.1 kHz
+  MP4 that decoded cleanly.
+
+Physical MPC Live III / Force screen-sharing and the password-refused / reconnect paths were not
+exercised on hardware here.
+
 ## Tests
 
 - `tests/test_rscreen.py`: a session against a fake screen-sharing server (login proof both ways,
