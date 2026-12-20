@@ -141,6 +141,19 @@ def screen_cap_warning(info):
     return False, "Screen stream: add-in max_fps=%d (Fast screen requests %d fps)." % (
         cap, SCREEN_FAST_FPS)
 
+def screen_stream_error_notice(err):
+    """Return (title, detail) for the message shown on the virtual touch screen while the add-in stream is down."""
+    text = str(err).strip()
+    low = text.lower()
+    if "closed" in low or "ended" in low:
+        return ("Screen stream closed", "The MPC closed the screen stream.\nRetrying...")
+    if "short" in low or "incomplete" in low:
+        return ("Incomplete screen frame", "The screen frame arrived incomplete.\nRetrying...")
+    if "refused" in low or "not connected" in low:
+        return ("Screen stream unavailable", "The MPC add-in did not accept the connection.\nRetrying...")
+    return ("Screen stream unavailable", ((text + "\n") if text else "") + "Retrying...")
+
+
 BG = "#101010"
 TOOLBAR_BG = "#0b0b0b"
 PANEL_BG = "#a51e25"
@@ -2938,6 +2951,7 @@ class App:
         self._bg_item = None
         self._screen_item = None
         self._screen_photo = None
+        self._screen_notice = None    # (title, detail, error) drawn over the virtual touch screen
         self._last_frame_pil = None
         self._last_frame_png = None
         self._resize_job = None
@@ -3006,10 +3020,11 @@ class App:
         if self.screen_source == "akai":
             # picture, touch and audio from the MPC's own screen sharing (port 7447); the audio feeds the same
             # desktop player, output picker and OBS audio as Link Audio does
+            def on_rs_status(t):
+                self.post(lambda t=t: self._rs_status(t))
             self.rs = rscreen.RemoteScreen(self.conn.host, self.rscreen_password,
                                            on_frame=self._rs_frame, on_audio=self._rs_audio,
-                                           on_status=lambda t: self.post(lambda t=t: self.set_status(
-                                               "Remote Screen: " + t.replace("screen sharing: ", ""))))
+                                           on_status=on_rs_status)
             self.rs.want_audio = False
             self.audio = rscreen.RemoteScreenAudio(self.rs)
             self._route_touch_to_rscreen()
@@ -3021,6 +3036,7 @@ class App:
         self.screen_fast = bool(_cfg.get("screen_fast", False))
         self._screen_gen = 0
         self._screen_resp = None
+        self._screen_notice = ("Connecting to MPC screen...", "", False)
         self.audio_player = DesktopAudioPlayer(self.audio, self.audio_device)
         self._audio_badge_next = 0.0
         self._obs_capture_lock = threading.Lock()
@@ -3870,6 +3886,7 @@ class App:
             self._layout_oleds()
             self._draw_fader()
         self._update_screen_photo()
+        self._draw_screen_notice()
 
     def _px(self, x, y):
         return (self._ox + x * self._scale, self._oy + y * self._scale)
@@ -3941,6 +3958,7 @@ class App:
             self.canvas.tag_raise("latched")
             self.canvas.tag_raise("press")
             self.canvas.tag_raise("trail")
+            self.canvas.tag_raise("screen_notice")
         except Exception:
             pass
 
@@ -4066,6 +4084,7 @@ class App:
             self.canvas.tag_raise("latched")
             self.canvas.tag_raise("press")
             self.canvas.tag_raise("trail")
+            self.canvas.tag_raise("screen_notice")
         except Exception:
             pass
 
@@ -4883,6 +4902,54 @@ class App:
         except Exception:
             pass
 
+    def _set_screen_notice(self, title, detail="", error=False):
+        """Show a message over the virtual touch screen (connection/stream errors)."""
+        self._screen_notice = (title, detail, bool(error))
+        self._draw_screen_notice()
+
+    def _clear_screen_notice(self):
+        self._screen_notice = None
+        self._draw_screen_notice()
+
+    def _draw_screen_notice(self):
+        canvas = getattr(self, "canvas", None)
+        if canvas is None:
+            return
+        try:
+            canvas.delete("screen_notice")
+        except Exception:
+            return
+        notice = getattr(self, "_screen_notice", None)
+        scale = getattr(self, "_scale", None)
+        if not notice or not scale:
+            return
+        title, detail, error = notice
+        try:
+            sx, sy = self._px(self.screen_rect[0], self.screen_rect[1])
+            sw = max(1.0, self.screen_rect[2] * scale)
+            sh = max(1.0, self.screen_rect[3] * scale)
+            canvas.create_rectangle(sx, sy, sx + sw, sy + sh, fill="#101116", outline="",
+                                    tags=("screen_notice",))
+            cx, cy = sx + sw / 2.0, sy + sh / 2.0
+            wrap = max(60, int(sw * 0.86))
+            tsize = max(10, int(round(min(sw, sh) * 0.085)))
+            dsize = max(8, int(round(min(sw, sh) * 0.048)))
+            title_fill = ERR if error else FG
+            if detail:
+                canvas.create_text(cx, cy - dsize * 1.3, text=title, fill=title_fill,
+                                   font=("Segoe UI", tsize, "bold"), width=wrap, justify="center",
+                                   anchor="center", tags=("screen_notice",))
+                canvas.create_text(cx, cy + dsize * 2.3, text=detail, fill="#ffd0d0" if error else DIM,
+                                   font=("Segoe UI", dsize), width=wrap, justify="center",
+                                   anchor="center", tags=("screen_notice",))
+            else:
+                canvas.create_text(cx, cy, text=title, fill=title_fill,
+                                   font=("Segoe UI", tsize, "bold"), width=wrap, justify="center",
+                                   anchor="center", tags=("screen_notice",))
+            canvas.tag_raise("screen_notice")
+        except Exception:
+            pass
+
     def set_screen_fast(self, enabled):
         if getattr(self, "rs", None) is not None:
             self.set_status("Fast screen applies to the add-in stream only (Remote Screen is active)")
@@ -4895,6 +4962,7 @@ class App:
         c["screen_fast"] = enabled
         save_config(c)
         self._screen_gen = getattr(self, "_screen_gen", 0) + 1
+        self._set_screen_notice("Switching screen stream...", "", error=False)
         self._close_screen_stream()
         self._sync_big_screen_button()
         self.set_status("Live screen: %s" % ("fast 640x400" if enabled else "full 1280x800"))
@@ -4963,7 +5031,10 @@ class App:
                     continue
                 if not reported:
                     reported = True
+                    title, detail = screen_stream_error_notice(e)
                     self.post(lambda e=e: self.set_status("Screen stream: %s (retrying)" % e, error=True))
+                    self.post(lambda title=title, detail=detail: self._set_screen_notice(
+                        title, detail, error=True))
                 time.sleep(1.0)
             finally:
                 if resp is not None and self._screen_resp is resp:
@@ -5022,9 +5093,11 @@ class App:
         if not HAVE_PIL:
             try:
                 self._screen_photo = tk.PhotoImage(data=base64.b64encode(data).decode("ascii"))
+                self._clear_screen_notice()
                 self._update_screen_item()
             except Exception as e:
                 self.set_status("Screen frame error: %s" % e, error=True)
+                self._set_screen_notice("Screen frame error", str(e), error=True)
             return
         try:
             im = Image.open(io.BytesIO(data))
@@ -5033,6 +5106,7 @@ class App:
                 im = im.convert("RGBA")
             self._last_frame_pil = im
             self._last_frame_png = data
+            self._clear_screen_notice()
             if im.size == (1280, 800) and getattr(self, "model", "one") == "one":
                 bank = self._detect_qlink_bank(im)
                 if bank:
@@ -5041,6 +5115,7 @@ class App:
             self._update_big_screen(im)
         except Exception as e:
             self.set_status("Screen frame error: %s" % e, error=True)
+            self._set_screen_notice("Screen frame error", str(e), error=True)
 
     def _update_screen_item(self):
         if not self._scale or self._screen_photo is None:
@@ -5056,6 +5131,8 @@ class App:
         try:
             self.canvas.tag_raise("screen")
             self.canvas.tag_raise("trail")
+            self.canvas.tag_raise("screen_notice")
+            self.canvas.tag_raise("screen_notice")
         except Exception:
             pass
 
@@ -5250,6 +5327,7 @@ class App:
                 width=max(2, int(round(2.2 * sc))), tags=("press",)))
             self.canvas.tag_raise("press")
             self.canvas.tag_raise("trail")
+            self.canvas.tag_raise("screen_notice")
         except Exception:
             pass
         self._schedule_delete(items, 150)
@@ -5270,6 +5348,7 @@ class App:
                 width=max(2, int(round(2.2 * self._scale))), tags=("press",)))
             self.canvas.tag_raise("press")
             self.canvas.tag_raise("trail")
+            self.canvas.tag_raise("screen_notice")
         except Exception:
             pass
         self._schedule_delete(items, 150)
@@ -5346,6 +5425,7 @@ class App:
                                           fill=color, outline="",
                                           tags=("trail", tag))
             self.canvas.tag_raise("trail")
+            self.canvas.tag_raise("screen_notice")
             self._trail_anims.append({"ring": ring, "dot": dot, "x": x, "y": y,
                                       "r0": r0, "rd0": rd0, "w0": w0, "tag": tag,
                                       "t0": now, "dur": 0.60})
@@ -7313,18 +7393,36 @@ class App:
             return rs.touch_up(0, *last) if rs.connected() else orig[2]()
         conn.touch_down, conn.touch_move, conn.touch_up = down, move, up
 
+    def _rs_status(self, text):
+        """Remote Screen connection status on the UI thread: status bar plus a notice on the screen."""
+        msg = text.replace("screen sharing: ", "")
+        self.set_status("Remote Screen: " + msg)
+        if text.startswith("screen sharing: "):
+            if getattr(self, "rs", None) is not None and self.rs.auth_failed:
+                self._set_screen_notice("Remote Screen password refused", msg + "\nWaiting for the password...",
+                                        error=True)
+            else:
+                self._set_screen_notice("Remote Screen unavailable", msg + "\nReconnecting...", error=True)
+
     def _watch_rscreen(self):
         """Reconnect after a drop (MPC restart, network), but not with a password the MPC refused."""
         if self._closing or self.rs is None:
             return
         if not self.rs.running():
             if self.rs.auth_failed:
+                self._set_screen_notice("Remote Screen password refused", "Enter the password to reconnect.",
+                                        error=True)
                 pw = ask_password(self.root, self.conn.host, again=True)
                 if pw is None:
                     self.set_status("Remote Screen: password refused; screen sharing stopped", error=True)
+                    self._set_screen_notice("Remote Screen password refused", "Screen sharing stopped.", error=True)
                     return
                 self.rs.password = pw
                 remember_rscreen_password(self.conn.host, pw)
+            else:
+                err = getattr(self.rs, "error", None)
+                if err:
+                    self._set_screen_notice("Remote Screen disconnected", str(err) + "\nReconnecting...", error=True)
             self.rs.auth_failed = False
             self.rs.error = None
             self.rs.start()

@@ -25,6 +25,10 @@ stream. Buttons, pads, knobs and LEDs still go through the add-in as before. Wor
 - One viewer at a time: while the app is connected, Akai's Remote Screen Viewer cannot connect to
   that MPC, and the reverse.
 - `--screen` applies to that launch only; it is not saved as a default.
+- If screen sharing drops or fails, the virtual touch screen shows a short
+  `Remote Screen ...` / `Retrying...` message until a frame arrives again; the
+  same notice appears for add-in stream errors (`Screen stream closed` /
+  `unavailable`) and while connecting or switching stream mode.
 - `Fast screen` (Settings > Live screen) applies to the add-in stream only; with
   `--screen akai` the checkbox is hidden and `Big screen` stays available (Remote
   Screen always sends full-resolution frames).

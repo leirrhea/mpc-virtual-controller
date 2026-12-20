@@ -120,6 +120,20 @@ class RemoteScreenAppTests(unittest.TestCase):
         self.assertEqual(app.rs.password, "new")
         self.assertEqual(app.rs.starts, 1)
 
+    def test_rs_status_shows_screen_notice_on_error(self):
+        app = bare_app()
+        app.rs = FakeRS()
+        app.rs.auth_failed = True
+        app._rs_status("screen sharing: the MPC refused: wrong")
+        self.assertEqual(app._screen_notice[0], "Remote Screen password refused")
+        self.assertTrue(app._screen_notice[2])
+        self.assertTrue(any("Remote Screen:" in s and "refused" in s for s, e in app.statuses))
+        app.rs.auth_failed = False
+        app._rs_status("screen sharing: connection refused")
+        self.assertEqual(app._screen_notice[0], "Remote Screen unavailable")
+        app._rs_status("connected: 1280 x 800")
+        self.assertTrue(app.statuses[-1][0].startswith("Remote Screen: connected"))
+
     def test_close_while_recording_does_not_block(self):
         app = bare_app()
         release = threading.Event()

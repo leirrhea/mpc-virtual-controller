@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The virtual touch screen now shows a message over the screen area when the
+  picture is unavailable: connecting at start, switching Fast/Full stream, and
+  `Screen stream closed` / `Screen stream unavailable` / `Remote Screen
+  disconnected` (with the error and `Retrying...`) when the feed closes or fails;
+  the message clears as soon as a frame arrives.
 - `--screen akai` (MPC OS 3.10.1+ Remote Screen): picture, touch and audio from the
   MPC's own screen sharing instead of the add-in stream and Link Audio. Works with
   any panel; the password is asked at launch and saved only if opted in (plain text

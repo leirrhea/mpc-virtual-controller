@@ -128,6 +128,9 @@ def _make_screen_app(port, frames, statuses):
     app._latest_frame_data = None
     app.post = lambda fn: fn()
     app.set_status = lambda text, error=False: statuses.append((text, error))
+    app.screen_notices = []
+    app._set_screen_notice = lambda title, detail="", error=False: app.screen_notices.append((title, detail, error))
+    app._clear_screen_notice = lambda: None
     app._accept_screen_frame = lambda data: frames.append(data)
     app._screen_stream_params = lambda: m.App._screen_stream_params(app)
     app._close_screen_stream = lambda: m.App._close_screen_stream(app)
@@ -438,6 +441,8 @@ class DiscoveryAndAddinTests(unittest.TestCase):
             self.assertGreaterEqual(len(srv.paths), 2)
             self.assertEqual(srv.paths[:2], [expected, expected])
             self.assertTrue(any(err and "retrying" in text for text, err in statuses), statuses)
+            self.assertTrue(any(title == "Screen stream closed" and err and "Retrying" in detail
+                                for title, detail, err in app.screen_notices), app.screen_notices)
         finally:
             _stop_screen_test(app, th, srv, srv_thread)
 
@@ -466,6 +471,7 @@ class DiscoveryAndAddinTests(unittest.TestCase):
                                                  "/stream?half=1&fps=%d" % m.SCREEN_FAST_FPS])
                 self.assertEqual(saved.get("screen_fast"), True)
                 self.assertIn(("Live screen: fast 640x400", False), statuses)
+                self.assertIn(("Switching screen stream...", "", False), app.screen_notices)
         finally:
             _stop_screen_test(app, th, srv, srv_thread)
 
@@ -1204,6 +1210,83 @@ class DeviceToolbarTests(unittest.TestCase):
         app.screen_fast = True
         m.App._sync_big_screen_button(app)
         self.assertEqual(app.big_screen_btn.manager, "")
+
+
+class ScreenNoticeTests(unittest.TestCase):
+    class FakeCanvas:
+        def __init__(self):
+            self.items = []
+            self.deleted = []
+            self.raised = []
+
+        def delete(self, tag=None):
+            self.deleted.append(tag)
+            self.items.clear()
+
+        def create_rectangle(self, *a, **kw):
+            self.items.append(("rect", a, kw))
+
+        def create_text(self, *a, **kw):
+            self.items.append(("text", a, kw))
+
+        def tag_raise(self, tag):
+            self.raised.append(tag)
+
+    def _app(self):
+        app = DummyApp()
+        app.canvas = self.FakeCanvas()
+        app._scale = 1.0
+        app._px = lambda x, y: (x, y)
+        app.screen_rect = (10.0, 20.0, 100.0, 50.0)
+        app._screen_notice = None
+        app._draw_screen_notice = lambda: m.App._draw_screen_notice(app)
+        app._set_screen_notice = lambda title, detail="", error=False: m.App._set_screen_notice(
+            app, title, detail, error=error)
+        app._clear_screen_notice = lambda: m.App._clear_screen_notice(app)
+        return app
+
+    def test_stream_error_messages(self):
+        self.assertEqual(m.screen_stream_error_notice(EOFError("screen stream closed"))[0],
+                         "Screen stream closed")
+        self.assertEqual(m.screen_stream_error_notice(EOFError("short screen frame"))[0],
+                         "Incomplete screen frame")
+        title, detail = m.screen_stream_error_notice(EOFError("HTTP 404"))
+        self.assertEqual(title, "Screen stream unavailable")
+        self.assertIn("Retrying", detail)
+
+    def test_notice_drawn_on_virtual_screen_and_cleared(self):
+        app = self._app()
+        m.App._set_screen_notice(app, "Screen stream closed", "The MPC closed the screen stream.\nRetrying...",
+                                 error=True)
+        self.assertEqual(app._screen_notice[0], "Screen stream closed")
+        texts = [kw["text"] for kind, a, kw in app.canvas.items if kind == "text"]
+        self.assertIn("Screen stream closed", texts)
+        self.assertTrue(any("Retrying" in t for t in texts))
+        self.assertEqual(app.canvas.raised, ["screen_notice"])
+        rect = [kw for kind, a, kw in app.canvas.items if kind == "rect"][0]
+        self.assertEqual(rect["fill"], "#101116")
+        m.App._clear_screen_notice(app)
+        self.assertIsNone(app._screen_notice)
+        self.assertEqual(app.canvas.items, [])
+        self.assertIn("screen_notice", app.canvas.deleted)
+
+    @unittest.skipUnless(m.HAVE_PIL, "Pillow is not installed")
+    def test_valid_frame_clears_notice(self):
+        app = self._app()
+        app._closing = False
+        app._latest_frame_data = b"png"
+        cleared = []
+        app._clear_screen_notice = lambda: cleared.append(True)
+        app._detect_qlink_bank = lambda im: None
+        app._update_screen_photo = lambda: None
+        app._update_big_screen = lambda im: None
+        app._set_screen_notice = lambda *a, **kw: cleared.append(("notice", a))
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (4, 4), (1, 2, 3)).save(buf, "PNG")
+        app._latest_frame_data = buf.getvalue()
+        m.App._apply_latest_frame(app)
+        self.assertEqual(cleared, [True])
 
 
 class DirectConnectionTests(unittest.TestCase):
