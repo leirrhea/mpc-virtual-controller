@@ -43,8 +43,9 @@ def videos_dir():
 
 
 class Recorder:
-    def __init__(self, grab_frame, audio_source=None, name="MPC", fps=25, ffmpeg=None, out_dir=None):
+    def __init__(self, grab_frame, audio_source=None, name="MPC", fps=25, ffmpeg=None, out_dir=None, delay_ms=0):
         self.grab_frame, self.audio_source, self.fps = grab_frame, audio_source, fps
+        self.delay_ms = max(0.0, float(delay_ms or 0.0))
         self.ffmpeg = ffmpeg or find_ffmpeg()
         stamp = datetime.datetime.now().strftime("%Y-%m-%d %H.%M.%S")
         self.path = os.path.join(out_dir or videos_dir(), "%s %s.mp4" % (name, stamp))
@@ -94,6 +95,10 @@ class Recorder:
         for t in self._threads:
             t.start()
 
+    def _audio_offset_s(self):
+        """Where the WAV starts in the video: first-audio arrival plus the configured A/V delay."""
+        return max(0.0, float(self.audio_start or 0.0) + self.delay_ms / 1000.0)
+
     def stop(self):
         """Finish the file and return its path. Takes seconds (ffmpeg finalising): call it off the UI thread,
         or use finish()."""
@@ -123,7 +128,7 @@ class Recorder:
             if self.wav is not None:
                 self.wav.close()
                 r = subprocess.run([self.ffmpeg, "-loglevel", "error", "-y", "-i", self.video_tmp,
-                                    "-itsoffset", "%.3f" % max(0.0, self.audio_start or 0.0), "-i", self.wav_path,
+                                    "-itsoffset", "%.3f" % self._audio_offset_s(), "-i", self.wav_path,
                                     "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", self.path],
                                    capture_output=True, creationflags=_no_window())
                 if r.returncode:

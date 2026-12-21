@@ -120,8 +120,8 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   starts as a large ring that collapses inward to a small dot and disappears over ~0.6 s,
   so repeated presses in the same spot are clearly visible again. **Align trails with
   audio output** (on by default in Settings; `trail_sync` in config.json) delays each
-  mark by the current desktop audio buffering so it appears with the sound; turn it off
-  for zero-delay visual marks. Trails are visible both in the app window and in the OBS
+  mark by the current desktop audio buffering (including the A/V audio delay below) so
+  it appears with the sound; turn it off for zero-delay visual marks. Trails are visible both in the app window and in the OBS
   full-controller view. The hardware layer only covers
   the control surface; direct touches on the MPC's own touchscreen are not reported
   by the add-in. Each trail colour is customizable in Settings (swatch + Colour...) and saved in
@@ -189,7 +189,10 @@ Preferences > Enhancements > Remote Screen): a direct, unencrypted TCP connectio
 outside the SSH tunnel; saving its password is opt-in (plain text in `config.json`). Works with any panel
 (MPC One, Live III, Force). The toolbar's **Record** button writes an MP4 of the window with the current
 audio (needs ffmpeg). Verified on an MPC One+ (MPC OS 3.11.0.12): screen, lossless audio, touch and
-MP4 recording. See [docs/REMOTE_SCREEN.md](docs/REMOTE_SCREEN.md).
+MP4 recording. Picture and audio come over the same Remote Screen connection; for the add-in stream
+and Link Audio (or when a recording is still out of sync) use **Audio delay to match video (ms)** in
+Settings > Audio (`audio_delay_ms`), which delays desktop playback and the recorded audio track.
+See [docs/REMOTE_SCREEN.md](docs/REMOTE_SCREEN.md).
 
 ## Requirements
 
@@ -258,7 +261,7 @@ bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the butt
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
 button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode, screen-cap Diagnostics warning, live screen-loop mode switching/reconnect, Link Audio relay auto-reconnect, waveOut/ASIO device selection, expander button state/visibility and Fast-screen toolbar visibility, audio backlog trimming, Live III/Force
-device layouts/profiles/light maps, direct-mode connection liveness, Remote Screen screen sharing/audio and MP4 recording, and the on-screen stream status notices. 86 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+device layouts/profiles/light maps, direct-mode connection liveness, Remote Screen screen sharing/audio and MP4 recording, the on-screen stream status notices, and the audio/video sync delay. 90 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).

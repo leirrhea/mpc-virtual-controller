@@ -43,7 +43,12 @@ keep-alive, the server's quality level and round-trip time.
 The screen-sharing audio is offered with the same interface as the Link Audio receiver
 (`rscreen.RemoteScreenAudio`), so desktop playback, the output picker (waveOut / ASIO), the toolbar audio
 badge and the OBS page's audio all work with it unchanged. In `--screen akai` mode it replaces Link
-Audio as the source.
+Audio as the source, and picture and audio travel over the same Remote Screen connection.
+
+For the default add-in stream + separate Link Audio source, or if a recording still has the sound
+ahead of the picture, set **Audio delay to match video (ms)** in Settings > Audio
+(`audio_delay_ms`, 0-2000, default 0). It delays desktop audio playback and the recorded audio track;
+trails include that delay when **Align trails with audio output** is on.
 
 ## Record
 

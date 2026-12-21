@@ -109,6 +109,16 @@ WAVE_MAPPER = 0xFFFFFFFF
 SCREEN_FULL_FPS = 8
 SCREEN_FAST_FPS = 30
 ADDIN_DEFAULT_MAX_FPS = 10
+AUDIO_DELAY_MAX_MS = 2000
+
+
+def clamp_audio_delay_ms(value):
+    """Audio output/recording delay to match the video (0 = off, up to AUDIO_DELAY_MAX_MS)."""
+    try:
+        v = int(round(float(value)))
+    except (TypeError, ValueError):
+        v = 0
+    return max(0, min(AUDIO_DELAY_MAX_MS, v))
 
 
 def screen_cap_warning(info):
@@ -1979,9 +1989,10 @@ class DesktopAudioPlayer:
     MAX_BACKLOG_MS = 60.0
     KEEP_BACKLOG_MS = 15.0
 
-    def __init__(self, receiver, device=""):
+    def __init__(self, receiver, device="", delay_ms=0):
         self.receiver = receiver
         self._device = device or ""
+        self._delay_ms = max(0.0, float(delay_ms or 0.0))
         self._lock = threading.Lock()
         self._enabled = False
         self._trimmed = 0
@@ -2039,12 +2050,23 @@ class DesktopAudioPlayer:
             self.disable(wait=False)
             self.enable()
 
+    def set_delay_ms(self, delay_ms):
+        delay_ms = max(0.0, min(float(AUDIO_DELAY_MAX_MS), float(delay_ms or 0.0)))
+        with self._lock:
+            if delay_ms == self._delay_ms:
+                return
+            self._delay_ms = delay_ms
+            was_enabled = self._enabled
+        if was_enabled:
+            self.disable(wait=False)
+            self.enable()
+
     def close(self):
         self.disable(wait=True)
 
     def latency_ms(self):
-        """Estimated output latency: buffer + waveOut device/audio-engine latency."""
-        return max(0.0, float(self._latency_ms)) + 20.0
+        """Estimated total audio latency: buffer/device latency plus the A/V audio delay."""
+        return max(0.0, float(self._latency_ms)) + 20.0 + self._delay_ms
 
     def status(self):
         with self._lock:
@@ -2061,6 +2083,7 @@ class DesktopAudioPlayer:
         return {"enabled": enabled, "running": running, "playing": playing,
                 "rate": self._rate, "nch": self._nch, "error": self._last_error,
                 "last_audio": self._last_audio, "latency_ms": round(self.latency_ms(), 1),
+                "delay_ms": round(self._delay_ms, 1),
                 "device": self._device, "queue": qsize, "trimmed": self._trimmed}
 
     def _trim_backlog(self, q, rec_ms):
@@ -2071,9 +2094,10 @@ class DesktopAudioPlayer:
             qs = q.qsize()
         except Exception:
             return
-        if qs * rec_ms <= self.MAX_BACKLOG_MS:
+        # A configured A/V delay normally leaves delay_ms of records queued; only trim the excess.
+        if qs * rec_ms <= self.MAX_BACKLOG_MS + self._delay_ms:
             return
-        keep = max(1, int(self.KEEP_BACKLOG_MS / rec_ms))
+        keep = max(1, int((self.KEEP_BACKLOG_MS + self._delay_ms) / rec_ms))
         dropped = 0
         while qs > keep:
             try:
@@ -2085,6 +2109,31 @@ class DesktopAudioPlayer:
         if dropped:
             self._trimmed += 1
 
+    def _note_record(self, rec, q):
+        if len(rec) >= 16 and rec[:2] == b"LA":
+            frames = struct.unpack_from("<H", rec, 4)[0]
+            rate = struct.unpack_from("<I", rec, 8)[0]
+            if rate > 0:
+                self._trim_backlog(q, frames * 1000.0 / rate)
+
+    def _feed_record(self, rec, stream, stop):
+        before = stream.chunks
+        stream.feed_record(rec, stop)
+        if stream.error:
+            self._last_error = stream.error
+        if stream.chunks != before:
+            self._last_audio = time.monotonic()
+        if stream.rate:
+            self._rate = stream.rate
+        if stream.nch:
+            self._nch = stream.nch
+
+    def _idle_stream(self, stream):
+        stream._reap()
+        self._latency_ms = stream.queued_ms()
+        if stream.error:
+            self._last_error = stream.error
+
     def _run(self, q, stop, device=""):
         device = device or ""
         if device.startswith("asio:"):
@@ -2092,35 +2141,55 @@ class DesktopAudioPlayer:
         else:
             stream = _WinWaveStream(device)
         self._last_error = None
+        delay_s = max(0.0, self._delay_ms) / 1000.0
+        pending = collections.deque()       # (release time, record) when A/V delay is on
         try:
             while not stop.is_set():
-                try:
-                    rec = q.get(timeout=0.25)
-                except queue.Empty:
+                if delay_s <= 0:
+                    try:
+                        rec = q.get(timeout=0.25)
+                    except queue.Empty:
+                        self._idle_stream(stream)
+                        continue
+                    if rec is None or stop.is_set():
+                        break
+                    self._note_record(rec, q)
+                    self._feed_record(rec, stream, stop)
+                    self._idle_stream(stream)
+                    continue
+                # A/V delay: delay each record by delay_s from when it arrives, holding it in `pending`.
+                now = time.monotonic()
+                while True:
+                    try:
+                        rec = q.get_nowait()
+                    except queue.Empty:
+                        break
+                    if rec is None:
+                        stop.set()
+                        break
+                    self._note_record(rec, q)
+                    pending.append((now + delay_s, rec))
+                fed = False
+                while pending and pending[0][0] <= time.monotonic() and not stop.is_set():
+                    _, rec = pending.popleft()
+                    self._feed_record(rec, stream, stop)
+                    fed = True
+                if fed or pending:
                     stream._reap()
                     self._latency_ms = stream.queued_ms()
-                    if stream.error:
-                        self._last_error = stream.error
+                wait = (pending[0][0] - time.monotonic()) if pending else 0.25
+                if wait <= 0:
+                    continue
+                try:
+                    rec = q.get(timeout=min(0.25, wait))
+                except queue.Empty:
+                    if not pending:
+                        self._idle_stream(stream)
                     continue
                 if rec is None or stop.is_set():
                     break
-                if len(rec) >= 16 and rec[:2] == b"LA":
-                    frames = struct.unpack_from("<H", rec, 4)[0]
-                    rate = struct.unpack_from("<I", rec, 8)[0]
-                    if rate > 0:
-                        self._trim_backlog(q, frames * 1000.0 / rate)
-                before = stream.chunks
-                stream.feed_record(rec, stop)
-                if stream.error:
-                    self._last_error = stream.error
-                if stream.chunks != before:
-                    self._last_audio = time.monotonic()
-                if stream.rate:
-                    self._rate = stream.rate
-                if stream.nch:
-                    self._nch = stream.nch
-                stream._reap()
-                self._latency_ms = stream.queued_ms()
+                self._note_record(rec, q)
+                pending.append((time.monotonic() + delay_s, rec))
         finally:
             stream.close()
             with self._lock:
@@ -3033,11 +3102,12 @@ class App:
                                            remote_user=getattr(self.conn, "user", "root"))
         self.desktop_audio_enabled = bool(_cfg.get("audio", True))
         self.audio_device = str(_cfg.get("audio_device", "") or "")
+        self.audio_delay_ms = clamp_audio_delay_ms(_cfg.get("audio_delay_ms", 0))
         self.screen_fast = bool(_cfg.get("screen_fast", False))
         self._screen_gen = 0
         self._screen_resp = None
         self._screen_notice = ("Connecting to MPC screen...", "", False)
-        self.audio_player = DesktopAudioPlayer(self.audio, self.audio_device)
+        self.audio_player = DesktopAudioPlayer(self.audio, self.audio_device, delay_ms=self.audio_delay_ms)
         self._audio_badge_next = 0.0
         self._obs_capture_lock = threading.Lock()
         self._top_hwnd = None
@@ -5372,7 +5442,7 @@ class App:
             st = player.status()
             if not (st.get("enabled") and st.get("playing") and not st.get("error")):
                 return 0.0
-            return max(0.0, min(220.0, float(player.latency_ms())))
+            return max(0.0, min(220.0 + AUDIO_DELAY_MAX_MS, float(player.latency_ms())))
         except Exception:
             return 0.0
 
@@ -6963,6 +7033,15 @@ class App:
                             "above. Source: MPC LINK AUDIO over the local network.",
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                  font=("Segoe UI", 8)).pack(anchor="w")
+        tk.Label(body, text="Audio delay to match video (ms)", bg=CARD_BG, fg=FG,
+                 font=("Segoe UI", 9)).pack(anchor="w", pady=(8, 0))
+        audio_delay_var = tk.StringVar(value=str(getattr(self, "audio_delay_ms", 0)))
+        delay_entry = _ui_entry(body, audio_delay_var, width=8)
+        delay_entry.pack(anchor="w", pady=(4, 2), ipady=3)
+        tk.Label(body, text="0 = off (up to %d ms). Delays desktop audio and recordings so they line up with the "
+                            "video; trails follow the delayed sound. Applies when you press Save." % AUDIO_DELAY_MAX_MS,
+                 bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
+                 font=("Segoe UI", 8)).pack(anchor="w")
 
         # ---- Live screen card
         card, body = _ui_card(cards_parent, "Live screen", {"fill": "x", "padx": 18, "pady": (0, 10)})
@@ -7132,10 +7211,26 @@ class App:
 
         def save():
             new_host = host_var.get().strip()
+            try:
+                audio_delay = int(round(float(audio_delay_var.get().strip() or "0")))
+            except ValueError:
+                messagebox.showerror(APP_NAME, "Audio delay must be a number of milliseconds (0-%d)."
+                                     % AUDIO_DELAY_MAX_MS, parent=w)
+                return
+            if audio_delay < 0 or audio_delay > AUDIO_DELAY_MAX_MS:
+                messagebox.showerror(APP_NAME, "Audio delay must be between 0 and %d ms." % AUDIO_DELAY_MAX_MS,
+                                     parent=w)
+                return
+            self.audio_delay_ms = audio_delay
+            try:
+                self.audio_player.set_delay_ms(audio_delay)
+            except Exception:
+                pass
             c = load_config()
             if new_host:
                 c["host"] = new_host
             c["skin"] = self.skin_key
+            c["audio_delay_ms"] = audio_delay
             c["trail"] = self.trail_enabled
             c["trail_screen"] = self.trail_screen
             c["trail_controls"] = self.trail_controls
@@ -7443,7 +7538,8 @@ class App:
                 self.set_status("Recording captures the window and needs Windows", error=True)
                 return
             name = "MPC"
-            rec = recorder.Recorder(self._grab_window, self.audio, name=name)
+            rec = recorder.Recorder(self._grab_window, self.audio, name=name,
+                                    delay_ms=getattr(self, "audio_delay_ms", 0))
             try:
                 rec.start()
             except Exception as e:

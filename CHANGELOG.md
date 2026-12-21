@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- New **Audio delay to match video (ms)** setting (`audio_delay_ms` in
+  `config.json`, 0-2000 ms, default 0) in Settings > Audio. It delays desktop
+  playback and Record's audio track so sound lines up with the picture; click
+  trails follow the same total delay. With `--screen akai`, picture and audio
+  already share the Remote Screen connection.
 - The virtual touch screen now shows a message over the screen area when the
   picture is unavailable: connecting at start, switching Fast/Full stream, and
   `Screen stream closed` / `Screen stream unavailable` / `Remote Screen

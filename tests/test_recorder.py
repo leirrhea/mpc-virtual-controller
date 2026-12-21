@@ -1,6 +1,7 @@
 """recorder.py with a stand-in ffmpeg (a small Python script), so it runs without ffmpeg installed."""
 import os
 import queue
+import shutil
 import struct
 import sys
 import tempfile
@@ -96,6 +97,16 @@ class RecorderTests(unittest.TestCase):
         path = rec.stop()
         with open(path, "rb") as f:
             self.assertNotIn(b"audio.wav", f.read())
+
+    def test_audio_delay_shifts_mux_offset(self):
+        rec = recorder.Recorder(lambda: None, None, ffmpeg=self.ffmpeg, out_dir=self.dir, delay_ms=250)
+        try:
+            rec.audio_start = 1.25
+            self.assertAlmostEqual(rec._audio_offset_s(), 1.5)
+            rec.audio_start = None
+            self.assertAlmostEqual(rec._audio_offset_s(), 0.25)
+        finally:
+            shutil.rmtree(rec.tmpdir, ignore_errors=True)
 
     def test_without_ffmpeg(self):
         rec = recorder.Recorder(lambda: None, None, ffmpeg=None, out_dir=self.dir)

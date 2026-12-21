@@ -880,6 +880,92 @@ class AudioAndToolbarTests(unittest.TestCase):
         self.assertEqual(q2.qsize(), 4)
         self.assertEqual(p._trimmed, 1)
 
+    def test_audio_delay_setting_clamp_latency_and_backlog(self):
+        self.assertEqual(m.clamp_audio_delay_ms("250"), 250)
+        self.assertEqual(m.clamp_audio_delay_ms(-5), 0)
+        self.assertEqual(m.clamp_audio_delay_ms("abc"), 0)
+        self.assertEqual(m.clamp_audio_delay_ms(99999), m.AUDIO_DELAY_MAX_MS)
+        p = m.DesktopAudioPlayer(None, delay_ms=500)
+        self.assertEqual(p.status()["delay_ms"], 500.0)
+        p._latency_ms = 10.0
+        self.assertEqual(p.latency_ms(), 530.0)      # 10 buffer + 20 waveOut + 500 delay
+        p.set_delay_ms(0)
+        self.assertEqual(p.latency_ms(), 30.0)
+        p.set_delay_ms(500)
+        # With a 500 ms delay the normal queue holds ~500 ms of records; trimming keeps that budget.
+        q = queue.Queue(maxsize=600)
+        for i in range(300):
+            q.put(i)
+        p._trim_backlog(q, 2.7)                      # 300 * 2.7 = 810 ms > 60 + 500
+        self.assertGreaterEqual(q.qsize(), 180)
+        self.assertLess(q.qsize(), 300)
+        q2 = queue.Queue(maxsize=256)
+        for i in range(150):
+            q2.put(i)
+        p._trim_backlog(q2, 2.7)                     # 405 ms < 560 ms budget: kept
+        self.assertEqual(q2.qsize(), 150)
+
+    def test_desktop_audio_player_delays_feed_by_configured_ms(self):
+        class FakeStream:
+            def __init__(self):
+                self.chunks = 0
+                self.rate = 0
+                self.nch = 0
+                self.error = None
+                self.times = []
+            def feed_record(self, rec, stop):
+                self.chunks += 1
+                self.times.append(time.monotonic())
+            def queued_ms(self):
+                return 0.0
+            def _reap(self):
+                pass
+            def close(self):
+                pass
+
+        class FakeReceiver:
+            def __init__(self):
+                self.q = queue.Queue()
+            def subscribe(self):
+                return self.q
+            def unsubscribe(self, q):
+                pass
+
+        st = FakeStream()
+        fr = FakeReceiver()
+        p = m.DesktopAudioPlayer(fr, delay_ms=150)
+        with mock.patch.object(m, "_WinWaveStream", return_value=st):
+            try:
+                p.enable()
+                rec = b"LA" + bytes([2, 0]) + struct.pack("<HxxII", 1024, 44100, 1) + b"\0" * 4096
+                t0 = time.monotonic()
+                fr.q.put(rec)
+                deadline = time.monotonic() + 1.0
+                while time.monotonic() < deadline and st.chunks == 0:
+                    time.sleep(0.01)
+                self.assertEqual(st.chunks, 1)
+                elapsed = st.times[0] - t0
+                self.assertGreater(elapsed, 0.10)
+                self.assertLess(elapsed, 0.8)
+            finally:
+                p.close()
+
+    def test_trail_sync_uses_total_audio_latency_including_delay(self):
+        class FakePlayer:
+            def __init__(self, latency):
+                self._latency = latency
+            def status(self):
+                return {"enabled": True, "playing": True, "error": None}
+            def latency_ms(self):
+                return self._latency
+        app = DummyApp()
+        app.trail_sync = True
+        app.desktop_audio_enabled = True
+        app.audio_player = FakePlayer(700.0)
+        self.assertEqual(m.App._trail_sync_delay_ms(app), 700.0)
+        app.trail_sync = False
+        self.assertEqual(m.App._trail_sync_delay_ms(app), 0.0)
+
     def test_trail_animation_restarts_big_and_collapses(self):
         class FakeCanvas:
             def __init__(self):
