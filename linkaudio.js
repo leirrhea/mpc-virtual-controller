@@ -5,31 +5,8 @@
 //   p.start(); p.stop(); p.setVolume(0.8);
 //
 // onState gets { playing: bool, level: 0..1, buffered: seconds, rate: Hz }, a few times a second.
+// The AudioWorkletProcessor lives in linkaudio-worklet.js next to this file.
 (function () {
-  // The worklet: a ring buffer per channel. It waits until TARGET seconds are buffered, plays, and if it
-  // falls more than MAX behind (the PC was busy) it skips ahead, so the sound stays close to the MPC.
-  var WORKLET = [
-    'class P extends AudioWorkletProcessor {',
-    '  constructor() { super(); var n = sampleRate * 4; this.L = new Float32Array(n); this.R = new Float32Array(n);',
-    '    this.n = n; this.w = 0; this.r = 0; this.primed = false; this.peak = 0; this.t = 0;',
-    '    this.target = Math.round(sampleRate * 0.09); this.max = Math.round(sampleRate * 0.35);',
-    '    this.port.onmessage = (e) => { var d = e.data;',
-    '      if (d.reset) { this.w = this.r = 0; this.primed = false; return; }',
-    '      var l = d.l, r = d.r; for (var i = 0; i < l.length; i++) { this.L[this.w] = l[i]; this.R[this.w] = r[i]; this.w = (this.w + 1) % this.n; } }; }',
-    '  avail() { return (this.w - this.r + this.n) % this.n; }',
-    '  process(ins, outs) { var o = outs[0], L = o[0], R = o[1] || o[0], f = L.length, a = this.avail();',
-    '    if (!this.primed && a >= this.target) this.primed = true;',
-    '    if (this.primed && a > this.max) { this.r = (this.w - this.target + this.n) % this.n; a = this.target; }',
-    '    if (this.primed && a >= f) { for (var i = 0; i < f; i++) { L[i] = this.L[this.r]; R[i] = this.R[this.r];',
-    '        var m = Math.abs(L[i]) > Math.abs(R[i]) ? Math.abs(L[i]) : Math.abs(R[i]); if (m > this.peak) this.peak = m;',
-    '        this.r = (this.r + 1) % this.n; } }',
-    '    else { L.fill(0); if (R !== L) R.fill(0); if (this.primed) this.primed = false; }',
-    '    if ((this.t += f) >= sampleRate / 8) { this.port.postMessage({ level: this.peak, buffered: a / sampleRate, playing: this.primed });',
-    '      this.t = 0; this.peak = 0; }',
-    '    return true; } }',
-    'registerProcessor("mpc-audio", P);'
-  ].join('\n');
-
   function MPCAudio(opts) {
     this.opts = opts || {};
     this.on = false;
@@ -54,9 +31,9 @@
     if (this.ctx) this.ctx.close();
     this.rate = rate;
     this.ctx = new AudioContext({ sampleRate: rate, latencyHint: 'interactive' });
-    var url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
     var ctx = this.ctx;
-    this.ready = ctx.audioWorklet.addModule(url).then(function () {
+    var workletUrl = this.opts.workletUrl || '/linkaudio-worklet.js';
+    this.ready = ctx.audioWorklet.addModule(workletUrl).then(function () {
       if (ctx !== self.ctx) return;
       self.node = new AudioWorkletNode(ctx, 'mpc-audio', { outputChannelCount: [2] });
       self.gain = ctx.createGain();
@@ -127,7 +104,7 @@
     }).then(retry, retry);
   };
 
-  // One record: int16 interleaved → two Float32Arrays (a mono stream goes to both sides).
+  // One record: int16 interleaved -> two Float32Arrays (a mono stream goes to both sides).
   MPCAudio.prototype.play = function (dv, nch, frames, rate) {
     var self = this;
     var l = new Float32Array(frames), r = new Float32Array(frames);

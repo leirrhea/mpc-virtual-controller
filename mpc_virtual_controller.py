@@ -2233,9 +2233,9 @@ def make_obs_server(app, port=OBS_PORT):
                 self.end_headers()
                 self.wfile.write(body)
                 return
-            if path == "/linkaudio.js":
+            if path in ("/linkaudio.js", "/linkaudio-worklet.js"):
                 try:
-                    with open(_res("linkaudio.js"), "rb") as _f:
+                    with open(_res(path[1:]), "rb") as _f:
                         body = _f.read()
                 except Exception:
                     self.send_error(404)

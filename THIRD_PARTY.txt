@@ -14,8 +14,8 @@ Bundled in the executable (built with PyInstaller --onefile --windowed):
   SDK; source and licence in third_party/linkaudio/) - Windows x64 receiver and an
   armv7 Linux receiver uploaded over SSH when LAN multicast cannot reach the PC.
   Receives HAKAI MPC LINK AUDIO over Link Audio and feeds desktop playback and the OBS page
-- linkaudio.js from MPC TOOLS by PotentialBreakfast (MIT) - Web Audio player used by
-  the OBS page
+- linkaudio.js and linkaudio-worklet.js adapted from MPC TOOLS by PotentialBreakfast
+  (MIT) - Web Audio player and AudioWorklet processor used by the OBS page
 - asio_out.exe (GPL-3.0-or-later, separate executable; source and licence in
   third_party/asio/) - Windows x64 ASIO output helper built from the public
   Steinberg ASIO host API; spawned only when an ASIO output device is selected.

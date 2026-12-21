@@ -10,6 +10,7 @@ python -m PyInstaller --noconfirm --onefile --windowed --clean ^
   --add-data "%~dp0mpc_icon.png;." ^
   --add-data "%~dp0usbmon_reader;." ^
   --add-data "%~dp0linkaudio.js;." ^
+  --add-data "%~dp0linkaudio-worklet.js;." ^
   --add-data "%~dp0third_party\linkaudio\bin\linkaudio-rx.exe;." ^
   --add-data "%~dp0third_party\linkaudio\bin\linkaudio-rx-armv7;." ^
   --add-data "%~dp0third_party\asio\bin\asio_out.exe;." ^

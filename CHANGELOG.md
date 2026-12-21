@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The Web Audio playback worklet moved from a generated Blob inside `linkaudio.js`
+  to a separate plain `linkaudio-worklet.js` loaded with `audioWorklet.addModule()`.
+  This removes the script-from-string pattern that made Windows Defender flag
+  `linkaudio.js` as `Trojan:Script/ObfusScript.A!ml` (a false positive) and block
+  the build / quarantine the extracted file.
 - New **Audio delay to match video (ms)** setting (`audio_delay_ms` in
   `config.json`, 0-2000 ms, default 0) in Settings > Audio. It delays desktop
   playback and Record's audio track so sound lines up with the picture; click
