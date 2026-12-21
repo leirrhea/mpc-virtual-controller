@@ -75,6 +75,9 @@ def main():
             lines.append("QLINK%d=%d 1" % (n, ctl["qlink_%d_touch" % n]["notes"][0]))
         for n in range(1, nq + 1):
             lines.append("QLINK%d-TURN=cc%d 1" % (n, 15 + n))
+        if model == "force":
+            lines.append("# data wheel touch sensor (Akai calls it Keypad Enter on the Force)")
+            lines.append("WHEEL-TOUCH=111 1")
         lines.append("WHEEL=cc100 1")
         if "touch_strip_press" in ctl:
             lines.append("# touch strip: 14-bit absolute position, MSB then LSB (sent with the addin's /set), press note")

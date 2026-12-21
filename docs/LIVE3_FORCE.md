@@ -98,8 +98,41 @@ above runs for `--model one`.
   - Both used `mpc-addin-remote` with the routes from `jacob-sabella/mpc-addin-remote#12` (still open).
   - Not exercised by hand on these two devices: the toolbar Record button and the click trail.
 
+## Force MIDI map notes
+
+Compiled by sunskiefer's Force MIDI map (channels, notes and CCs), from Akai's map and
+the Virtual Controller. `devices/force/buttons.conf` and `devices/force/leds.json`
+match it; the only omitted entry was the data wheel touch sensor (Note 111 on channel
+1, Akai calls it Keypad Enter), now added as `WHEEL-TOUCH` and sent when the virtual
+data dial is clicked without turning.
+
+Free numbers ? used numbers press, turn or light Force controls when they reach the
+Force panel's own MIDI port (e.g. MockbaMod's Private port), so keep instrument MIDI
+there on the free ones:
+
+- channels **2?9** and **11?16**
+- channel 1 notes: 6?8, 10, 12?34, 39?40, 50?51, 64?66, 68?72, 74?80, 104?110,
+  119?121, 125?127
+- channel 1 CCs: 6?8, 10, 12?15, 24?31, 33?34, 39?48, 50?51, 64?66, 68?72, 74?80,
+  83?90, 96?99, 101?111, 119?121, 125?127
+- channel 10 notes: 0?53 and 118?127 (54?117 are the 64 pads)
+
+Other notes from the map:
+
+- Pad rows are reversed from Akai's printed map on the real Force: the top row is
+  notes 54?61 (verified by hardware capture and matching the profile here).
+- Pads also send polyphonic pressure on channel 10, notes 54?117; the virtual pads
+  send velocity only.
+- Button LED values: 0 off, 1 dim, 3 full, 2/4 second colour. Every Force button LED
+  has a dim state, and the MPC shows "off" as dim (1).
+- Q-Link OLED displays 0?7 are shown; the MPC can also send display 16 on the Force
+  (not shown here).
+- Model ID in SysEx is 0x40. Force 2 (R1, no Force panel on USB) takes lights, pad
+  colours and displays from a `/panel` helper; not supported here.
+
 ## Open
 
 - Which of a Live III pad's four LED ids is which corner is a best guess (`pad_zone_image`).
-- How MPC's button LED values map to dim / bright (`device_led_level`) is read from observation.
+- `device_led_level` draws Force second-colour LED values 2/4 as dim (second colour not
+  modelled); the Live III dim / bright mapping is still read from observation.
 - State files (`pad_colors.json` etc.) are shared between models.

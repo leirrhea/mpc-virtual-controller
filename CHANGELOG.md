@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Force: clicking the virtual data dial without turning now sends the Force data
+  wheel touch note (`WHEEL-TOUCH`, Note 111 on channel 1, Akai's Keypad Enter),
+  which was the only missing entry from sunskiefer's Force MIDI map. Docs now
+  include the map's free MIDI numbers and related Force notes.
 - The Web Audio playback worklet moved from a generated Blob inside `linkaudio.js`
   to a separate plain `linkaudio-worklet.js` loaded with `audioWorklet.addModule()`.
   This removes the script-from-string pattern that made Windows Defender flag

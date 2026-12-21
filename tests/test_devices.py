@@ -65,11 +65,15 @@ class DeviceModelTests(unittest.TestCase):
         force = load_profile("force")
         for name, note in (("KNOBS", 1), ("MENU", 2), ("MATRIX", 3), ("NOTE", 4), ("CLIP", 9), ("MIXER", 11),
                            ("SAVE", 36), ("EDIT", 37), ("UP", 112), ("RIGHT", 115), ("LAUNCH", 116),
-                           ("MUTE", 91), ("ARM", 93), ("COPY", 122)):
+                           ("MUTE", 91), ("ARM", 93), ("COPY", 122), ("WHEEL-TOUCH", 111)):
             self.assertEqual(int(force[name][0]), note, name)
         # pads: top row 54..61, bottom-right 117 (Force capture), PAD1 = bottom-left
         self.assertEqual(force["PAD57"], ["54", "10"])
         self.assertEqual(force["PAD8"], ["117", "10"])
+
+    def test_dial_press_name_per_model(self):
+        self.assertEqual(build("force").dial_press_name, "WHEEL-TOUCH")
+        self.assertIsNone(build("live3").dial_press_name)
 
     def test_hit_test(self):
         app = build("live3")

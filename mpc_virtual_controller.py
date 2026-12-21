@@ -2969,6 +2969,7 @@ class App:
     model = "one"            # class defaults, so partly built instances (tests, tools) act as the MPC One
     device_layout = None
     profile_path = None
+    dial_press_name = "CURSOR-CENTRE"   # button sent when the data dial is clicked without turning
 
     def __init__(self, root, conn, info, buttons, knobs, meta, model="one",
                  screen_source="addin", rscreen_password=""):
@@ -3312,6 +3313,9 @@ class App:
         with open(os.path.join(DEVICES_DIR, self.model, "layout.json"), encoding="utf-8") as f:
             lay = json.load(f)
         self.device_layout = lay
+        # Force's data wheel has a capacitive touch sensor (Note 111 on channel 1; Akai calls it
+        # Keypad Enter) instead of a centre click; Live III has no dial press.
+        self.dial_press_name = "WHEEL-TOUCH" if self.model == "force" else None
         self.design_w, self.design_h = int(round(lay["design"][0])), int(round(lay["design"][1]))
         self.screen_rect = tuple(lay["screen"])
         self.bezel = tuple(lay["bezel"])
@@ -3387,7 +3391,9 @@ class App:
     @staticmethod
     def device_led_level(value):
         """MPC's LED value as 0 off / 1 dim / 2 bright. Seen on the Live III: 0, 1, 2, 3, 4, 5, 7; 3, 5 and 7 show
-        as bright (STOP when stopped, MAIN in Main mode, TC on) - a reading to confirm against the panel."""
+        as bright (STOP when stopped, MAIN in Main mode, TC on) - a reading to confirm against the panel.
+        The Force MIDI map documents 0 off, 1 dim, 3 full, 2/4 second colour; 2/4 are drawn as dim here
+        (the second colour is not modelled)."""
         if value <= 0:
             return 0
         return 2 if value in (3, 5, 7) or value >= 8 else 1
@@ -5654,8 +5660,9 @@ class App:
         elif drag == "dial" and self._dial_drag:
             d = self._dial_drag
             self._dial_drag = None
-            if d["moved"] == 0 and "CURSOR-CENTRE" in self.available:
-                self.tap_button("CURSOR-CENTRE", hold=100)
+            press = getattr(self, "dial_press_name", "CURSOR-CENTRE")
+            if d["moved"] == 0 and press and press in self.available:
+                self.tap_button(press, hold=100)
 
     def _canvas_right(self, event):
         bxby = self._canvas_base_xy(event)
