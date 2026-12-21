@@ -72,8 +72,13 @@ On an MPC One+ (MPC OS 3.11.0.12, Remote Screen enabled, Share Audio on):
 - a real window+audio recording with ffmpeg produced an H.264 1120x850 25 fps + AAC stereo 44.1 kHz
   MP4 that decoded cleanly.
 
-Physical MPC Live III / Force screen-sharing and the password-refused / reconnect paths were not
-exercised on hardware here.
+Also verified by sd88me on current `main` (`1fbef80`) on **MPC Live III** and an **Akai Force (stock
+MPC OS 3.10.1)**: Remote Screen 1280x800 with input offered, lossless 44.1 kHz stereo audio via
+`DesktopAudioPlayer` (waveOut) without errors, 6 s real ffmpeg recordings (H.264 1280x800 + AAC stereo
+44.1 kHz), and a refused wrong password (`auth_failed` set, no retry) on the Live III.
+
+The password-refused / reconnect paths were not exercised on the MPC One+ here; the toolbar Record
+button and click trail were not exercised by hand on the Live III/Force.
 
 ## Tests
 

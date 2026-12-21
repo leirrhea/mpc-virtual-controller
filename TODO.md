@@ -55,6 +55,11 @@ mode and OBS paths still work.
 
 ## Follow-ups before the next release
 
+- Hardware smoke-test on Live III / Force after `1fbef80`: sd88me tested screen sharing, audio,
+  recordings, wrong password and `_poll_device_state` at `1fbef80` (see `docs/LIVE3_FORCE.md` and
+  `docs/REMOTE_SCREEN.md`). Later commits added the A/V audio delay (`c77d3a8`) and moved the Web Audio
+  worklet to `linkaudio-worklet.js` (`bd651b5`, Defender false-positive fix); a quick re-check on those
+  devices is still worthwhile, plus the hand-tested toolbar Record button and click trail.
 - Upstream (`mpc-addin-remote`): expose `max_fps` in `/info` so clients can see the
   effective stream cap (tiny change in `src/remote.c` `serve_info`); also ask the
   maintainer about the default cap of 10 and whether a different default or docs

@@ -86,6 +86,17 @@ above runs for `--model one`.
 - On an MPC Live III and a Force: screen, touch, buttons, pads, Q-Links; pad, step and button lights;
   the Force's Q-Link displays and crossfader; the Live III touch strip and Q-Link dots. On the Live III
   the app's Q-Link knobs light the same Q-Link on the MPC screen as the hardware ones.
+- Hardware results on current `main` (`1fbef80`), reported by sd88me:
+  - **MPC Live III:** Remote Screen 1280x800 with input offered; lossless 44.1 kHz stereo audio via
+    `DesktopAudioPlayer` (waveOut), no errors; real ffmpeg recording H.264 1280x800 + AAC stereo
+    44.1 kHz, 6 s; wrong password refused (`auth_failed` set, no retry); `_poll_device_state` against
+    the real add-in: 16 pads lit, 44 button LEDs; app `--model live3 --direct --screen akai` ran 25 s
+    connected with no errors.
+  - **Akai Force (stock MPC OS 3.10.1):** same Remote Screen 1280x800, lossless 44.1 kHz stereo audio
+    and 6 s real ffmpeg recording results; `_poll_device_state`: 22 pads lit, 34 button LEDs, 4 track
+    colours, all 8 Q-Link displays with content.
+  - Both used `mpc-addin-remote` with the routes from `jacob-sabella/mpc-addin-remote#12` (still open).
+  - Not exercised by hand on these two devices: the toolbar Record button and the click trail.
 
 ## Open
 
