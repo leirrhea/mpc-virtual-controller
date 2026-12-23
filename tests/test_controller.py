@@ -1426,11 +1426,12 @@ class QLinkPanelTests(unittest.TestCase):
                 for i, n in enumerate(names)]
 
     class FakeScreen:
-        """Minimal PIL-like 1280x800/640x400 frame for detect_crossfader_screen."""
-        def __init__(self, bright="A", size=(1280, 800), page=True):
+        """Minimal PIL-like 1280x800/640x400 frame for crossfader page detection/readback."""
+        def __init__(self, bright="A", size=(1280, 800), page=True, handle_x=None):
             self.size = size
             self.bright = bright
             self.page = page
+            self.handle_x = handle_x
 
         def load(self):
             return self
@@ -1441,6 +1442,8 @@ class QLinkPanelTests(unittest.TestCase):
                 return (26, 26, 29)
             X = x * 1280.0 / self.size[0]
             Y = y * 800.0 / self.size[1]
+            if self.handle_x is not None and abs(X - self.handle_x) <= 3 and 344 <= Y <= 470:
+                return (244, 244, 246)
             if 48 <= X <= 129 and 365 <= Y <= 447:
                 return (210, 212, 220) if self.bright == "A" else (30, 30, 34)
             if 381 <= X <= 461 and 365 <= Y <= 447:
@@ -1466,6 +1469,9 @@ class QLinkPanelTests(unittest.TestCase):
         app._xfader_last_click = 0.0
         app._xfader_last_click_kind = None
         app._xfader_sending = False
+        app._xfader_sent_at = 0.0
+        app._xfader_save_job = None
+        app._drag = None
         app._xfader_pending = None
         app._closing = False
         app._last_frame_pil = None
@@ -1483,6 +1489,8 @@ class QLinkPanelTests(unittest.TestCase):
         app._xfader_press = lambda kind, apply: m.App._xfader_press(app, kind, apply)
         app._screen_xfader_value = lambda bx, by: m.App._screen_xfader_value(app, bx, by)
         app._xfader_set = lambda value, force=False: m.App._xfader_set(app, value, force=force)
+        app._schedule_xfader_save = lambda: m.App._schedule_xfader_save(app)
+        app._sync_xfader_from_frame = lambda im: m.App._sync_xfader_from_frame(app, im)
         app._xfader_queue_send = lambda value: m.App._xfader_queue_send(app, value)
         app._xfader_send_worker = lambda: m.App._xfader_send_worker(app)
         app._xfader_sent = lambda res, err: m.App._xfader_sent(app, res, err)
@@ -1624,6 +1632,17 @@ class QLinkPanelTests(unittest.TestCase):
         app._xfader_last_click = 0.0
         press_at_a()
         self.assertEqual(app.xfader_value, 0)
+
+    def test_read_crossfader_screen_value(self):
+        for hx, exp in ((180, 0), (256, 64), (332, 127)):
+            self.assertEqual(m.read_crossfader_screen_value(
+                self.FakeScreen("A", handle_x=hx)), exp)
+        self.assertIn(m.read_crossfader_screen_value(
+            self.FakeScreen("A", size=(640, 400), handle_x=294)), (94, 95, 96))
+        self.assertEqual(m.read_crossfader_screen_value(
+            self.FakeScreen("B", handle_x=218)), 32)
+        self.assertIsNone(m.read_crossfader_screen_value(self.FakeScreen("A", page=False)))
+        self.assertIsNone(m.read_crossfader_screen_value(None))
 
     def test_crossfader_screen_detection(self):
         self.assertTrue(m.detect_crossfader_screen(self.FakeScreen("A")))

@@ -15,6 +15,12 @@
   **Unverified Controller Scripts** enabled; reload scripts (toggle that enhancement
   off/on) or restart the MPC after installing. The helper `.ini` now binds to the add-in's
   MIDI ports (`MPC Remote Out` / `MPC Remote In`).
+- **Crossfader sync/polish:** the app remembers the last A/B value in `config.json`
+  (`xfader_value`) and, whenever the MPC shows the Q-Link Edit > Crossfader page, reads the
+  handle position from the screen frames to re-sync with changes made elsewhere. Long
+  Q-Link target names in the 2-column all-16 view wrap instead of ellipsizing, and the
+  helper installer checks the add-in MIDI ports and enhancement settings, reporting what is
+  missing instead of failing silently.
 - Optional **Project A/B crossfader in the side column** (Settings > Q-Link panel > Show
   Project A/B crossfader in side column, `xfader_panel` in `config.json`, default off):
   a draggable card in the Q-Link side column styled after the MPC's Project Crossfader

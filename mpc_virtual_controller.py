@@ -746,6 +746,39 @@ def detect_crossfader_screen(im):
         return False
 
 
+def read_crossfader_screen_value(im):
+    """Read the Project Crossfader value (0-127) from an MPC Crossfader screen frame, or None.
+
+    The MPC screen's A/B widget has a tall white handle between x=180 (0/A) and x=332 (127/B)
+    at 1280x800; this scans that strip for the handle when the Crossfader page is showing.
+    """
+    if not detect_crossfader_screen(im):
+        return None
+    try:
+        w, h = im.size
+        px = im.load()
+        sx, sy = w / 1280.0, h / 800.0
+        xs = []
+        for X in range(170, 342):
+            ix = min(w - 1, max(0, int(X * sx)))
+            bright = total = 0
+            for Y in range(346, 468, 3):
+                iy = min(h - 1, max(0, int(Y * sy)))
+                r, g, b = px[ix, iy][:3]
+                total += 1
+                if r > 210 and g > 210 and b > 210 and abs(r - g) < 25 and abs(g - b) < 25:
+                    bright += 1
+            if bright >= max(3, int(total * 0.5)):
+                xs.append(X)
+        if not xs:
+            return None
+        cx = (min(xs) + max(xs)) / 2.0
+        frac = max(0.0, min(1.0, (cx - 180.0) / 152.0))
+        return int(round(frac * 127.0))
+    except Exception:
+        return None
+
+
 def _free_port():
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -3213,11 +3246,16 @@ class App:
         self.qlink_panel = _cfg.get("qlink_panel") if _cfg.get("qlink_panel") in QLINK_PANEL_MODES else "off"
         self.qlink_values = []
         self.xfader_panel = bool(_cfg.get("xfader_panel", False))
-        self.xfader_value = 64
+        try:
+            self.xfader_value = max(0, min(127, int(_cfg.get("xfader_value", 64))))
+        except (TypeError, ValueError):
+            self.xfader_value = 64
         self._xfader_hit = None
         self._xfader_last_click = 0.0
         self._xfader_last_click_kind = None
         self._xfader_sending = False
+        self._xfader_sent_at = 0.0
+        self._xfader_save_job = None
         self._xfader_pending = None
         self._qlink_side_rect = None
         self._qlink_proc = None
@@ -5469,15 +5507,15 @@ class App:
                                 self._draw_qlink_ring(canvas, ring_x, cy, ring_r,
                                                       row["position"], tags)
                                 has_val = bool(row["value"])
-                                tgt = self._canvas_fit_text(row["target"].upper(), tgt_font, text_w)
-                                ty = cy - (cell_sz * 0.55 if has_val else 0.0)
-                                canvas.create_text(text_x, ty, text=tgt, fill="#d7d9de",
-                                                   font=tgt_font, anchor="w", tags=tags)
+                                tgt = row["target"].upper() or "\u2014"
+                                canvas.create_text(text_x, y + 2.0, text=tgt, fill="#d7d9de",
+                                                   font=tgt_font, anchor="nw", width=text_w,
+                                                   justify="left", tags=tags)
                                 if has_val:
-                                    val = self._canvas_fit_text(row["value"], val_font, text_w)
-                                    canvas.create_text(text_x, cy + cell_sz * 0.75,
-                                                       text=val, fill="#f2f2f4",
-                                                       font=val_font, anchor="w", tags=tags)
+                                    canvas.create_text(text_x, y + row_h - 2.0,
+                                                       text=row["value"], fill="#f2f2f4",
+                                                       font=val_font, anchor="sw", width=text_w,
+                                                       justify="left", tags=tags)
                                 y += row_h
                     canvas.create_line(tx + col_w + col_gap / 2.0, body_top + 1.0,
                                        tx + col_w + col_gap / 2.0, body_top + avail - 1.0,
@@ -5565,9 +5603,45 @@ class App:
         if v == getattr(self, "xfader_value", None) and not force:
             return
         self.xfader_value = v
+        self._xfader_sent_at = time.monotonic()
         self._draw_qlink_panel()
         self.set_status("Project A/B: %d" % v)
+        self._schedule_xfader_save()
         self._xfader_queue_send(v)
+
+    def _sync_xfader_from_frame(self, im):
+        """Follow the MPC Crossfader page's own handle when it changes elsewhere."""
+        if getattr(self, "_drag", None) in ("xfader_card", "xfader_screen"):
+            return
+        if time.monotonic() - getattr(self, "_xfader_sent_at", 0.0) < 0.35:
+            return
+        val = read_crossfader_screen_value(im)
+        if val is None or val == getattr(self, "xfader_value", None):
+            return
+        self.xfader_value = val
+        self._draw_qlink_panel()
+        self._schedule_xfader_save()
+
+    def _schedule_xfader_save(self):
+        root = getattr(self, "root", None)
+        after = getattr(root, "after", None)
+        if after is None or getattr(self, "_closing", False):
+            return
+        try:
+            if getattr(self, "_xfader_save_job", None) is not None:
+                root.after_cancel(self._xfader_save_job)
+            self._xfader_save_job = root.after(700, self._save_xfader_config)
+        except Exception:
+            self._xfader_save_job = None
+
+    def _save_xfader_config(self):
+        self._xfader_save_job = None
+        try:
+            c = load_config()
+            c["xfader_value"] = int(getattr(self, "xfader_value", 64))
+            save_config(c)
+        except Exception:
+            pass
 
     def _xfader_queue_send(self, value):
         self._xfader_pending = int(value)
@@ -5686,11 +5760,26 @@ class App:
             if r.returncode:
                 msg = (r.stderr or r.stdout or b"").decode("utf-8", "replace").strip()
                 raise RuntimeError(msg or "ssh command failed")
+            return (r.stdout or b"").decode("utf-8", "replace")
+
+        clients = ssh("cat /proc/asound/seq/clients 2>/dev/null || true", timeout=15)
+        if clients and ("MPC Remote Out" not in clients or "MPC Remote In" not in clients):
+            raise RuntimeError("The MPC Remote add-in MIDI ports are not present on the MPC. "
+                               "Start the app connection (which loads the add-in), then install the helper again.")
         ssh("mkdir -p '%s'" % base, timeout=15)
         for name, text in (("mvcQlinks.lua", lua), ("mvcQlinks.ini", ini)):
             ssh("cat > '%s/%s.new'" % (base, name), data=text.encode("utf-8"))
         ssh("cd '%s' && mv -f mvcQlinks.lua.new mvcQlinks.lua && mv -f mvcQlinks.ini.new mvcQlinks.ini" % base,
             timeout=15)
+        settings = ssh("cat /data/Settings/MPC/MPC.settings 2>/dev/null || true", timeout=15)
+        off = []
+        if 'name="Enhancements.Enabled" val="0"' in settings:
+            off.append("Enable Enhancements")
+        if 'name="Enhancements.UnverifiedControllerScripts" val="0"' in settings:
+            off.append("Unverified Controller Scripts")
+        if off:
+            return ("Q-Link helper installed on the MPC, but switch on %s in Preferences > Enhancements "
+                    "(and reload scripts) to load it." % " and ".join(off))
         return ("Q-Link helper installed on the MPC. Toggle Preferences > Enhancements > "
                 "Unverified Controller Scripts off/on (or restart the MPC) to load it.")
 
@@ -5855,6 +5944,10 @@ class App:
                 bank = self._detect_qlink_bank(im)
                 if bank:
                     self._set_qlink_bank(bank)
+            if im.size in ((1280, 800), (640, 400)):
+                sync = getattr(self, "_sync_xfader_from_frame", None)
+                if sync is not None:
+                    sync(im)
             self._update_screen_photo()
             self._update_big_screen(im)
         except Exception as e:
@@ -8331,6 +8424,12 @@ class App:
             self._close_when_saved()
             return
         self._closing = True
+        try:
+            c = load_config()
+            c["xfader_value"] = int(getattr(self, "xfader_value", 64))
+            save_config(c)
+        except Exception:
+            pass
         if self.rs is not None:
             try:
                 self.rs.stop()

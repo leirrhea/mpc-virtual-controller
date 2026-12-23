@@ -60,7 +60,9 @@ Requirements and one-time setup:
 2. Click **Install Q-Link helper on MPC** in Settings > Q-Link panel.
 3. MPC scans controller scripts on start-up or when **Unverified Controller Scripts** is
    toggled off and on again: do either once after installing. Later changes to the panel
-   settings take effect in the app immediately.
+   settings take effect in the app immediately. The installer checks that the add-in's
+   `MPC Remote Out` / `MPC Remote In` ports exist and warns if Enable Enhancements or
+   Unverified Controller Scripts is still off.
 
 Without the helper (or before it has loaded), the Q-Link panel shows a "Waiting for Q-Link
 helper..." message. If the helper stops or the SSH journal stream drops, the app retries it.
@@ -72,10 +74,13 @@ helper..." message. If the helper stops or the SSH journal stream drops, the app
   panel, and CC 20 values 0/32/64/96/127 moved the Project Crossfader linearly (A end / 25 % /
   centre / 75 % / B end). The app's side-card drag, the on-screen A/B widget drag and the MCP
   `send_midi` bridge were verified live too.
-- The A/B card and the on-screen drag send values while dragging; the card starts at 64 and
-  the MPC side has no Lua getter for the current crossfader position, so there is no
-  read-back/sync if something else moves it. Dragging the screen widget sends no touch
+- The A/B card and the on-screen drag send values while dragging; the last value is saved in
+  `config.json` (`xfader_value`). Whenever the MPC shows the Q-Link Edit > Crossfader page,
+  the app reads the handle position from the screen frames and re-syncs with changes made
+  elsewhere (the Lua API itself has no getter). Dragging the screen widget sends no touch
   events to the MPC.
+- Targets and values in the 2-column all-16 view wrap onto a second line when needed instead
+  of being cut off.
 - The current-bank Q-Link view follows the app's Q-Link bank tracking (hardware Q-LINK button,
   bank LEDs / plugin-page highlight on MPC One). If the bank is not known, bank 1 is shown.
 - **Force hardware crossfader (different control):** the Force crossfader is absolute CC 32 on
