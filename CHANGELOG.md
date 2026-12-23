@@ -14,18 +14,21 @@
   **Unverified Controller Scripts** enabled; reload scripts (toggle that enhancement
   off/on) or restart the MPC after installing. The helper `.ini` now binds to the add-in's
   MIDI ports (`MPC Remote Out` / `MPC Remote In`).
-- Optional **Project A/B crossfader slider** (Settings > Q-Link panel > Show Project A/B
-  crossfader, `xfader_panel` in `config.json`, default off): a draggable A/B slider in the
-  side column for the MPC's Project Crossfader (Crossfader 1). The app sends MIDI CC 20 on
-  channel 16 through the add-in's MCP `send_midi`; the helper maps it and calls
-  `mpc.force.crossfader.Move(value / 127)` (normalised 0.0-1.0), which works on the MPC
-  One+ as well as other MPC OS 3.11 models. 0 = all A, 127 = all B. Verified live on an
-  MPC One+ (0/32/64/96/127 moved the Project Crossfader linearly).
+- Optional **Project A/B crossfader drag on the MPC screen** (Settings > Q-Link panel >
+  Drag Project A/B crossfader on the MPC screen, `xfader_panel` in `config.json`, default
+  off): on the MPC's Q-Link Edit > Crossfader page, dragging the A/B widget on the virtual
+  screen in the app moves the MPC's Project Crossfader (Crossfader 1) instead of sending
+  touches. The page is recognised from the screen frame (bright A or B box plus track);
+  the drag position maps 0-127 and goes to the helper as MIDI CC 20 on channel 16 through
+  the add-in's MCP `send_midi`; the helper calls `mpc.force.crossfader.Move(value / 127)`
+  (normalised 0.0-1.0), which works on the MPC One+ as well as other MPC OS 3.11 models.
+  0 = all A, 127 = all B. Verified live on an MPC One+ (0/32/64/96/127 moved the Project
+  Crossfader linearly).
 - Force crossfader (absolute CC 32, channel 1): the Force panel's virtual fader also
   follows the physical Force crossfader from the add-in `/input` stream now, and
   sending it from the app falls back from `/set` to the older `/cc` route. MPC One /
-  One+ has no physical crossfader or touch strip; the optional Project A/B slider above
-  drives the MPC's Project Crossfader via Lua instead.
+  One+ has no physical crossfader or touch strip; the optional on-screen Project A/B drag
+  above drives the MPC's Project Crossfader via Lua instead.
 
 ## 1.0.2 - 2026-12-23
 

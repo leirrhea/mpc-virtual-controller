@@ -1425,6 +1425,30 @@ class QLinkPanelTests(unittest.TestCase):
         return [{"index": i, "target": n, "value": "v%d" % i, "position": i}
                 for i, n in enumerate(names)]
 
+    class FakeScreen:
+        """Minimal PIL-like 1280x800/640x400 frame for detect_crossfader_screen."""
+        def __init__(self, bright="A", size=(1280, 800), page=True):
+            self.size = size
+            self.bright = bright
+            self.page = page
+
+        def load(self):
+            return self
+
+        def __getitem__(self, xy):
+            x, y = xy
+            if not self.page:
+                return (26, 26, 29)
+            X = x * 1280.0 / self.size[0]
+            Y = y * 800.0 / self.size[1]
+            if 48 <= X <= 129 and 365 <= Y <= 447:
+                return (210, 212, 220) if self.bright == "A" else (30, 30, 34)
+            if 381 <= X <= 461 and 365 <= Y <= 447:
+                return (210, 212, 220) if self.bright == "B" else (30, 30, 34)
+            if 175 <= X <= 335 and 403 <= Y <= 411:
+                return (0, 0, 0)
+            return (26, 26, 29)
+
     def _app(self, mode, xfader=False):
         app = DummyApp()
         app.canvas = self.FakeCanvas()
@@ -1438,18 +1462,17 @@ class QLinkPanelTests(unittest.TestCase):
         app.qlink_values = self._values()
         app.xfader_panel = xfader
         app.xfader_value = 64
-        app._xfader_hit = None
+        app._fader_hit = None
         app._xfader_sending = False
         app._xfader_pending = None
         app._closing = False
+        app._last_frame_pil = None
+        app.set_status = lambda *a, **k: None
         app._qlink_panel_rows = lambda mode=None: m.App._qlink_panel_rows(app, mode)
         app._canvas_fit_text = lambda text, font, max_width: text
         app._draw_qlink_ring = lambda canvas, cx, cy, r, value, tags: m.App._draw_qlink_ring(
             app, canvas, cx, cy, r, value, tags)
-        app._draw_xfader_card = lambda canvas, x0, y0, x1, y1, tags, standalone=False: \
-            m.App._draw_xfader_card(app, canvas, x0, y0, x1, y1, tags, standalone=standalone)
-        app._xfader_hit_at = lambda x, y: m.App._xfader_hit_at(app, x, y)
-        app._xfader_set_from_x = lambda x, force=False: m.App._xfader_set_from_x(app, x, force=force)
+        app._screen_xfader_value = lambda bx, by: m.App._screen_xfader_value(app, bx, by)
         app._xfader_set = lambda value, force=False: m.App._xfader_set(app, value, force=force)
         app._xfader_queue_send = lambda value: m.App._xfader_queue_send(app, value)
         app._xfader_send_worker = lambda: m.App._xfader_send_worker(app)
@@ -1506,35 +1529,16 @@ class QLinkPanelTests(unittest.TestCase):
         self.assertIn("TRACK LEVEL", joined)
         self.assertIn("SEQUENCE LOOP END", joined)
 
-    def test_xfader_card_draws_alone_and_with_qlink(self):
-        app = self._app("off", xfader=True)
-        app.xfader_value = 32
-        m.App._draw_qlink_panel(app)
-        texts = self._texts(app)
-        self.assertIn("A/B CROSSFADER", texts)
-        self.assertIn("32", texts)
-        self.assertIn("A", texts)
-        self.assertIn("B", texts)
-        self.assertIsNotNone(app._xfader_hit)
-        self.assertIn("qlink_panel", app.canvas.raised)
-        app = self._app("bank", xfader=True)
-        m.App._draw_qlink_panel(app)
-        texts = self._texts(app)
-        self.assertIn("Q-LINK", texts)
-        self.assertIn("A/B CROSSFADER", texts)
-        self.assertIn("TIME DIVISION", texts)
-        self.assertIsNotNone(app._xfader_hit)
-        # the crossfader hit box is inside the side column, below the Q-Link rows
-        g = app._xfader_hit
-        self.assertGreaterEqual(g["y0"], 20.0 + 250.0)
-        self.assertLessEqual(g["y1"], 520.0)
+    def test_crossfader_screen_detection(self):
+        self.assertTrue(m.detect_crossfader_screen(self.FakeScreen("A")))
+        self.assertTrue(m.detect_crossfader_screen(self.FakeScreen("B")))
+        self.assertTrue(m.detect_crossfader_screen(self.FakeScreen("A", size=(640, 400))))
+        self.assertFalse(m.detect_crossfader_screen(self.FakeScreen("A", page=False)))
+        self.assertFalse(m.detect_crossfader_screen(None))
 
-    def test_xfader_slider_maps_and_sends_cc(self):
+    def test_screen_xfader_maps_and_sends_cc(self):
         app = self._app("off", xfader=True)
-        m.App._draw_qlink_panel(app)
-        g = app._xfader_hit
-        app._draw_qlink_panel = lambda: None
-        app.set_status = lambda *a, **k: None
+        app._last_frame_pil = self.FakeScreen("A")
         class Conn:
             def __init__(self):
                 self.calls = []
@@ -1547,24 +1551,30 @@ class QLinkPanelTests(unittest.TestCase):
             if done is not None:
                 done(res, None)
         app.submit = fake_submit
-        m.App._xfader_set_from_x(app, g["track_x0"])
-        self.assertEqual(app.xfader_value, 0)
-        m.App._xfader_set_from_x(app, g["track_x1"])
+        def base(xs, ys=407.0):
+            return (10.0 + xs / 1280.0 * 400.0, 20.0 + ys / 800.0 * 250.0)
+        self.assertEqual(m.App._screen_xfader_value(app, *base(180.0)), 0)
+        self.assertEqual(m.App._screen_xfader_value(app, *base(332.0)), 127)
+        self.assertIn(m.App._screen_xfader_value(app, *base(256.0)), (63, 64))
+        self.assertIsNone(m.App._screen_xfader_value(app, *base(600.0)))
+        app.xfader_panel = False
+        self.assertIsNone(m.App._screen_xfader_value(app, *base(256.0)))
+        app.xfader_panel = True
+        app._last_frame_pil = self.FakeScreen("A", page=False)
+        self.assertIsNone(m.App._screen_xfader_value(app, *base(256.0)))
+        app._last_frame_pil = self.FakeScreen("B")
+        self.assertIn(m.App._screen_xfader_value(app, *base(256.0)), (63, 64))
+        # setting a value sends CC 20 on channel 16 through the add-in MCP send_midi tool
+        m.App._xfader_set(app, 0, force=True)
+        m.App._xfader_set(app, 127)
         self.assertEqual(app.xfader_value, 127)
-        mid = (g["track_x0"] + g["track_x1"]) / 2.0
-        m.App._xfader_set_from_x(app, mid)
-        self.assertIn(app.xfader_value, (63, 64))
-        self.assertEqual(len(app.conn.calls), 3)
+        self.assertEqual(len(app.conn.calls), 2)
         for tool, args in app.conn.calls:
             self.assertEqual(tool, "send_midi")
             self.assertEqual(args["type"], "cc")
             self.assertEqual(args["channel"], 16)
             self.assertEqual(args["controller"], 20)
-        self.assertEqual([a["value"] for _, a in app.conn.calls],
-                         [0, 127, app.xfader_value])
-        # the hit test only accepts points inside the drawn sidebar
-        self.assertTrue(m.App._xfader_hit_at(app, g["x0"] + 2, g["y0"] + 2))
-        self.assertFalse(m.App._xfader_hit_at(app, g["x0"] - 5, g["y0"] + 2))
+        self.assertEqual([a["value"] for _, a in app.conn.calls], [0, 127])
 
     def test_panel_off_and_waiting(self):
         app = self._app("off")
