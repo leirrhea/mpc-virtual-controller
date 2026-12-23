@@ -1,8 +1,10 @@
 # Virtual Q-Link side panel (MPC OS 3.11+)
 
-The optional **Q-Link panel** draws the Q-Link target names and value strings over the right side of
-the virtual touch screen. The MPC's own Q-Link panel can stay closed (freeing the hardware screen),
-while the controller still shows what the Q-Links control and their current values.
+The optional **Q-Link panel** is drawn as a dark side column beside the MPC panel, on the black
+background to the right of the app's panel (it does not cover the virtual touch screen). The MPC's
+own Q-Link panel can stay closed (freeing the hardware screen), while the controller still shows what
+the Q-Links control and their current values. The app narrows the panel area slightly while the
+column is shown so both fit side by side.
 
 Choose it in **Settings > Q-Link panel**:
 
@@ -49,6 +51,10 @@ helper..." message. If the helper stops or the SSH journal stream drops, the app
   fails, the generated `.ini` can be edited by hand.
 - The current-bank view follows the app's Q-Link bank tracking (hardware Q-LINK button, bank LEDs /
   plugin-page highlight on MPC One). If the bank is not known, bank 1 is shown.
+- **Force crossfader (not on MPC One):** the Force crossfader is absolute CC 32 on channel 1
+  (0 = A, 127 = B). The Force panel can drag it (sent through the add-in `/set` route, with a `/cc`
+  fallback for older builds), and hardware fader moves from `/input` now update the virtual cap too.
+  The Q-Link side panel itself only shows Q-Link slots; the crossfader is a separate control.
 - `mpc.filesystem.Write` is not exposed by the MPC 3.11 standalone build tested, so the helper uses
   the journal (`print`) rather than a file export.
 - This does not show a screenshot of the MPC's own Q-Link panel; it draws a virtual panel from the

@@ -2,16 +2,20 @@
 
 ## Unreleased
 
-- Optional **Q-Link side panel** on the virtual screen (Settings > Q-Link panel):
-  Off, Current bank (4 Q-Links), or All 16 Q-Links grouped by bank. It reads live
-  Q-Link target names, value strings and positions from MPC OS 3.11 through a small
-  read-only controller script (`mvcQlinks.lua`, installed to the MPC's Devices
-  folder from Settings) and the existing SSH connection; the MPC's own Q-Link panel
-  can stay closed. Needs **Unverified Controller Scripts** enabled; reload scripts
-  (toggle that enhancement off/on) or restart the MPC after installing. Works with
-  the MPC One+; other models need a matching internal MIDI port name.
-- The virtual screen now also keeps the Q-Link panel above screen/LED updates and
-  click trails; its placeholder explains how to install the helper when selected.
+- Optional **Q-Link side panel** (Settings > Q-Link panel): Off, Current bank
+  (4 Q-Links), or All 16 Q-Links grouped by bank, drawn as a dark column on the black
+  background beside the MPC panel (does not cover the virtual screen; the panel area
+  narrows slightly while it is shown). It reads live Q-Link target names, value
+  strings and positions from MPC OS 3.11 through a small read-only controller script
+  (`mvcQlinks.lua`, installed to the MPC's Devices folder from Settings) and the
+  existing SSH connection; the MPC's own Q-Link panel can stay closed. Needs
+  **Unverified Controller Scripts** enabled; reload scripts (toggle that enhancement
+  off/on) or restart the MPC after installing. Works with the MPC One+; other models
+  need a matching internal MIDI port name.
+- Force crossfader (absolute CC 32, channel 1): the Force panel's virtual fader also
+  follows the physical Force crossfader from the add-in `/input` stream now, and
+  sending it from the app falls back from `/set` to the older `/cc` route. MPC One /
+  One+ has no crossfader or touch strip control.
 
 ## 1.0.2 - 2026-12-23
 

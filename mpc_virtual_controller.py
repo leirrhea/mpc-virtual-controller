@@ -967,6 +967,11 @@ class MPCConnection:
         """An absolute controller (Force crossfader): the addin's /set (LED-hook build)."""
         return self.get("/set?" + urllib.parse.urlencode({"name": name, "value": max(0, min(127, int(value)))}))
 
+    def cc(self, number, value, channel=1):
+        """Absolute CC route (/cc) used by some add-in builds (Force crossfader fallback)."""
+        return self.get("/cc?" + urllib.parse.urlencode(
+            {"n": int(number), "v": max(0, min(127, int(value))), "ch": int(channel)}))
+
     def touch_down(self, x, y):
         return self.get("/down?" + urllib.parse.urlencode({"x": int(x), "y": int(y)}))
 
@@ -3167,6 +3172,7 @@ class App:
             pass
         self.qlink_panel = _cfg.get("qlink_panel") if _cfg.get("qlink_panel") in QLINK_PANEL_MODES else "off"
         self.qlink_values = []
+        self._qlink_side_rect = None
         self._qlink_proc = None
         self._led_proc = None
         self._obs_cond = threading.Condition()
@@ -4026,14 +4032,26 @@ class App:
         w, h = self._pending_canvas_size
         if w < 20 or h < 20:
             return
-        scale = min((w - 8) / self.design_w, (h - 8) / self.design_h)
+        qmode = getattr(self, "qlink_panel", "off")
+        side_w = 0
+        if qmode in ("bank", "all"):
+            # Reserve a column on the black side background for the virtual Q-Link panel.
+            side_w = int(round(min(370.0, max(220.0, w * (0.31 if qmode == "all" else 0.23)))))
+        avail_w = max(80, w - side_w - 12)
+        scale = min(avail_w / self.design_w, (h - 8) / self.design_h)
         if scale <= 0:
             return
         pw = max(1, int(round(self.design_w * scale)))
         ph = max(1, int(round(self.design_h * scale)))
         self._scale = scale
-        self._ox = (w - pw) // 2
+        self._ox = max(4, (avail_w - pw) // 2 + 4)
         self._oy = (h - ph) // 2
+        if side_w:
+            side_x = max(self._ox + pw + 4, w - side_w - 4)
+            self._qlink_side_rect = (float(side_x), float(self._oy),
+                                     float(max(40, w - side_x - 4)), float(ph))
+        else:
+            self._qlink_side_rect = None
         if self._panel_base_img is not None and HAVE_PIL:
             resized = self._panel_base_img.resize((pw, ph), _LANCZOS)
             self._panel_photo = ImageTk.PhotoImage(resized)
@@ -4388,6 +4406,10 @@ class App:
                 elif name == "WHEEL":
                     self._dial_angle = (self._dial_angle + delta * 12.0) % 360.0
                     self._update_dial_pointer()
+                elif name == "CROSSFADER":
+                    # Force crossfader is absolute CC 32 (0 = A, 127 = B); follow the hardware fader.
+                    if now - getattr(self, "_fader_drag_at", 0.0) >= 0.4:
+                        self._apply_hw_crossfader(d2)
                 if name and self.trail_enabled and self.trail_hardware:
                     self._trigger_hardware_trail(name, fast=True, now=now)
 
@@ -4409,7 +4431,17 @@ class App:
         self.oled_pics = pics
         self._layout_oleds()
 
+    def _apply_hw_crossfader(self, value):
+        """Force's own crossfader moved (absolute CC 32): update the virtual cap without echoing it."""
+        v = max(0, min(127, int(value)))
+        if v == getattr(self, "fader_value", None):
+            return
+        self.fader_value = v
+        self._draw_fader()
+        self.set_status("Crossfader %d (MPC)" % v)
+
     def _fader_to(self, bx):
+        self._fader_drag_at = time.monotonic()
         cf = self.device_layout["crossfader"]
         tx, ty, tw, th = cf["rect"]
         v = int(round(max(0.0, min(1.0, (bx - tx) / tw)) * 127))
@@ -4425,7 +4457,13 @@ class App:
 
     def _fader_send(self):
         v = self._fader_pending
-        self.conn.set_value("CROSSFADER", v)
+        try:
+            self.conn.set_value("CROSSFADER", v)
+        except RuntimeError as e:
+            # Some add-in builds expose absolute controllers on /cc instead of /set.
+            if "404" not in str(e) or not hasattr(self.conn, "cc"):
+                raise
+            self.conn.cc(0x20, v, 1)
         return v
 
     def _fader_sent(self, sent, err):
@@ -5170,6 +5208,7 @@ class App:
             return text[:max(1, int(max_width / 7))]
 
     def _draw_qlink_panel(self):
+        """Draw the optional Q-Link panel on the black side margin, outside the virtual screen."""
         canvas = getattr(self, "canvas", None)
         if canvas is None:
             return
@@ -5178,92 +5217,98 @@ class App:
         except Exception:
             return
         mode = getattr(self, "qlink_panel", "off")
-        scale = getattr(self, "_scale", None)
-        if mode not in ("bank", "all") or not scale or not hasattr(self, "screen_rect"):
+        rect = getattr(self, "_qlink_side_rect", None)
+        if mode not in ("bank", "all") or not rect:
             return
         try:
-            sx, sy = self._px(self.screen_rect[0], self.screen_rect[1])
-            sw = max(1.0, self.screen_rect[2] * scale)
-            sh = max(1.0, self.screen_rect[3] * scale)
+            x0, y0, pw, ph = [float(v) for v in rect]
+            x1, y1 = x0 + pw, y0 + ph
+            if pw < 40 or ph < 60:
+                return
             tags = ("qlink_panel",)
+            bank = max(1, min(4, int(getattr(self, "qlink_bank", 1) or 1)))
+            pad = max(8.0, pw * 0.045)
+            title_sz = max(10, min(18, int(round(pw * 0.068))))
+            head_sz = max(8, min(12, int(round(pw * 0.040))))
+            row_sz = max(8, min(12, int(round(pw * 0.040))))
+            small_sz = max(7, min(10, int(round(pw * 0.032))))
+            canvas.create_rectangle(x0, y0, x1, y1, fill="#0c0f13", outline="#2b323a",
+                                    width=1, tags=tags)
+            canvas.create_rectangle(x0, y0, x0 + max(2.0, pw * 0.016), y1, fill=ACCENT,
+                                    outline="", tags=tags)
+            tx = x0 + pad + max(2.0, pw * 0.016)
+            rx = x1 - pad
+            canvas.create_text(tx, y0 + pad * 0.8, text="Q-LINK", fill="#f2f5fa",
+                               font=("Segoe UI", title_sz, "bold"), anchor="nw", tags=tags)
+            # Four bank dots like the MPC's Q-Link bank indicator (active bank lit).
+            dots_r = max(2.5, min(5.0, pw * 0.016))
+            dot_x = rx - dots_r
+            dot_y = y0 + pad * 0.8 + title_sz * 0.55
+            for b in (4, 3, 2, 1):
+                if mode == "bank" and b == bank:
+                    col = ACCENT
+                elif mode == "all":
+                    col = "#8a5a1f"
+                else:
+                    col = "#39424d"
+                canvas.create_oval(dot_x - dots_r, dot_y - dots_r, dot_x + dots_r, dot_y + dots_r,
+                                   fill=col, outline="", tags=tags)
+                dot_x -= dots_r * 2.6
+            header_y = y0 + pad * 0.8 + title_sz * 1.9
+            canvas.create_line(x0 + pad, header_y, x1 - pad, header_y, fill="#26303a", tags=tags)
             has_data = bool(getattr(self, "qlink_values", []))
-            if mode == "bank":
-                bank = max(1, min(4, int(getattr(self, "qlink_bank", 1) or 1)))
-                pw = max(90.0, sw * 0.43)
-                px0, py0, px1, py1 = sx + sw - pw, sy, sx + sw, sy + sh
-                canvas.create_rectangle(px0, py0, px1, py1, fill="#0b1320", outline="#35506a",
-                                        width=1, tags=tags)
-                title_font = ("Segoe UI", max(7, int(round(sh * 0.040))), "bold")
-                small_font = ("Segoe UI", max(6, int(round(sh * 0.027))))
-                target_font = ("Segoe UI", max(7, int(round(sh * 0.032))), "bold")
-                top = py0 + max(4.0, sh * 0.018)
-                canvas.create_text(px0 + 8, top, text="Q-LINK BANK %d" % bank, fill="#7fd4ff",
-                                   font=title_font, anchor="nw", tags=tags)
-                if not has_data:
-                    canvas.create_text((px0 + px1) / 2.0, (py0 + py1) / 2.0 + 8,
-                                       text="Waiting for Q-Link helper...\nInstall it in Settings > Q-Link panel",
-                                       fill=DIM, font=small_font, width=max(50, int(pw - 16)),
-                                       justify="center", anchor="center", tags=tags)
-                else:
-                    row_top = py0 + max(18.0, sh * 0.115)
-                    row_h = (py1 - row_top - 2.0) / 4.0
-                    for n, row in enumerate(self._qlink_panel_rows("bank")):
-                        y = row_top + n * row_h
-                        if n:
-                            canvas.create_line(px0 + 6, y, px1 - 6, y, fill="#1f3144", tags=tags)
-                        canvas.create_text(px0 + 8, y + 4, text=row["label"], fill="#6fc3ff",
-                                           font=small_font, anchor="nw", tags=tags)
-                        if row["value"]:
-                            val = self._canvas_fit_text(row["value"], small_font, pw * 0.42)
-                            canvas.create_text(px1 - 8, y + 4, text=val, fill="#ffd27f",
-                                               font=small_font, anchor="ne", tags=tags)
-                        tgt = self._canvas_fit_text(row["target"], target_font, pw - 16)
-                        canvas.create_text(px0 + 8, y + row_h * 0.40, text=tgt, fill="#f2f5fa",
-                                           font=target_font, anchor="nw", tags=tags)
+            if not has_data:
+                canvas.create_text((x0 + x1) / 2.0, (y0 + y1) / 2.0,
+                                   text="Waiting for Q-Link helper...\nInstall it in Settings > Q-Link panel, then reload scripts.",
+                                   fill=DIM, font=("Segoe UI", small_sz), width=max(60, int(pw - 2 * pad)),
+                                   justify="center", anchor="center", tags=tags)
+            elif mode == "bank":
+                body_top = header_y + pad * 0.6
+                avail = y1 - body_top - pad * 0.8
+                row_h = max(44.0, min(96.0, avail / 4.0))
+                for n, row in enumerate(self._qlink_panel_rows("bank")):
+                    ry = body_top + n * row_h
+                    if n:
+                        canvas.create_line(tx, ry, rx, ry, fill="#1f2832", tags=tags)
+                    canvas.create_text(tx, ry + 5, text=row["label"], fill=ACCENT,
+                                       font=("Segoe UI", small_sz, "bold"), anchor="nw", tags=tags)
+                    if row["value"]:
+                        val = self._canvas_fit_text(row["value"], ("Segoe UI", small_sz, "bold"),
+                                                    (rx - tx) * 0.46)
+                        canvas.create_text(rx, ry + 5, text=val, fill="#ffd27f",
+                                           font=("Segoe UI", small_sz, "bold"), anchor="ne", tags=tags)
+                    tgt = self._canvas_fit_text(row["target"], ("Segoe UI", row_sz, "bold"), rx - tx)
+                    canvas.create_text(tx, ry + row_h * 0.43, text=tgt, fill="#f2f5fa",
+                                       font=("Segoe UI", row_sz, "bold"), anchor="nw", tags=tags)
+                canvas.create_text(tx, y1 - pad * 0.45, text="BANK %d  \u00b7  MPC Q-Link state" % bank,
+                                   fill="#6a7684", font=("Segoe UI", small_sz), anchor="sw", tags=tags)
             else:
-                pw = max(160.0, sw * 0.84)
-                px0, py0, px1, py1 = sx + sw - pw, sy, sx + sw, sy + sh
-                canvas.create_rectangle(px0, py0, px1, py1, fill="#0b1320", outline="#35506a",
-                                        width=1, tags=tags)
-                title_font = ("Segoe UI", max(7, int(round(sh * 0.038))), "bold")
-                head_font = ("Segoe UI", max(6, int(round(sh * 0.028))), "bold")
-                row_font = ("Segoe UI", max(6, int(round(sh * 0.025))))
-                top = py0 + max(4.0, sh * 0.014)
-                canvas.create_text(px0 + 8, top, text="Q-LINK PANEL \u00b7 ALL 16", fill="#7fd4ff",
-                                   font=title_font, anchor="nw", tags=tags)
-                if not has_data:
-                    canvas.create_text((px0 + px1) / 2.0, (py0 + py1) / 2.0 + 8,
-                                       text="Waiting for Q-Link helper...\nInstall it in Settings > Q-Link panel",
-                                       fill=DIM, font=row_font, width=max(80, int(pw - 16)),
-                                       justify="center", anchor="center", tags=tags)
-                else:
-                    col_gap = 4.0
-                    col_w = (pw - 12.0 - col_gap) / 2.0
-                    body_top = py0 + max(20.0, sh * 0.11)
-                    line_h = max(8.0, (py1 - body_top - 2.0) / 10.0)
-                    groups = self._qlink_panel_rows("all")
-                    for col in range(2):
-                        cx0 = px0 + 6 + col * (col_w + col_gap)
-                        y = body_top
-                        for b in (1 + col * 2, 2 + col * 2):
-                            grp = groups[b - 1]
-                            canvas.create_text(cx0, y + line_h * 0.5, text="BANK %d" % b,
-                                               fill="#6fc3ff", font=head_font, anchor="w", tags=tags)
-                            y += line_h
-                            for n, row in enumerate(grp["rows"]):
-                                if row["value"]:
-                                    val = self._canvas_fit_text(row["value"], row_font, col_w * 0.34)
-                                    canvas.create_text(cx0 + col_w, y + line_h * 0.5, text=val,
-                                                       fill="#ffd27f", font=row_font, anchor="e",
-                                                       tags=tags)
-                                left = "Q%d  %s" % (n + 1, row["target"])
-                                left = self._canvas_fit_text(left, row_font, col_w * 0.64)
-                                canvas.create_text(cx0, y + line_h * 0.5, text=left,
-                                                   fill="#eef3fa", font=row_font, anchor="w",
-                                                   tags=tags)
-                                y += line_h
-                            if y < py1 - line_h * 0.5:
-                                canvas.create_line(cx0, y, cx0 + col_w, y, fill="#1f3144", tags=tags)
+                body_top = header_y + pad * 0.5
+                avail = y1 - body_top - pad * 0.4
+                unit_h = max(12.0, avail / 20.0)
+                head_font = ("Segoe UI", head_sz, "bold")
+                row_font = ("Segoe UI", row_sz)
+                q_font = ("Segoe UI", small_sz, "bold")
+                y = body_top
+                for grp in self._qlink_panel_rows("all"):
+                    canvas.create_text(tx, y + unit_h * 0.55, text="BANK %d" % grp["bank"],
+                                       fill=ACCENT, font=head_font, anchor="w", tags=tags)
+                    y += unit_h
+                    for n, row in enumerate(grp["rows"]):
+                        cy = y + unit_h * 0.5
+                        if row["value"]:
+                            val = self._canvas_fit_text(row["value"], row_font, (rx - tx) * 0.34)
+                            canvas.create_text(rx, cy, text=val, fill="#ffd27f", font=row_font,
+                                               anchor="e", tags=tags)
+                        canvas.create_text(tx, cy, text="Q%d" % (n + 1), fill="#7fa6c8",
+                                           font=q_font, anchor="w", tags=tags)
+                        left_x = tx + max(18.0, pw * 0.09)
+                        avail_tgt = max(20.0, rx - left_x - (rx - tx) * 0.36)
+                        tgt = self._canvas_fit_text(row["target"], row_font, avail_tgt)
+                        canvas.create_text(left_x, cy, text=tgt, fill="#eef3fa", font=row_font,
+                                           anchor="w", tags=tags)
+                        y += unit_h
+                    canvas.create_line(tx, y, rx, y, fill="#1f2832", tags=tags)
             try:
                 canvas.tag_raise("qlink_panel")
             except Exception:
@@ -5285,6 +5330,15 @@ class App:
                 pass
         if getattr(self, "qlink_panel", "off") == "off":
             self.qlink_values = []
+        # The side panel changes the canvas layout (panel + side column), so reflow it.
+        try:
+            cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
+            if cw > 20 and ch > 20:
+                self._pending_canvas_size = (cw, ch)
+                self._do_resize()
+                return
+        except Exception:
+            pass
         self._draw_qlink_panel()
 
     def _apply_qlink_values(self, vals):

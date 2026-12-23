@@ -137,6 +137,34 @@ class DeviceModelTests(unittest.TestCase):
         app.conn = Conn()
         return app, posted, statuses, Conn.calls
 
+    def test_physical_crossfader_follow_and_send_fallback(self):
+        app = build("force")
+        app.profile_path = os.path.join(ROOT, "devices", "force", "buttons.conf")
+        m.App._build_model(app)                      # loads the Force input_names (CROSSFADER=cc32 1)
+        app._scale = 0
+        app._closing = False
+        app.fader_value = 64
+        app.trail_enabled = app.trail_hardware = False
+        statuses = []
+        app.set_status = lambda text, error=False: statuses.append((text, error))
+        app._apply_input([[0xB0, 32, 107]])
+        self.assertEqual(app.fader_value, 107)
+        self.assertEqual(statuses[-1], ("Crossfader 107 (MPC)", False))
+        # Moving it from the app uses /set, with /cc as fallback for older add-in builds.
+        class Conn:
+            def __init__(self):
+                self.calls = []
+            def set_value(self, name, value):
+                self.calls.append(("set", name, value))
+                raise RuntimeError("HTTP 404: not found")
+            def cc(self, number, value, channel=1):
+                self.calls.append(("cc", number, value, channel))
+        app.conn = Conn()
+        app._fader_pending = 33
+        self.assertEqual(m.App._fader_send(app), 33)
+        self.assertEqual(app.conn.calls[0], ("set", "CROSSFADER", 33))
+        self.assertEqual(app.conn.calls[1], ("cc", 32, 33, 1))
+
     def test_device_polling_applies_lights(self):
         leds = {"serial": 5, "model": 88, "input_messages": 3,
                 "cc": {"1:86": 3, "1:49": 1, "1:90": 3, "1:57": 127},

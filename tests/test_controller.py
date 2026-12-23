@@ -1408,6 +1408,9 @@ class QLinkPanelTests(unittest.TestCase):
         def create_line(self, *a, **kw):
             self.items.append(("line", a, kw))
 
+        def create_oval(self, *a, **kw):
+            self.items.append(("oval", a, kw))
+
         def tag_raise(self, tag):
             self.raised.append(tag)
 
@@ -1425,6 +1428,7 @@ class QLinkPanelTests(unittest.TestCase):
         app._scale = 1.0
         app._px = lambda x, y: (x, y)
         app.screen_rect = (10.0, 20.0, 400.0, 250.0)
+        app._qlink_side_rect = (420.0, 20.0, 240.0, 500.0)
         app._screen_notice = None
         app.qlink_panel = mode
         app.qlink_bank = 2
@@ -1465,7 +1469,8 @@ class QLinkPanelTests(unittest.TestCase):
         app = self._app("bank")
         m.App._draw_qlink_panel(app)
         texts = self._texts(app)
-        self.assertIn("Q-LINK BANK 2", texts)
+        self.assertIn("Q-LINK", texts)
+        self.assertIn("BANK 2  \u00b7  MPC Q-Link state", texts)
         self.assertIn("TIME DIVISION", texts)
         self.assertNotIn("TRACK LEVEL", texts)
         self.assertIn("qlink_panel", app.canvas.raised)
@@ -1474,7 +1479,7 @@ class QLinkPanelTests(unittest.TestCase):
         app = self._app("all")
         m.App._draw_qlink_panel(app)
         texts = self._texts(app)
-        self.assertIn("Q-LINK PANEL \u00b7 ALL 16", texts)
+        self.assertIn("Q-LINK", texts)
         for b in ("BANK 1", "BANK 2", "BANK 3", "BANK 4"):
             self.assertIn(b, texts)
         joined = "\n".join(texts)
