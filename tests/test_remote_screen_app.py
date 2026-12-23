@@ -71,6 +71,12 @@ def bare_app():
 
 
 class RemoteScreenAppTests(unittest.TestCase):
+    def test_screen_source_resolution(self):
+        self.assertEqual(m.resolve_screen_source(None, {}), "addin")
+        self.assertEqual(m.resolve_screen_source("akai", {"screen_source": "addin"}), "akai")
+        self.assertEqual(m.resolve_screen_source(None, {"screen_source": "akai"}), "akai")
+        self.assertEqual(m.resolve_screen_source(None, {"screen_source": "bogus"}), "addin")
+
     def test_touch_routing(self):
         app = bare_app()
         app.conn, app.rs = FakeConn(), FakeRS(connected=True)

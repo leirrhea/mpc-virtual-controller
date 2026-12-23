@@ -24,7 +24,13 @@ stream. Buttons, pads, knobs and LEDs still go through the add-in as before. Wor
   restart, Wi-Fi) are retried every 5 s.
 - One viewer at a time: while the app is connected, Akai's Remote Screen Viewer cannot connect to
   that MPC, and the reverse.
-- `--screen` applies to that launch only; it is not saved as a default.
+- In the app: **Settings > Live screen > Use MPC Remote Screen (official screen sharing)** saves
+  `screen_source: "akai"` in `config.json`; the choice takes effect on the next launch (the password is
+  asked then unless it is already remembered). **Settings > Live screen** also offers the add-in
+  stream (`"addin"`, the default). `--screen akai` / `--screen addin` overrides the saved choice for
+  that launch only.
+- This uses the MPC's official **Remote Screen** enhancement only; no community firmware or HAKAI
+  installation is needed (HAKAI is only relevant to the separate Link Audio sender).
 - If screen sharing drops or fails, the virtual touch screen shows a short
   `Remote Screen ...` / `Retrying...` message until a frame arrives again; the
   same notice appears for add-in stream errors (`Screen stream closed` /

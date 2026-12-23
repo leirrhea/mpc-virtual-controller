@@ -475,6 +475,12 @@ def ask_password(root, host, again=False):
         return None
 
 
+def resolve_screen_source(cli_value, cfg):
+    """Screen source for this launch: --screen override, else saved screen_source, else add-in."""
+    val = cli_value or (cfg or {}).get("screen_source") or "addin"
+    return val if val in ("addin", "akai") else "addin"
+
+
 def remember_rscreen_password(host, password):
     """Keep a Remote Screen password only if the user chose to remember it (stored in config.json as plain text)."""
     cfg = load_config()
@@ -7845,11 +7851,31 @@ class App:
 
         # ---- Live screen card
         card, body = _ui_card(cards_parent, "Live screen", {"fill": "x", "padx": 18, "pady": (0, 10)})
-        if getattr(self, "rs", None) is not None:
-            tk.Label(body, text="Using the MPC's Remote Screen screen sharing (--screen akai). The Fast screen "
-                                "option applies to the add-in screen stream only.",
+        using_rs = getattr(self, "rs", None) is not None
+        rs_pref_var = tk.BooleanVar(value=(cfg.get("screen_source") or "addin") == "akai")
+
+        def rs_pref_changed():
+            val = "akai" if rs_pref_var.get() else "addin"
+            c = load_config()
+            c["screen_source"] = val
+            save_config(c)
+            self.set_status("Screen source: %s (restart the app to apply)" %
+                            ("MPC Remote Screen" if val == "akai" else "add-in stream"))
+
+        RoundCheck(body, "Use MPC Remote Screen (official screen sharing)", rs_pref_var,
+                   rs_pref_changed, bg=CARD_BG).pack(anchor="w", pady=(0, 2))
+        tk.Label(body, text="Official MPC Remote Screen enhancement (MPC OS 3.10.1+); no community firmware needed. On the MPC "
+                            "enable Preferences > Enhancements > Enable Enhancements and Remote Screen (and Share "
+                            "Audio for sound). The MPC shows the password; connection is direct TCP port 7447. "
+                            "Takes effect after restarting the app (you will be asked for the password if it is not "
+                            "remembered).",
+                 bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
+                 font=("Segoe UI", 8)).pack(anchor="w")
+        if using_rs:
+            tk.Label(body, text="Currently using Remote Screen. The Fast screen option applies to the add-in "
+                                "screen stream only.",
                      bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
-                     font=("Segoe UI", 8)).pack(anchor="w")
+                     font=("Segoe UI", 8)).pack(anchor="w", pady=(6, 0))
         else:
             screen_fast_var = tk.BooleanVar(value=bool(getattr(self, "screen_fast", False)))
 
@@ -7857,7 +7883,7 @@ class App:
                 self.set_screen_fast(bool(screen_fast_var.get()))
 
             RoundCheck(body, "Fast screen (640x400, lower latency)", screen_fast_var,
-                       screen_fast_changed, bg=CARD_BG).pack(anchor="w", pady=(0, 2))
+                       screen_fast_changed, bg=CARD_BG).pack(anchor="w", pady=(6, 2))
             tk.Label(body, text="Streams half-resolution frames (640x400 at up to 30 fps) instead of full 1280x800, "
                                 "cutting MPC PNG time and network traffic. Takes effect immediately.",
                      bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
@@ -8546,9 +8572,10 @@ def main(argv=None):
                     help="MPC address (IP or hostname); defaults to $MPC_HOST or the saved config.json")
     ap.add_argument("--user", default=os.environ.get("MPC_SSH_USER", "root"), help="SSH user (default root)")
     ap.add_argument("--screen", choices=("addin", "akai"), default=None,
-                    help="screen source: the addin's stream (default) or the MPC's own screen sharing, which also "
-                         "brings touch and audio (Preferences > Enhancements > Remote Screen; a direct TCP "
-                         "connection to the MPC's port 7447, outside the SSH tunnel)")
+                    help="screen source for this launch (overrides the Settings > Live screen choice): the "
+                         "addin's stream (default) or the MPC's own screen sharing, which also brings touch and "
+                         "audio (Preferences > Enhancements > Remote Screen; a direct TCP connection to the MPC's "
+                         "port 7447, outside the SSH tunnel)")
     ap.add_argument("--obs", action="store_true",
                     help="open the OBS output dialog/server at launch (same as the OBS toolbar button)")
     ap.add_argument("--model", choices=sorted(MODELS), default=None,
@@ -8609,7 +8636,7 @@ def main(argv=None):
         print("connect failed: %s" % e, file=sys.stderr)
         return 1
     root.deiconify()
-    screen_source = args.screen or "addin"            # per launch: not saved as a default
+    screen_source = resolve_screen_source(args.screen, cfg)
     rs_password = ""
     if screen_source == "akai" and rscreen is not None:
         saved = cfg.get("rscreen_passwords", {})

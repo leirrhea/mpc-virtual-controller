@@ -196,8 +196,9 @@ jacob-sabella/mpc-addin-remote#12. See [docs/LIVE3_FORCE.md](docs/LIVE3_FORCE.md
 
 ## MPC screen sharing and recording
 
-`--screen akai` takes the picture, touch and audio from the MPC's own screen sharing (MPC OS 3.10.1+,
-Preferences > Enhancements > Remote Screen): a direct, unencrypted TCP connection to the MPC's port 7447,
+**Settings > Live screen > Use MPC Remote Screen** (or `--screen akai`) takes the picture, touch and
+audio from the MPC's own official screen sharing (MPC OS 3.10.1+, Preferences > Enhancements > Remote
+Screen and Share Audio; no community firmware needed): a direct, unencrypted TCP connection to port 7447,
 outside the SSH tunnel; saving its password is opt-in (plain text in `config.json`). Works with any panel
 (MPC One, Live III, Force). The toolbar's **Record** button writes an MP4 of the window with the current
 audio (needs ffmpeg). Verified on an MPC One+ (MPC OS 3.11.0.12): screen, lossless audio, touch and
@@ -273,7 +274,7 @@ bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the butt
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
 button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode, screen-cap Diagnostics warning, live screen-loop mode switching/reconnect, Link Audio relay auto-reconnect, waveOut/ASIO device selection, expander button state/visibility and Fast-screen toolbar visibility, audio backlog trimming, Live III/Force
-device layouts/profiles/light maps, direct-mode connection liveness, Remote Screen screen sharing/audio and MP4 recording, the on-screen stream status notices, the audio/video sync delay, the Force data-wheel touch mapping, and the virtual Q-Link panel + A/B crossfader card / on-screen widget detection/mapping/CC bridge, double-click reset and crossfader screen read-back. 104 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+device layouts/profiles/light maps, direct-mode connection liveness, Remote Screen screen sharing/audio and MP4 recording, the on-screen stream status notices, the audio/video sync delay, the Force data-wheel touch mapping, and the virtual Q-Link panel + A/B crossfader card / on-screen widget detection/mapping/CC bridge, double-click reset, crossfader screen read-back and the saved Remote Screen source preference. 105 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).
