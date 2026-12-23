@@ -34,6 +34,9 @@
   127 = all B. A double-click on the crossfader (side card or on-screen widget) resets it
   to the middle (64). Verified live on an MPC One+ (0/32/64/96/127 moved the Project
   Crossfader linearly).
+- **Restart prompt:** changing a setting that needs a relaunch (the screen source, or saving a new
+  MPC address) now asks whether to restart MPC Virtual Controller now; Yes closes the app and
+  relaunches it automatically without a one-launch `--screen` override.
 - **Remote Screen as an in-app setting:** Settings > Live screen now has **Use MPC Remote Screen
   (official screen sharing)**, saved as `screen_source` in `config.json` (applies on the next
   launch; `--screen akai` still overrides for one launch). It uses Akai's official Remote Screen

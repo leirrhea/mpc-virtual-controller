@@ -25,10 +25,10 @@ stream. Buttons, pads, knobs and LEDs still go through the add-in as before. Wor
 - One viewer at a time: while the app is connected, Akai's Remote Screen Viewer cannot connect to
   that MPC, and the reverse.
 - In the app: **Settings > Live screen > Use MPC Remote Screen (official screen sharing)** saves
-  `screen_source: "akai"` in `config.json`; the choice takes effect on the next launch (the password is
-  asked then unless it is already remembered). **Settings > Live screen** also offers the add-in
-  stream (`"addin"`, the default). `--screen akai` / `--screen addin` overrides the saved choice for
-  that launch only.
+  `screen_source: "akai"` in `config.json`; the app then asks whether to restart now to apply it
+  (choosing No keeps the old source for this session; the password is asked on the next launch unless
+  already remembered). **Settings > Live screen** also offers the add-in stream (`"addin"`, the
+  default). `--screen akai` / `--screen addin` overrides the saved choice for that launch only.
 - This uses the MPC's official **Remote Screen** enhancement only; no community firmware or HAKAI
   installation is needed (HAKAI is only relevant to the separate Link Audio sender).
 - If screen sharing drops or fails, the virtual touch screen shows a short

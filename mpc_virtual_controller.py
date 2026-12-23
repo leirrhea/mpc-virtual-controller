@@ -481,6 +481,28 @@ def resolve_screen_source(cli_value, cfg):
     return val if val in ("addin", "akai") else "addin"
 
 
+def relaunch_command(argv=None, frozen=None):
+    """Command line that restarts this app without a one-launch --screen override."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    cleaned = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--screen":
+            i += 2
+            continue
+        if isinstance(a, str) and a.startswith("--screen="):
+            i += 1
+            continue
+        cleaned.append(a)
+        i += 1
+    if frozen is None:
+        frozen = getattr(sys, "frozen", False)
+    if frozen:
+        return [sys.executable] + cleaned
+    return [sys.executable, os.path.abspath(__file__)] + cleaned
+
+
 def remember_rscreen_password(host, password):
     """Keep a Remote Screen password only if the user chose to remember it (stored in config.json as plain text)."""
     cfg = load_config()
@@ -6490,6 +6512,23 @@ class App:
         except Exception:
             pass
 
+    def offer_restart(self, message):
+        """Ask whether to restart the app now (for settings applied on next launch)."""
+        try:
+            yes = messagebox.askyesno(APP_NAME, message + "\n\nRestart MPC Virtual Controller now?",
+                                      parent=getattr(self, "root", None))
+        except Exception:
+            yes = False
+        if not yes:
+            return False
+        self.set_status("Restarting MPC Virtual Controller...")
+        self._restart_requested = True
+        try:
+            self.root.after(60, self.on_close)
+        except Exception:
+            self.on_close()
+        return True
+
     # ------------------------------------------------------------- status
     def set_status(self, text, error=False):
         self.status_var.set(text)
@@ -7852,15 +7891,19 @@ class App:
         # ---- Live screen card
         card, body = _ui_card(cards_parent, "Live screen", {"fill": "x", "padx": 18, "pady": (0, 10)})
         using_rs = getattr(self, "rs", None) is not None
-        rs_pref_var = tk.BooleanVar(value=(cfg.get("screen_source") or "addin") == "akai")
+        rs_pref_var = tk.BooleanVar(value=(cfg.get("screen_source") or ("akai" if using_rs else "addin")) == "akai")
 
         def rs_pref_changed():
             val = "akai" if rs_pref_var.get() else "addin"
             c = load_config()
             c["screen_source"] = val
             save_config(c)
-            self.set_status("Screen source: %s (restart the app to apply)" %
-                            ("MPC Remote Screen" if val == "akai" else "add-in stream"))
+            label = "MPC Remote Screen" if val == "akai" else "add-in stream"
+            if val == ("akai" if using_rs else "addin"):
+                self.set_status("Screen source: %s" % label)
+                return
+            if not self.offer_restart("The screen source will change to %s after restarting." % label):
+                self.set_status("Screen source: %s (restart the app to apply)" % label)
 
         RoundCheck(body, "Use MPC Remote Screen (official screen sharing)", rs_pref_var,
                    rs_pref_changed, bg=CARD_BG).pack(anchor="w", pady=(0, 2))
@@ -8120,11 +8163,12 @@ class App:
             c["trail_color_controls"] = self.trail_colors["controls"]
             c["trail_color_hardware"] = self.trail_colors["hardware"]
             save_config(c)
+            self._close_popup("settings", w)
             if new_host and new_host != self.conn.host:
-                self.set_status("Settings saved - new MPC address applies on next start")
+                if not self.offer_restart("Saved. The new MPC address (%s) will be used after restarting." % new_host):
+                    self.set_status("Settings saved - new MPC address applies on next start")
             else:
                 self.set_status("Settings saved")
-            self._close_popup("settings", w)
 
         RoundButton(footer, "Save", save, primary=True, bg=BG, width=108, height=32).pack(side=tk.RIGHT)
         RoundButton(footer, "Close", lambda: self._close_popup("settings", w),
@@ -8659,6 +8703,11 @@ def main(argv=None):
         root.mainloop()
     finally:
         app.on_close()
+    if getattr(app, "_restart_requested", False):
+        try:
+            subprocess.Popen(relaunch_command(), cwd=HERE, creationflags=_no_window())
+        except Exception:
+            pass
     return 0
 
 

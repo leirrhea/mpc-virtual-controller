@@ -77,6 +77,12 @@ class RemoteScreenAppTests(unittest.TestCase):
         self.assertEqual(m.resolve_screen_source(None, {"screen_source": "akai"}), "akai")
         self.assertEqual(m.resolve_screen_source(None, {"screen_source": "bogus"}), "addin")
 
+    def test_relaunch_command_drops_screen_override(self):
+        cmd = m.relaunch_command(["--host", "1.2.3.4", "--screen", "akai", "--obs"], frozen=True)
+        self.assertEqual(cmd, [sys.executable, "--host", "1.2.3.4", "--obs"])
+        cmd = m.relaunch_command(["--screen=akai"], frozen=False)
+        self.assertEqual(cmd, [sys.executable, os.path.abspath(m.__file__)])
+
     def test_touch_routing(self):
         app = bare_app()
         app.conn, app.rs = FakeConn(), FakeRS(connected=True)
