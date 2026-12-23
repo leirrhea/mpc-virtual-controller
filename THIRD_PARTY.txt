@@ -35,6 +35,9 @@ Not bundled - required on the MPC or used as reference:
   https://github.com/inmusic-software/mpc-sdk
 - Akai MPC Live III / MPC XL and Force user guides - their top-panel drawings
   were measured for devices/*/layout.json; only the numbers are included.
+- Akai Force MIDI map (channels, notes and CCs) compiled by sunskiefer (L'Cronx) -
+  reference for the Force WHEEL-TOUCH note and the free-MIDI notes in
+  docs/LIVE3_FORCE.md; not bundled.
 - inmusic-software/mpc-sdk (MIT) screen-sharing protocol docs - basis of rscreen.py:
   https://github.com/inmusic-software/mpc-sdk
 - ffmpeg - used for recordings if installed on the computer; not bundled.

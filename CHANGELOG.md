@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Credits for 1.0.2: **sd88me** for the Live III/Force panels, Remote Screen client and
+  recording, and Live III/Force hardware verification; **sunskiefer (L'Cronx)** for the
+  Akai Force MIDI map and Force follow-up ideas.
 - Force: clicking the virtual data dial without turning now sends the Force data
   wheel touch note (`WHEEL-TOUCH`, Note 111 on channel 1, Akai's Keypad Enter),
   which was the only missing entry from sunskiefer's Force MIDI map. Docs now

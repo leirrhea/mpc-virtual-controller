@@ -290,6 +290,11 @@ mock network (the build VM is behind NAT, not on the MPC's LAN).
 - **linkaudio-rx** (separate GPL-2.0-or-later helper, source in `third_party/linkaudio/`) and **linkaudio.js** / **linkaudio-worklet.js** adapted from MPC TOOLS (MIT): Link Audio receiver / Web Audio playback.
 - **asio_out** (separate GPL-3.0-or-later helper, source in `third_party/asio/`): ASIO output host built on the public Steinberg ASIO host API; no ASIO drivers are bundled.
 - Python, Tcl/Tk, Pillow (bundled in the exe) and PyInstaller (build tool).
+- **sd88me**: MPC Live III and Akai Force panels (PR #3), Remote Screen screen-sharing/touch/audio
+  client and MP4 recording (PR #4), and hardware verification on Live III and Force.
+- **sunskiefer (L'Cronx)**: Akai Force MIDI map (channels, notes and CCs), used for the Force
+  data-wheel touch mapping (`WHEEL-TOUCH`, Note 111) and the free-MIDI notes in
+  `docs/LIVE3_FORCE.md`; source of the Force follow-up ideas recorded in `TODO.md` (PR #2).
 - App code, panel design, protocol work and the usbmon helper: **Leirrhea / Diogo Leiria**.
 
 See `THIRD_PARTY.txt` and `LICENSE` (MIT).
