@@ -3214,6 +3214,7 @@ class App:
         self.qlink_values = []
         self.xfader_panel = bool(_cfg.get("xfader_panel", False))
         self.xfader_value = 64
+        self._xfader_hit = None
         self._xfader_sending = False
         self._xfader_pending = None
         self._qlink_side_rect = None
@@ -4077,10 +4078,12 @@ class App:
         if w < 20 or h < 20:
             return
         qmode = getattr(self, "qlink_panel", "off")
+        xf = bool(getattr(self, "xfader_panel", False))
         side_w = 0
-        if qmode in ("bank", "all"):
-            # Reserve a column on the black side background for the virtual Q-Link panel.
-            side_w = int(round(min(370.0, max(220.0, w * (0.31 if qmode == "all" else 0.23)))))
+        if qmode in ("bank", "all") or xf:
+            # Reserve a column on the black side background for the Q-Link panel and/or A/B card.
+            frac = 0.31 if qmode == "all" else (0.23 if qmode in ("bank", "all") else 0.21)
+            side_w = int(round(min(370.0, max(220.0, w * frac))))
         avail_w = max(80, w - side_w - 12)
         scale = min(avail_w / self.design_w, (h - 8) / self.design_h)
         if scale <= 0:
@@ -5267,12 +5270,88 @@ class App:
             canvas.create_arc(cx - r, cy - r, cx + r, cy + r, start=225, extent=-270.0 * frac,
                               style=tk.ARC, outline="#e83657", width=width, tags=tags)
 
+    def _draw_xfader_card(self, canvas, x0, y0, x1, y1, tags, standalone=False, draw_bg=True):
+        """A side-column A/B crossfader styled after the MPC's Project Crossfader screen.
+
+        A box (left), black track line, tall white handle, B box (right); the side the
+        crossfader leans to is filled light like the MPC screen's selected side.
+        """
+        red = "#e83657"
+        pad = max(8.0, (x1 - x0) * 0.045)
+        accent_w = max(2.0, (x1 - x0) * 0.016)
+        tx = x0 + pad + (accent_w if standalone else 0.0)
+        rx = x1 - pad
+        title_sz = max(8, min(12, int(round((x1 - x0) * 0.040))))
+        small_sz = max(7, min(10, int(round((x1 - x0) * 0.032))))
+        value_sz = max(8, min(12, int(round((x1 - x0) * 0.042))))
+        if draw_bg:
+            canvas.create_rectangle(x0, y0, x1, y1, fill="#17181c", outline="", tags=tags)
+        if not standalone:
+            canvas.create_line(tx, y0, rx, y0, fill="#26282d", tags=tags)
+        top = y0 + (pad * 0.55 if not standalone else pad * 0.75)
+        try:
+            val = int(getattr(self, "xfader_value", 64))
+        except (TypeError, ValueError):
+            val = 64
+        val = max(0, min(127, val))
+        active_side = "A" if val <= 63 else "B"
+        title = "CROSSFADER 1: SIDE %s" % active_side
+        avail_title = max(40.0, rx - tx - value_sz * 2.2)
+        fit = getattr(self, "_canvas_fit_text", None)
+        if fit:
+            title = fit(title, ("Segoe UI", title_sz, "bold"), avail_title)
+        canvas.create_text(tx, top, text=title, fill=red,
+                           font=("Segoe UI", title_sz, "bold"), anchor="nw", tags=tags)
+        canvas.create_text(rx, top, text="%d" % val, fill="#f2f2f4",
+                           font=("Segoe UI", value_sz, "bold"), anchor="ne", tags=tags)
+        usable = max(40.0, rx - tx)
+        box_w = max(20.0, min(66.0, usable * (0.20 if standalone else 0.195)))
+        if standalone:
+            mid_y = y0 + (y1 - y0) * 0.52
+        else:
+            mid_y = y0 + (y1 - y0) * 0.64
+        box_h = box_w * 1.02
+        ax0, ax1 = tx, min(tx + box_w, rx - 20.0)
+        bx1, bx0 = rx, max(rx - box_w, ax1 + 20.0)
+        span = max(1.0, bx0 - ax1)
+        gap = span * (0.21 if standalone else 0.19)
+        track_x0 = ax1 + gap
+        track_x1 = bx0 - gap
+        if track_x1 <= track_x0:
+            track_x0, track_x1 = ax1, bx0
+        ty0, ty1 = mid_y - box_h / 2.0, mid_y + box_h / 2.0
+        for side, bx_0, bx_1, active in (("A", ax0, ax1, active_side == "A"),
+                                         ("B", bx0, bx1, active_side == "B")):
+            canvas.create_rectangle(bx_0, ty0, bx_1, ty1,
+                                    fill=("#c7cde1" if active else "#17191d"),
+                                    outline=("#c7cde1" if active else "#4a4e56"),
+                                    width=1, tags=tags)
+            canvas.create_text((bx_0 + bx_1) / 2.0, mid_y, text=side,
+                               fill=("#181a20" if active else "#8a8f99"),
+                               font=("Segoe UI", max(8, small_sz), "bold"), tags=tags)
+        canvas.create_line(track_x0, mid_y, track_x1, mid_y, fill="#000000",
+                           width=max(2.0, box_h * 0.08), tags=tags)
+        frac = val / 127.0
+        fx = track_x0 + (track_x1 - track_x0) * frac
+        hw = max(1.5, min(3.2, box_w * 0.065))
+        hh = box_h * 1.52
+        canvas.create_rectangle(fx - hw, mid_y - hh / 2.0, fx + hw, mid_y + hh / 2.0,
+                                fill="#f4f4f6", outline="", tags=tags + ("xfader_handle",))
+        self._xfader_hit = {"x0": x0, "y0": y0, "x1": x1, "y1": y1,
+                            "track_x0": track_x0, "track_x1": track_x1}
+        if standalone:
+            canvas.create_text(tx, y1 - pad * 0.55,
+                               text="Project Crossfader 1  \u00b7  drag A \u2194 B",
+                               fill="#6a7684", font=("Segoe UI", small_sz),
+                               anchor="sw", tags=tags)
+
     def _draw_qlink_panel(self):
-        """Draw the optional Q-Link panel on the black side margin, outside the virtual screen.
+        """Draw the optional side column: Q-Link panel and/or Project A/B crossfader card.
 
         The bank layout mirrors the MPC's own Q-Link panel: four circular value gauges with the
         target name and value string under each. The all-16 layout groups them by bank with small
-        gauges.
+        gauges. When the optional A/B crossfader is on, a card styled after the MPC's Project
+        Crossfader screen sits at the bottom of the column (or fills it when Q-Link is off).
         """
         canvas = getattr(self, "canvas", None)
         if canvas is None:
@@ -5281,9 +5360,11 @@ class App:
             canvas.delete("qlink_panel")
         except Exception:
             return
+        self._xfader_hit = None
         mode = getattr(self, "qlink_panel", "off")
+        xf = bool(getattr(self, "xfader_panel", False))
         rect = getattr(self, "_qlink_side_rect", None)
-        if mode not in ("bank", "all") or not rect:
+        if (mode not in ("bank", "all") and not xf) or not rect:
             return
         red = "#e83657"
         try:
@@ -5292,88 +5373,105 @@ class App:
             if pw < 40 or ph < 60:
                 return
             tags = ("qlink_panel",)
-            bank = max(1, min(4, int(getattr(self, "qlink_bank", 1) or 1)))
             pad = max(8.0, pw * 0.045)
             title_sz = max(10, min(18, int(round(pw * 0.068))))
             head_sz = max(8, min(12, int(round(pw * 0.040))))
             row_sz = max(8, min(11, int(round(pw * 0.036))))
             small_sz = max(7, min(10, int(round(pw * 0.032))))
             value_sz = max(9, min(13, int(round(pw * 0.054))))
-            canvas.create_rectangle(x0, y0, x1, y1, fill="#0c0d10", outline="#2b2d33",
-                                    width=1, tags=tags)
-            canvas.create_rectangle(x0, y0, x0 + max(2.0, pw * 0.016), y1, fill=red,
-                                    outline="", tags=tags)
-            tx = x0 + pad + max(2.0, pw * 0.016)
+            accent_w = max(2.0, pw * 0.016)
+            bank = max(1, min(4, int(getattr(self, "qlink_bank", 1) or 1)))
+            tx = x0 + pad + accent_w
             rx = x1 - pad
-            canvas.create_text(tx, y0 + pad * 0.8, text="Q-LINK", fill="#f2f5fa",
-                               font=("Segoe UI", title_sz, "bold"), anchor="nw", tags=tags)
-            dots_r = max(2.5, min(5.0, pw * 0.016))
-            dot_x = rx - dots_r
-            dot_y = y0 + pad * 0.8 + title_sz * 0.55
-            for b in (4, 3, 2, 1):
-                if mode == "bank" and b == bank:
-                    col = red
-                elif mode == "all":
-                    col = "#7a2535"
+            if mode in ("bank", "all"):
+                gap = max(6.0, ph * 0.012) if xf else 0.0
+                xf_h = 0.0
+                if xf:
+                    xf_h = max(92.0, min(145.0, ph * 0.24))
+                    if ph - xf_h - gap < 140:
+                        xf_h = max(70.0, ph * 0.30)
+                y1_q = y1 - (xf_h + gap if xf else 0.0)
+                canvas.create_rectangle(x0, y0, x1, y1, fill="#0c0d10", outline="#2b2d33",
+                                        width=1, tags=tags)
+                canvas.create_rectangle(x0, y0, x0 + accent_w, y1, fill=red,
+                                        outline="", tags=tags)
+                canvas.create_text(tx, y0 + pad * 0.8, text="Q-LINK", fill="#f2f5fa",
+                                   font=("Segoe UI", title_sz, "bold"), anchor="nw", tags=tags)
+                dots_r = max(2.5, min(5.0, pw * 0.016))
+                dot_x = rx - dots_r
+                dot_y = y0 + pad * 0.8 + title_sz * 0.55
+                for b in (4, 3, 2, 1):
+                    if mode == "bank" and b == bank:
+                        col = red
+                    elif mode == "all":
+                        col = "#7a2535"
+                    else:
+                        col = "#30333a"
+                    canvas.create_oval(dot_x - dots_r, dot_y - dots_r, dot_x + dots_r, dot_y + dots_r,
+                                       fill=col, outline="", tags=tags)
+                    dot_x -= dots_r * 2.6
+                header_y = y0 + pad * 0.8 + title_sz * 1.9
+                canvas.create_line(x0 + pad, header_y, x1 - pad, header_y, fill="#26282d", tags=tags)
+                has_data = bool(getattr(self, "qlink_values", []))
+                if not has_data:
+                    canvas.create_text((x0 + x1) / 2.0, (y0 + y1_q) / 2.0,
+                                       text="Waiting for Q-Link helper...\nInstall it in Settings > Q-Link panel, then reload scripts.",
+                                       fill=DIM, font=("Segoe UI", small_sz), width=max(60, int(pw - 2 * pad)),
+                                       justify="center", anchor="center", tags=tags)
+                elif mode == "bank":
+                    body_top = header_y + pad * 0.4
+                    avail = y1_q - body_top - pad * 0.6
+                    row_h = avail / 4.0
+                    cx = (x0 + x1) / 2.0
+                    ring_r = max(10.0, min(pw * 0.21, row_h * 0.27))
+                    for n, row in enumerate(self._qlink_panel_rows("bank")):
+                        cy = body_top + n * row_h + ring_r + 2.0
+                        self._draw_qlink_ring(canvas, cx, cy, ring_r, row["position"], tags)
+                        ty = cy + ring_r + 5.0
+                        tgt = self._canvas_fit_text(row["target"].upper(), ("Segoe UI", small_sz), pw - 2 * pad)
+                        canvas.create_text(cx, ty, text=tgt, fill="#b9bcc2",
+                                           font=("Segoe UI", small_sz), anchor="n", tags=tags)
+                        val = self._canvas_fit_text(row["value"], ("Segoe UI", value_sz), pw - 2 * pad)
+                        canvas.create_text(cx, ty + small_sz * 1.9, text=val, fill="#f2f2f4",
+                                           font=("Segoe UI", value_sz), anchor="n", tags=tags)
+                    canvas.create_text(tx, y1_q - pad * 0.45, text="BANK %d  \u00b7  MPC Q-Link state" % bank,
+                                       fill="#6a7684", font=("Segoe UI", small_sz), anchor="sw", tags=tags)
                 else:
-                    col = "#30333a"
-                canvas.create_oval(dot_x - dots_r, dot_y - dots_r, dot_x + dots_r, dot_y + dots_r,
-                                   fill=col, outline="", tags=tags)
-                dot_x -= dots_r * 2.6
-            header_y = y0 + pad * 0.8 + title_sz * 1.9
-            canvas.create_line(x0 + pad, header_y, x1 - pad, header_y, fill="#26282d", tags=tags)
-            has_data = bool(getattr(self, "qlink_values", []))
-            if not has_data:
-                canvas.create_text((x0 + x1) / 2.0, (y0 + y1) / 2.0,
-                                   text="Waiting for Q-Link helper...\nInstall it in Settings > Q-Link panel, then reload scripts.",
-                                   fill=DIM, font=("Segoe UI", small_sz), width=max(60, int(pw - 2 * pad)),
-                                   justify="center", anchor="center", tags=tags)
-            elif mode == "bank":
-                body_top = header_y + pad * 0.4
-                avail = y1 - body_top - pad * 0.6
-                row_h = avail / 4.0
-                cx = (x0 + x1) / 2.0
-                ring_r = max(10.0, min(pw * 0.21, row_h * 0.27))
-                for n, row in enumerate(self._qlink_panel_rows("bank")):
-                    cy = body_top + n * row_h + ring_r + 2.0
-                    self._draw_qlink_ring(canvas, cx, cy, ring_r, row["position"], tags)
-                    ty = cy + ring_r + 5.0
-                    tgt = self._canvas_fit_text(row["target"].upper(), ("Segoe UI", small_sz), pw - 2 * pad)
-                    canvas.create_text(cx, ty, text=tgt, fill="#b9bcc2",
-                                       font=("Segoe UI", small_sz), anchor="n", tags=tags)
-                    val = self._canvas_fit_text(row["value"], ("Segoe UI", value_sz), pw - 2 * pad)
-                    canvas.create_text(cx, ty + small_sz * 1.9, text=val, fill="#f2f2f4",
-                                       font=("Segoe UI", value_sz), anchor="n", tags=tags)
-                canvas.create_text(tx, y1 - pad * 0.45, text="BANK %d  \u00b7  MPC Q-Link state" % bank,
-                                   fill="#6a7684", font=("Segoe UI", small_sz), anchor="sw", tags=tags)
-            else:
-                body_top = header_y + pad * 0.4
-                avail = y1 - body_top - pad * 0.4
-                unit_h = max(12.0, avail / 20.0)
-                head_font = ("Segoe UI", head_sz, "bold")
-                row_font = ("Segoe UI", row_sz)
-                head_red = red
-                y = body_top
-                for grp in self._qlink_panel_rows("all"):
-                    canvas.create_text(tx, y + unit_h * 0.55, text="BANK %d" % grp["bank"],
-                                       fill=head_red, font=head_font, anchor="w", tags=tags)
-                    y += unit_h
-                    for n, row in enumerate(grp["rows"]):
-                        cy = y + unit_h * 0.5
-                        ring_r = min(unit_h * 0.28, 11.0)
-                        self._draw_qlink_ring(canvas, tx + ring_r + 1, cy, ring_r,
-                                              row["position"], tags)
-                        left_x = tx + ring_r * 2 + 8
-                        if row["value"]:
-                            val = self._canvas_fit_text(row["value"], row_font, (rx - tx) * 0.34)
-                            canvas.create_text(rx, cy, text=val, fill="#f2f2f4", font=row_font,
-                                               anchor="e", tags=tags)
-                        avail_tgt = max(20.0, rx - left_x - (rx - tx) * 0.36)
-                        tgt = self._canvas_fit_text(row["target"].upper(), row_font, avail_tgt)
-                        canvas.create_text(left_x, cy, text=tgt, fill="#d7d9de", font=row_font,
-                                           anchor="w", tags=tags)
+                    body_top = header_y + pad * 0.4
+                    avail = y1_q - body_top - pad * 0.4
+                    unit_h = max(12.0, avail / 20.0)
+                    head_font = ("Segoe UI", head_sz, "bold")
+                    row_font = ("Segoe UI", row_sz)
+                    head_red = red
+                    y = body_top
+                    for grp in self._qlink_panel_rows("all"):
+                        canvas.create_text(tx, y + unit_h * 0.55, text="BANK %d" % grp["bank"],
+                                           fill=head_red, font=head_font, anchor="w", tags=tags)
                         y += unit_h
-                    canvas.create_line(tx, y, rx, y, fill="#26282d", tags=tags)
+                        for n, row in enumerate(grp["rows"]):
+                            cy = y + unit_h * 0.5
+                            ring_r = min(unit_h * 0.28, 11.0)
+                            self._draw_qlink_ring(canvas, tx + ring_r + 1, cy, ring_r,
+                                                  row["position"], tags)
+                            left_x = tx + ring_r * 2 + 8
+                            if row["value"]:
+                                val = self._canvas_fit_text(row["value"], row_font, (rx - tx) * 0.34)
+                                canvas.create_text(rx, cy, text=val, fill="#f2f2f4", font=row_font,
+                                                   anchor="e", tags=tags)
+                            avail_tgt = max(20.0, rx - left_x - (rx - tx) * 0.36)
+                            tgt = self._canvas_fit_text(row["target"].upper(), row_font, avail_tgt)
+                            canvas.create_text(left_x, cy, text=tgt, fill="#d7d9de", font=row_font,
+                                               anchor="w", tags=tags)
+                            y += unit_h
+                        canvas.create_line(tx, y, rx, y, fill="#26282d", tags=tags)
+                if xf:
+                    self._draw_xfader_card(canvas, x0, y1_q + gap, x1, y1, tags, standalone=False)
+            elif xf:
+                canvas.create_rectangle(x0, y0, x1, y1, fill="#17181c", outline="#2b2d33",
+                                        width=1, tags=tags)
+                canvas.create_rectangle(x0, y0, x0 + accent_w, y1, fill=red,
+                                        outline="", tags=tags)
+                self._draw_xfader_card(canvas, x0, y0, x1, y1, tags, standalone=True, draw_bg=False)
             try:
                 canvas.tag_raise("qlink_panel")
             except Exception:
@@ -5386,15 +5484,32 @@ class App:
         except Exception:
             pass
 
+    def _xfader_hit_at(self, x, y):
+        g = getattr(self, "_xfader_hit", None)
+        if not g:
+            return False
+        try:
+            return g["x0"] <= x <= g["x1"] and g["y0"] <= y <= g["y1"]
+        except Exception:
+            return False
+
+    def _xfader_set_from_x(self, x, force=False):
+        g = getattr(self, "_xfader_hit", None)
+        if not g:
+            return
+        t0, t1 = g.get("track_x0", 0.0), g.get("track_x1", 0.0)
+        if t1 <= t0:
+            return
+        frac = max(0.0, min(1.0, (float(x) - t0) / (t1 - t0)))
+        self._xfader_set(int(round(frac * 127.0)), force=force)
+
     def _screen_xfader_value(self, bx, by):
         """Value 0-127 when (bx, by) is on the MPC screen's Project Crossfader A/B widget.
 
-        Only active with the optional xfader_panel setting and when the current MPC screen
-        frame is the Q-Link Edit > Crossfader page (its A/B boxes and slider are detected in
-        the frame). The drag region covers the A box, the track and the B box.
+        Active whenever the current MPC screen frame is the Q-Link Edit > Crossfader page
+        (its A/B boxes and slider are detected in the frame). The drag region covers the A
+        box, the track and the B box.
         """
-        if not getattr(self, "xfader_panel", False):
-            return None
         sx, sy, sw, sh = getattr(self, "screen_rect", (0.0, 0.0, 0.0, 0.0))
         if sw <= 0 or sh <= 0:
             return None
@@ -5417,6 +5532,7 @@ class App:
         if v == getattr(self, "xfader_value", None) and not force:
             return
         self.xfader_value = v
+        self._draw_qlink_panel()
         self.set_status("Project A/B: %d" % v)
         self._xfader_queue_send(v)
 
@@ -6070,6 +6186,10 @@ class App:
                 self._trail_tick_job = None
 
     def _canvas_press(self, event):
+        if getattr(self, "xfader_panel", False) and self._xfader_hit_at(event.x, event.y):
+            self._drag = "xfader_card"
+            self._xfader_set_from_x(event.x, force=True)
+            return
         bxby = self._canvas_base_xy(event)
         if not bxby:
             return
@@ -6130,6 +6250,9 @@ class App:
                 self.set_status("Button: %s" % b["name"])
 
     def _canvas_drag(self, event):
+        if self._drag == "xfader_card":
+            self._xfader_set_from_x(event.x)
+            return
         if self._drag == "xfader_screen":
             bxby = self._canvas_base_xy(event)
             if bxby:
@@ -6216,6 +6339,12 @@ class App:
 
     def _canvas_hover(self, event):
         if self._drag:
+            return
+        if getattr(self, "xfader_panel", False) and self._xfader_hit_at(event.x, event.y):
+            try:
+                self.canvas.configure(cursor="hand2")
+            except Exception:
+                pass
             return
         try:
             bxby = self._canvas_base_xy(event)
@@ -7641,12 +7770,13 @@ class App:
             self.set_status("Project A/B crossfader: %s" % ("shown" if self.xfader_panel else "hidden"))
             self._restart_qlink_panel_stream()
 
-        RoundCheck(body, "Drag Project A/B crossfader on the MPC screen", xfader_var, xfader_changed,
+        RoundCheck(body, "Show Project A/B crossfader in side column", xfader_var, xfader_changed,
                    bg=CARD_BG).pack(anchor="w", pady=(4, 0))
-        tk.Label(body, text="On the MPC's Q-Link Edit > Crossfader page (the A/B slider on the "
-                            "virtual screen), dragging the slider in the app moves the Project "
-                            "Crossfader (Crossfader 1) through the Q-Link helper instead of "
-                            "sending touch. Needs the helper installed and loaded.",
+        tk.Label(body, text="Adds the optional draggable A/B crossfader card to the side column, styled "
+                            "after the MPC's Project Crossfader screen (Crossfader 1). The A/B widget on "
+                            "the MPC's Q-Link Edit > Crossfader page is always draggable in the virtual "
+                            "screen too. Both move the Project Crossfader through the Q-Link helper "
+                            "(needs the helper installed and loaded).",
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                  font=("Segoe UI", 8)).pack(anchor="w", pady=(0, 2))
         RoundButton(body, "Install Q-Link helper on MPC", self.install_qlink_helper,

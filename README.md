@@ -54,11 +54,12 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   the current bank's 4 Q-Links or all 16 Q-Links grouped by bank in a dark column on
   the black background beside the MPC panel (not over the virtual screen), drawn from
   live MPC OS 3.11 Q-Link state (via a small controller script installed from
-  Settings), so the MPC's own Q-Link panel can stay closed. The optional **Drag Project
-  A/B crossfader on the MPC screen** checkbox makes the A/B slider on the MPC's
-  Q-Link Edit > Crossfader page draggable in the app's virtual screen: the drag is
-  sent to the helper as MIDI CC 20 on channel 16 through the add-in's MCP `send_midi`,
-  and the helper calls `mpc.force.crossfader.Move(value / 127)`. See
+  Settings), so the MPC's own Q-Link panel can stay closed. The optional **Show Project
+  A/B crossfader in side column** checkbox adds a draggable A/B crossfader card to that
+  column styled after the MPC's Project Crossfader screen. The A/B widget on the MPC's
+  Q-Link Edit > Crossfader page is also draggable in the virtual screen. Both send MIDI
+  CC 20 on channel 16 through the add-in's MCP `send_midi` to the helper, which calls
+  `mpc.force.crossfader.Move(value / 127)`. See
   [docs/QLINK_PANEL.md](docs/QLINK_PANEL.md).
 - **First-run MPC discovery:** the first-run dialog scans the local /24 network(s)
   for MPCs (SSH open, root key login works, MPC app present) and lists what it finds;
@@ -271,7 +272,7 @@ bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the butt
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
 button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode, screen-cap Diagnostics warning, live screen-loop mode switching/reconnect, Link Audio relay auto-reconnect, waveOut/ASIO device selection, expander button state/visibility and Fast-screen toolbar visibility, audio backlog trimming, Live III/Force
-device layouts/profiles/light maps, direct-mode connection liveness, Remote Screen screen sharing/audio and MP4 recording, the on-screen stream status notices, the audio/video sync delay, the Force data-wheel touch mapping, and the virtual Q-Link panel + on-screen A/B crossfader detection/mapping/CC bridge. 100 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+device layouts/profiles/light maps, direct-mode connection liveness, Remote Screen screen sharing/audio and MP4 recording, the on-screen stream status notices, the audio/video sync delay, the Force data-wheel touch mapping, and the virtual Q-Link panel + A/B crossfader card / on-screen widget detection/mapping/CC bridge. 102 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).

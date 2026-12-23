@@ -1,24 +1,29 @@
 # Virtual Q-Link side panel and Project A/B crossfader (MPC OS 3.11+)
 
-Two optional MPC OS 3.11 features live behind **Settings > Q-Link panel**, both driven by
-the small controller script `mvcQlinks.lua` at the repository root:
+Two optional MPC OS 3.11 features live in **Settings > Q-Link panel**, both driven by the
+small controller script `mvcQlinks.lua` at the repository root. They share the dark side
+column on the black background beside the MPC panel (it does not cover the virtual touch
+screen; the app narrows the panel area slightly while the column is shown).
 
-- **Q-Link panel** (`qlink_panel`: Off / Current bank / All 16): a dark side column on the
-  black background beside the MPC panel (it does not cover the virtual touch screen; the app
-  narrows the panel area slightly while the column is shown). The MPC's own Q-Link panel can
-  stay closed while the controller shows what the Q-Links control and their values. The
+- **Q-Link panel** (`qlink_panel`: Off / Current bank / All 16): the MPC's own Q-Link panel
+  can stay closed while the controller shows what the Q-Links control and their values. The
   current-bank view mirrors the MPC Q-Link UI: four circular value gauges with a red arc, the
   target name under each ring and the value string below it (the red arc follows
   `GetPosition()` 0-127). The all-16 view lists the four banks with the same target/value
   text and small gauges.
-- **Project A/B crossfader drag on the MPC screen** (`xfader_panel` in `config.json`, default
-  off): when the MPC is on the **Q-Link Edit > Crossfader** page (the A/B slider page shown
-  on the virtual touchscreen), dragging the A/B widget on that screen in the app moves the
-  MPC's Project Crossfader (Crossfader 1) instead of sending touches. The drag covers the A
-  box, the track and the B box; the position maps linearly to 0-127 (0 = all A, 127 = all B).
-  The app recognises that page from the screen frame (a bright A or B box at the fixed
-  widget position and the black track between them); on any other screen the drag passes
-  through as a normal touch. Needs the helper installed and loaded.
+- **Project A/B crossfader in the side column** (optional, `xfader_panel` in `config.json`,
+  default off): a draggable card in the side column styled after the MPC's Project
+  Crossfader screen (Crossfader 1):
+  "CROSSFADER 1: SIDE A/B" header, A and B boxes (the side the handle leans to is filled
+  light, like the MPC screen), a black track line, a tall white handle and the 0-127 value.
+  When the Q-Link panel is also shown it sits at the bottom of the column; with the Q-Link
+  panel off it fills the column. Dragging maps the position linearly to 0-127 (0 = all A,
+  127 = all B).
+  Independently of that optional card, when the MPC itself is on the **Q-Link Edit >
+  Crossfader** page, dragging the A/B widget on the virtual touchscreen in the app always
+  moves it: the app recognises that screen from the frame (bright A or B box at the fixed
+  widget position and the black track) and intercepts the drag instead of sending touches.
+  Both need the helper installed and loaded.
 
 ## How it works
 
@@ -41,9 +46,9 @@ The helper `mvcQlinks.lua`:
   over SSH (`journalctl -u acvs -n 0 -f -o cat`) and draws the Q-Link panel.
 - Maps MIDI **CC 20 on channel 16** (`AddCCToScript(15, 20)`; Lua channels are zero-based) and
   in `HandleMIDICC` calls `mpc.force.crossfader.Move(value / 127.0)`, printing `MVC_XFADER
-  <value>` when it changes. When the screen-drag option is on, the app sends that CC through
-  the add-in's MCP `send_midi` tool (same SSH tunnel, no extra command per move); the add-in
-  plays it into MPC on `MPC Remote Out`.
+  <value>` when it changes. The app sends that CC through the add-in's MCP `send_midi` tool
+  (same SSH tunnel, no extra command per move); the add-in plays it into MPC on
+  `MPC Remote Out`.
 
 Requirements and one-time setup:
 
@@ -63,17 +68,19 @@ helper..." message. If the helper stops or the SSH journal stream drops, the app
 - Verified on an MPC One+ (MPC OS 3.11.0.12): the helper loaded with `MPC Remote Out` /
   `MPC Remote In`, exported all 16 Q-Link targets/values/positions without opening the Q-Link
   panel, and CC 20 values 0/32/64/96/127 moved the Project Crossfader linearly (A end / 25 % /
-  centre / 75 % / B end). The app's MCP `send_midi` bridge was verified live too.
-- The A/B drag sends values while dragging; it starts from 64 and the MPC side has no Lua
-  getter for the current crossfader position, so there is no read-back/sync if something else
-  moves it. Dragging the screen widget sends no touch events to the MPC.
+  centre / 75 % / B end). The app's side-card drag, the on-screen A/B widget drag and the MCP
+  `send_midi` bridge were verified live too.
+- The A/B card and the on-screen drag send values while dragging; the card starts at 64 and
+  the MPC side has no Lua getter for the current crossfader position, so there is no
+  read-back/sync if something else moves it. Dragging the screen widget sends no touch
+  events to the MPC.
 - The current-bank Q-Link view follows the app's Q-Link bank tracking (hardware Q-LINK button,
   bank LEDs / plugin-page highlight on MPC One). If the bank is not known, bank 1 is shown.
 - **Force hardware crossfader (different control):** the Force crossfader is absolute CC 32 on
   channel 1 (0 = A, 127 = B). The Force panel can drag it (sent through the add-in `/set`
   route, with a `/cc` fallback for older builds), and hardware fader moves from `/input` update
   the virtual cap too. MPC One / One+ has no physical crossfader or touch strip; the optional
-  on-screen Project A/B drag above drives the MPC's own Project Crossfader instead.
+  Project A/B crossfader above drives the MPC's own Project Crossfader instead.
 - `mpc.filesystem.Read` and `Write` are not exposed by the MPC 3.11 standalone build tested, so
   the helper uses the journal (`print`) and the add-in MIDI port rather than files.
 - This does not show a screenshot of the MPC's own Q-Link panel; it draws a virtual panel from
