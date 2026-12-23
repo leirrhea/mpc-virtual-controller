@@ -24,14 +24,17 @@ asio_out.exe <CLSID> <sample-rate>
 ```
 
 - stdin: interleaved stereo int16 little-endian PCM (closing stdin stops it).
-- stderr: `READY rate=<hz> buffer=<frames> channels=<n> type0=<t> type1=<t>` on
+- stderr: `READY rate=<hz> buffer=<frames> channels=<n> type0=<t> type1=<t> prefill=<frames>` on
   success, `ERROR <message>` on failure, and `DONE played=... underruns=... overruns=...`
   at exit.
 - Output: the first two ASIO output channels. Other output channels are left
   untouched; input channels are not opened.
 - Buffer: the driver's preferred buffer size is tried first (then 256/512/min
-  fallbacks). A 60 ms stereo ring buffer feeds the ASIO callback; excess frames
-  are dropped to keep latency bounded, and underruns are zero-filled.
+  fallbacks). A stereo ring buffer with a 300 ms limit feeds the ASIO callback; the
+  helper waits for a 40 ms prefill (or EOF) before calling `ASIOStart`, so a jittery
+  network source (MPC Remote Screen audio arrives in ~10 ms blocks with an initial
+  burst) does not starve it. Excess frames are dropped to keep latency bounded, and
+  underruns are zero-filled.
 
 ## Build
 

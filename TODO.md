@@ -79,8 +79,11 @@ mode and OBS paths still work.
   (`Focusrite USB ASIO`): `asio_out.exe` opened at 44.1 kHz and 48 kHz with the driver's
   128-frame buffer (~2.9 ms, sample type 18 = Int32 LSB), and the app played the MPC
   Remote Screen stream (44.1 kHz stereo) through it with `playing=True`, queue 0 and no
-  errors; total estimated latency ~22.9 ms (2.9 ms driver + 20 ms base). Config set to
-  `"audio_device": "asio:Focusrite USB ASIO"`.
+  errors. Config set to `"audio_device": "asio:Focusrite USB ASIO"`.
+- Done (2026-12-23): fixed Remote Screen audio crackle on ASIO: `asio_out.exe` now waits for
+  a 40 ms prefill before `ASIOStart` and keeps a 300 ms ring-buffer limit (was 60 ms, with
+  immediate start); the Remote Screen ~10 ms blocks + initial burst caused underruns and
+  dropped frames. Live 6 s direct feed: `underruns=0 overruns=0` (Focusrite 2i2, 44.1 kHz).
 - Still open: test lower latency buffer sizing/tuning on real hardware; other ASIO
   interfaces (Focusrite Thunderbolt, UMC, Audio 4 DJ) untested; consider WASAPI backend;
   ASIO output plays only output channels 1/2 and has no driver control panel.

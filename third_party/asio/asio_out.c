@@ -404,7 +404,10 @@ int main(int argc, char **argv)
     InitializeCriticalSection(&g_lock);
     g_cap = RING_CAP_FRAMES;
     g_head = g_count = 0;
-    g_limit = (size_t)(rate * 0.06);
+    /* Network sources (MPC Remote Screen audio) arrive in ~10 ms blocks with jitter and an
+       initial burst; keep a generous jitter buffer (300 ms) and prefill 40 ms before starting
+       ASIO (below), then keep going with no underruns/overruns. */
+    g_limit = (size_t)(rate * 0.30);
     if (g_limit < (size_t)g_buffer_size * 4)
         g_limit = (size_t)g_buffer_size * 4;
     if (g_limit > g_cap)
@@ -420,26 +423,21 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    err = g_asio->lpVtbl->start(g_asio);
-    if (err != ASE_OK) {
-        fail("start failed (%ld)", (long)err);
-        g_asio->lpVtbl->disposeBuffers(g_asio);
-        g_asio->lpVtbl->Release(g_asio);
-        free(g_ring_l);
-        free(g_ring_r);
-        DeleteCriticalSection(&g_lock);
-        CoUninitialize();
-        return 1;
-    }
+    size_t prefill = (size_t)(rate * 0.040);
+    if (prefill < (size_t)g_buffer_size * 4)
+        prefill = (size_t)g_buffer_size * 4;
+    if (g_limit > (size_t)g_buffer_size * 2 && prefill > g_limit - (size_t)g_buffer_size * 2)
+        prefill = g_limit - (size_t)g_buffer_size * 2;
 
-    fprintf(stderr, "READY rate=%.0f buffer=%ld channels=%ld type0=%ld type1=%ld\n",
-            rate, g_buffer_size, g_out_channels, g_out_type[0], g_out_type[1]);
+    fprintf(stderr, "READY rate=%.0f buffer=%ld channels=%ld type0=%ld type1=%ld prefill=%zu\n",
+            rate, g_buffer_size, g_out_channels, g_out_type[0], g_out_type[1], prefill);
     fflush(stderr);
 
     unsigned char buf[8192];
     unsigned char carry[4];
     size_t carry_len = 0;
     int16_t frame_l[4096], frame_r[4096];
+    int started = 0;
     for (;;) {
         size_t n = fread(buf, 1, sizeof buf, stdin);
         if (n == 0)
@@ -466,8 +464,24 @@ int main(int argc, char **argv)
             pos += chunk * 4;
             frames -= chunk;
         }
+        if (!started && g_count >= prefill) {
+            err = g_asio->lpVtbl->start(g_asio);
+            if (err != ASE_OK) {
+                fail("start failed (%ld)", (long)err);
+                g_asio->lpVtbl->disposeBuffers(g_asio);
+                g_asio->lpVtbl->Release(g_asio);
+                free(g_ring_l);
+                free(g_ring_r);
+                DeleteCriticalSection(&g_lock);
+                CoUninitialize();
+                return 1;
+            }
+            started = 1;
+        }
     }
 
+    if (started)
+        g_asio->lpVtbl->stop(g_asio);
     g_asio->lpVtbl->stop(g_asio);
     g_asio->lpVtbl->disposeBuffers(g_asio);
     g_asio->lpVtbl->Release(g_asio);

@@ -34,6 +34,11 @@
   127 = all B. A double-click on the crossfader (side card or on-screen widget) resets it
   to the middle (64). Verified live on an MPC One+ (0/32/64/96/127 moved the Project
   Crossfader linearly).
+- **ASIO crackle fix for Remote Screen audio:** `asio_out.exe` now waits for a 40 ms prefill
+  before starting ASIO and allows a 300 ms jitter buffer (was a 60 ms ring started immediately).
+  Remote Screen audio arrives in ~10 ms blocks with jitter and an initial burst, which caused
+  underruns/dropped frames (audible crackle) on ASIO; live tests on a Focusrite Scarlett 2i2
+  now report `underruns=0 overruns=0`. The app's reported ASIO latency includes the prefill.
 - **Restart prompt:** changing a setting that needs a relaunch (the screen source, or saving a new
   MPC address) now asks whether to restart MPC Virtual Controller now; Yes closes the app and
   relaunches it automatically without a one-launch `--screen` override.

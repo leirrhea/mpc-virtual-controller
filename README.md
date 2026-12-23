@@ -330,11 +330,15 @@ See `THIRD_PARTY.txt` and `LICENSE` (MIT).
   buffer size; only the first two output channels are played and the driver's
   control panel is not exposed. Verified on a **Focusrite Scarlett 2i2** with the
   `Focusrite USB ASIO` driver: the helper opened at 44.1 kHz and 48 kHz with the
-  driver's 128-frame buffer (~2.9 ms), and the app played the MPC Remote Screen
-  stream (44.1 kHz stereo) through it with no errors and ~22.9 ms total estimated
-  latency. Other interfaces are untested; if hardware is disconnected the Audio
-  card shows the driver's error. WaveOut device selection was tested on the build
-  PC's default device.
+  driver's preferred buffer (128 or 256 frames), and the app played the MPC Remote
+  Screen stream (44.1 kHz stereo) through it with no errors. Other interfaces are
+  untested; if hardware is disconnected the Audio card shows the driver's error.
+  WaveOut device selection was tested on the build PC's default device.
+- **ASIO crackle fix (Remote Screen audio):** Remote Screen audio arrives in ~10 ms
+  network blocks with jitter and an initial burst. `asio_out.exe` now waits for a 40 ms
+  prefill before starting ASIO and uses a 300 ms ring-buffer limit; live tests on the
+  Focusrite 2i2 reported `underruns=0 overruns=0`. The app includes the prefill in its
+  reported ASIO latency.
 - The live screen stream is the main CPU cost on the MPC: on a test MPC One+ the
   add-in's capture/PNG stream used about 0.73-0.76 of one MPC core at full
   1280x800 / 8 fps and about 0.62-0.65 core at 640x400 / 30 fps (the collector

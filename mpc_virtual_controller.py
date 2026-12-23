@@ -2053,8 +2053,9 @@ class _AsioStream:
                     try:
                         buf = float(fields.get("buffer", "0"))
                         r = float(fields.get("rate", "0"))
+                        pref = float(fields.get("prefill", "0"))
                         if buf > 0 and r > 0:
-                            self._latency_ms = buf * 1000.0 / r
+                            self._latency_ms = (buf + max(0.0, pref)) * 1000.0 / r
                     except Exception:
                         pass
                     ready.set()
