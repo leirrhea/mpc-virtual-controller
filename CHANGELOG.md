@@ -5,7 +5,9 @@
 - Optional **Q-Link side panel** (Settings > Q-Link panel): Off, Current bank
   (4 Q-Links), or All 16 Q-Links grouped by bank, drawn as a dark column on the black
   background beside the MPC panel (does not cover the virtual screen; the panel area
-  narrows slightly while it is shown). It reads live Q-Link target names, value
+  narrows slightly while it is shown). The current-bank view uses the MPC Q-Link UI
+  style: circular value gauges (red arc from GetPosition) with target and value under
+  each ring; all-16 uses grouped rows with small gauges. It reads live Q-Link target names, value
   strings and positions from MPC OS 3.11 through a small read-only controller script
   (`mvcQlinks.lua`, installed to the MPC's Devices folder from Settings) and the
   existing SSH connection; the MPC's own Q-Link panel can stay closed. Needs

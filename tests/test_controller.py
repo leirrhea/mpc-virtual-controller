@@ -1411,6 +1411,9 @@ class QLinkPanelTests(unittest.TestCase):
         def create_oval(self, *a, **kw):
             self.items.append(("oval", a, kw))
 
+        def create_arc(self, *a, **kw):
+            self.items.append(("arc", a, kw))
+
         def tag_raise(self, tag):
             self.raised.append(tag)
 
@@ -1435,6 +1438,8 @@ class QLinkPanelTests(unittest.TestCase):
         app.qlink_values = self._values()
         app._qlink_panel_rows = lambda mode=None: m.App._qlink_panel_rows(app, mode)
         app._canvas_fit_text = lambda text, font, max_width: text
+        app._draw_qlink_ring = lambda canvas, cx, cy, r, value, tags: m.App._draw_qlink_ring(
+            app, canvas, cx, cy, r, value, tags)
         return app
 
     def _texts(self, app):
@@ -1474,6 +1479,7 @@ class QLinkPanelTests(unittest.TestCase):
         self.assertIn("TIME DIVISION", texts)
         self.assertNotIn("TRACK LEVEL", texts)
         self.assertIn("qlink_panel", app.canvas.raised)
+        self.assertTrue(any(kind == "arc" for kind, a, kw in app.canvas.items))
 
     def test_panel_draws_all_16_grouped(self):
         app = self._app("all")

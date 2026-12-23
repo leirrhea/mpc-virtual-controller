@@ -6,6 +6,10 @@ own Q-Link panel can stay closed (freeing the hardware screen), while the contro
 the Q-Links control and their current values. The app narrows the panel area slightly while the
 column is shown so both fit side by side.
 
+The current-bank view mirrors the MPC's own Q-Link panel: four circular value gauges with a red arc,
+the target name under each ring and the value string below it (the red arc follows `GetPosition()`
+0?127). The all-16 view lists the four banks with the same target/value text and small gauges.
+
 Choose it in **Settings > Q-Link panel**:
 
 - **Off** (default)
