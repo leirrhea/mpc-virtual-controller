@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.0.2 - 2026-12-23
+
+Desktop companion for Akai MPC One / One+ / MPC Live III / Akai Force / other MPC OS 3.x units
+with a compatible button profile. Adds the MPC Live III and Akai Force panels, Akai Remote Screen
+(`--screen akai`) picture/touch/audio, MP4 recording, on-screen stream status messages, an
+audio/video sync delay, the Link Audio worklet Defender false-positive fix, and Force MIDI map
+updates. Tested on an MPC One+ (Gen1, MPC OS 3.11.0.12), MPC Live III and Akai Force (stock MPC
+OS 3.10.1; Live III/Force lights, OLEDs and crossfader routes still need `mpc-addin-remote#12`).
 
 - Credits for 1.0.2: **sd88me** for the Live III/Force panels, Remote Screen client and
   recording, and Live III/Force hardware verification; **sunskiefer (L'Cronx)** for the
