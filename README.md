@@ -327,11 +327,13 @@ See `THIRD_PARTY.txt` and `LICENSE` (MIT).
   another subnet/VPN, type its address manually (or pass `--host`).
 - ASIO output supports installed 64-bit Windows ASIO drivers and their preferred
   buffer size; only the first two output channels are played and the driver's
-  control panel is not exposed. It was validated with a local mock ASIO driver
-  and the error paths of installed drivers (no physical ASIO interface was
-  attached to the build PC); if hardware is disconnected the Audio card shows the
-  driver's error. WaveOut device selection was tested on the build PC's default
-  device.
+  control panel is not exposed. Verified on a **Focusrite Scarlett 2i2** with the
+  `Focusrite USB ASIO` driver: the helper opened at 44.1 kHz and 48 kHz with the
+  driver's 128-frame buffer (~2.9 ms), and the app played the MPC Remote Screen
+  stream (44.1 kHz stereo) through it with no errors and ~22.9 ms total estimated
+  latency. Other interfaces are untested; if hardware is disconnected the Audio
+  card shows the driver's error. WaveOut device selection was tested on the build
+  PC's default device.
 - The live screen stream is the main CPU cost on the MPC: on a test MPC One+ the
   add-in's capture/PNG stream used about 0.73-0.76 of one MPC core at full
   1280x800 / 8 fps and about 0.62-0.65 core at 640x400 / 30 fps (the collector

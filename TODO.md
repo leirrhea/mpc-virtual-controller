@@ -75,10 +75,15 @@ mode and OBS paths still work.
   `asio:<registry name>` selects ASIO via bundled `third_party/asio/bin/asio_out.exe`.
   ASIO helper validated end-to-end with a local mock ASIO driver (COM setup,
   callbacks, PCM conversion) and against installed phantom drivers (clean errors).
-- Still open: test ASIO on a physical interface (Focusrite USB/Thunderbolt, UMC,
-  Audio 4 DJ are registered but PnP status is phantom here); test lower latency
-  buffer sizing/tuning on real hardware; consider WASAPI backend; ASIO output
-  currently plays only output channels 1/2 and has no driver control panel.
+- Done (2026-12-23): tested ASIO on a real **Focusrite Scarlett 2i2** USB interface
+  (`Focusrite USB ASIO`): `asio_out.exe` opened at 44.1 kHz and 48 kHz with the driver's
+  128-frame buffer (~2.9 ms, sample type 18 = Int32 LSB), and the app played the MPC
+  Remote Screen stream (44.1 kHz stereo) through it with `playing=True`, queue 0 and no
+  errors; total estimated latency ~22.9 ms (2.9 ms driver + 20 ms base). Config set to
+  `"audio_device": "asio:Focusrite USB ASIO"`.
+- Still open: test lower latency buffer sizing/tuning on real hardware; other ASIO
+  interfaces (Focusrite Thunderbolt, UMC, Audio 4 DJ) untested; consider WASAPI backend;
+  ASIO output plays only output channels 1/2 and has no driver control panel.
 - Link Audio side: the `mpcLinkAudio` tap publishes one stereo channel
   (`MPC Main`, `mpc-link-audio.cfg`: ENABLED/PEER/CHANNEL/PORT=9000); it offers no
   bus/output selection. `linkaudio-rx` itself can subscribe to other announced
