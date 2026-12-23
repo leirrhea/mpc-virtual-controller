@@ -1463,6 +1463,8 @@ class QLinkPanelTests(unittest.TestCase):
         app.xfader_panel = xfader
         app.xfader_value = 64
         app._xfader_hit = None
+        app._xfader_last_click = 0.0
+        app._xfader_last_click_kind = None
         app._xfader_sending = False
         app._xfader_pending = None
         app._closing = False
@@ -1478,6 +1480,7 @@ class QLinkPanelTests(unittest.TestCase):
                                     standalone=standalone, draw_bg=draw_bg)
         app._xfader_hit_at = lambda x, y: m.App._xfader_hit_at(app, x, y)
         app._xfader_set_from_x = lambda x, force=False: m.App._xfader_set_from_x(app, x, force=force)
+        app._xfader_press = lambda kind, apply: m.App._xfader_press(app, kind, apply)
         app._screen_xfader_value = lambda bx, by: m.App._screen_xfader_value(app, bx, by)
         app._xfader_set = lambda value, force=False: m.App._xfader_set(app, value, force=force)
         app._xfader_queue_send = lambda value: m.App._xfader_queue_send(app, value)
@@ -1593,6 +1596,34 @@ class QLinkPanelTests(unittest.TestCase):
                          [0, 127, app.xfader_value])
         self.assertTrue(m.App._xfader_hit_at(app, g["x0"] + 2, g["y0"] + 2))
         self.assertFalse(m.App._xfader_hit_at(app, g["x0"] - 5, g["y0"] + 2))
+
+    def test_xfader_double_click_resets_to_center(self):
+        app = self._app("off", xfader=True)
+        app._draw_qlink_panel()
+        g = app._xfader_hit
+        class Conn:
+            def __init__(self):
+                self.calls = []
+            def mcp_call(self, tool, args, timeout=15.0):
+                self.calls.append((tool, dict(args)))
+                return "Sent"
+        app.conn = Conn()
+        def fake_submit(fn, done=None):
+            res = fn()
+            if done is not None:
+                done(res, None)
+        app.submit = fake_submit
+        press_at_a = lambda: app._xfader_press(
+            "card", lambda: app._xfader_set_from_x(g["track_x0"], force=True))
+        press_at_a()
+        self.assertEqual(app.xfader_value, 0)
+        press_at_a()                      # quick second press -> centre
+        self.assertEqual(app.xfader_value, 64)
+        self.assertEqual([a["value"] for _, a in app.conn.calls], [0, 64])
+        # a slow second press is a new single click (moves to the clicked value)
+        app._xfader_last_click = 0.0
+        press_at_a()
+        self.assertEqual(app.xfader_value, 0)
 
     def test_crossfader_screen_detection(self):
         self.assertTrue(m.detect_crossfader_screen(self.FakeScreen("A")))

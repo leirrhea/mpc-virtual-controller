@@ -8,7 +8,7 @@
   background beside the MPC panel (does not cover the virtual screen; the panel area
   narrows slightly while it is shown). The current-bank view uses the MPC Q-Link UI
   style: circular value gauges (red arc from GetPosition) with target and value under
-  each ring; all-16 uses grouped rows with small gauges. It reads live Q-Link target names, value
+  each ring; all-16 uses two columns of eight compact knobs (banks 1-2 left, 3-4 right). It reads live Q-Link target names, value
   strings and positions from MPC OS 3.11 through a small controller script
   (`mvcQlinks.lua`, installed to the MPC's Devices folder from Settings) and the
   existing SSH connection; the MPC's own Q-Link panel can stay closed. Needs
@@ -25,7 +25,8 @@
   instead of sending touch). Both send MIDI CC 20 on channel 16 through the add-in's
   MCP `send_midi`; the helper calls `mpc.force.crossfader.Move(value / 127)` (normalised
   0.0-1.0), which works on the MPC One+ as well as other MPC OS 3.11 models. 0 = all A,
-  127 = all B. Verified live on an MPC One+ (0/32/64/96/127 moved the Project
+  127 = all B. A double-click on the crossfader (side card or on-screen widget) resets it
+  to the middle (64). Verified live on an MPC One+ (0/32/64/96/127 moved the Project
   Crossfader linearly).
 - Force crossfader (absolute CC 32, channel 1): the Force panel's virtual fader also
   follows the physical Force crossfader from the add-in `/input` stream now, and

@@ -3215,6 +3215,8 @@ class App:
         self.xfader_panel = bool(_cfg.get("xfader_panel", False))
         self.xfader_value = 64
         self._xfader_hit = None
+        self._xfader_last_click = 0.0
+        self._xfader_last_click_kind = None
         self._xfader_sending = False
         self._xfader_pending = None
         self._qlink_side_rect = None
@@ -5519,6 +5521,21 @@ class App:
         frac = max(0.0, min(1.0, (float(x) - t0) / (t1 - t0)))
         self._xfader_set(int(round(frac * 127.0)), force=force)
 
+    def _xfader_press(self, kind, apply):
+        """Crossfader press (side card or MPC screen widget); a double-press resets to centre."""
+        now = time.monotonic()
+        prev_t = getattr(self, "_xfader_last_click", 0.0)
+        prev_kind = getattr(self, "_xfader_last_click_kind", None)
+        self._drag = "xfader_card" if kind == "card" else "xfader_screen"
+        if kind == prev_kind and 0.0 <= now - prev_t <= 0.45:
+            self._xfader_last_click = 0.0
+            self._xfader_last_click_kind = None
+            self._xfader_set(64, force=True)
+            return
+        self._xfader_last_click = now
+        self._xfader_last_click_kind = kind
+        apply()
+
     def _screen_xfader_value(self, bx, by):
         """Value 0-127 when (bx, by) is on the MPC screen's Project Crossfader A/B widget.
 
@@ -6203,23 +6220,24 @@ class App:
 
     def _canvas_press(self, event):
         if getattr(self, "xfader_panel", False) and self._xfader_hit_at(event.x, event.y):
-            self._drag = "xfader_card"
-            self._xfader_set_from_x(event.x, force=True)
+            self._xfader_press("card", lambda: self._xfader_set_from_x(event.x, force=True))
             return
         bxby = self._canvas_base_xy(event)
         if not bxby:
+            self._xfader_last_click = 0.0
             return
         bx, by = bxby
         hit = self._hit_test(bx, by)
         if not hit:
+            self._xfader_last_click = 0.0
             return
         kind, data = hit
         if kind == "screen":
             xf_v = self._screen_xfader_value(bx, by)
             if xf_v is not None:
-                self._drag = "xfader_screen"
-                self._xfader_set(xf_v, force=True)
+                self._xfader_press("screen", lambda: self._xfader_set(xf_v, force=True))
                 return
+        self._xfader_last_click = 0.0
         self._add_trail(event.x, event.y, "screen" if kind == "screen" else "control")
         if kind == "screen":
             sx, sy, sw, sh = self.screen_rect

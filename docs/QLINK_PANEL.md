@@ -19,11 +19,12 @@ screen; the app narrows the panel area slightly while the column is shown).
   light, like the MPC screen), a black track line, a tall white handle and the 0-127 value.
   When the Q-Link panel is also shown it sits at the bottom of the column; with the Q-Link
   panel off it fills the column. Dragging maps the position linearly to 0-127 (0 = all A,
-  127 = all B).
+  127 = all B); a double-click on the crossfader resets it to the middle (64).
   Independently of that optional card, when the MPC itself is on the **Q-Link Edit >
   Crossfader** page, dragging the A/B widget on the virtual touchscreen in the app always
   moves it: the app recognises that screen from the frame (bright A or B box at the fixed
   widget position and the black track) and intercepts the drag instead of sending touches.
+  A double-click on the A/B widget resets it to the middle (64) too.
   Both need the helper installed and loaded.
 
 ## How it works
