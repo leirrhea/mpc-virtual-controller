@@ -8,16 +8,24 @@
   narrows slightly while it is shown). The current-bank view uses the MPC Q-Link UI
   style: circular value gauges (red arc from GetPosition) with target and value under
   each ring; all-16 uses grouped rows with small gauges. It reads live Q-Link target names, value
-  strings and positions from MPC OS 3.11 through a small read-only controller script
+  strings and positions from MPC OS 3.11 through a small controller script
   (`mvcQlinks.lua`, installed to the MPC's Devices folder from Settings) and the
   existing SSH connection; the MPC's own Q-Link panel can stay closed. Needs
   **Unverified Controller Scripts** enabled; reload scripts (toggle that enhancement
-  off/on) or restart the MPC after installing. Works with the MPC One+; other models
-  need a matching internal MIDI port name.
+  off/on) or restart the MPC after installing. The helper `.ini` now binds to the add-in's
+  MIDI ports (`MPC Remote Out` / `MPC Remote In`).
+- Optional **Project A/B crossfader slider** (Settings > Q-Link panel > Show Project A/B
+  crossfader, `xfader_panel` in `config.json`, default off): a draggable A/B slider in the
+  side column for the MPC's Project Crossfader (Crossfader 1). The app sends MIDI CC 20 on
+  channel 16 through the add-in's MCP `send_midi`; the helper maps it and calls
+  `mpc.force.crossfader.Move(value / 127)` (normalised 0.0-1.0), which works on the MPC
+  One+ as well as other MPC OS 3.11 models. 0 = all A, 127 = all B. Verified live on an
+  MPC One+ (0/32/64/96/127 moved the Project Crossfader linearly).
 - Force crossfader (absolute CC 32, channel 1): the Force panel's virtual fader also
   follows the physical Force crossfader from the add-in `/input` stream now, and
   sending it from the app falls back from `/set` to the older `/cc` route. MPC One /
-  One+ has no crossfader or touch strip control.
+  One+ has no physical crossfader or touch strip; the optional Project A/B slider above
+  drives the MPC's Project Crossfader via Lua instead.
 
 ## 1.0.2 - 2026-12-23
 

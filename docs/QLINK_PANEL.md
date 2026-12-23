@@ -1,67 +1,80 @@
-# Virtual Q-Link side panel (MPC OS 3.11+)
+# Virtual Q-Link side panel and Project A/B crossfader (MPC OS 3.11+)
 
-The optional **Q-Link panel** is drawn as a dark side column beside the MPC panel, on the black
-background to the right of the app's panel (it does not cover the virtual touch screen). The MPC's
-own Q-Link panel can stay closed (freeing the hardware screen), while the controller still shows what
-the Q-Links control and their current values. The app narrows the panel area slightly while the
-column is shown so both fit side by side.
+The optional side column is drawn on the black background beside the MPC panel (it does not
+cover the virtual touch screen). The app narrows the panel area slightly while the column is
+shown so both fit side by side. It can hold two optional cards:
 
-The current-bank view mirrors the MPC's own Q-Link panel: four circular value gauges with a red arc,
-the target name under each ring and the value string below it (the red arc follows `GetPosition()`
-0?127). The all-16 view lists the four banks with the same target/value text and small gauges.
+- **Q-Link panel** (Settings > Q-Link panel: Off / Current bank / All 16): the MPC's own Q-Link
+  panel can stay closed while the controller shows what the Q-Links control and their values.
+  The current-bank view mirrors the MPC Q-Link UI: four circular value gauges with a red arc,
+  the target name under each ring and the value string below it (the red arc follows
+  `GetPosition()` 0-127). The all-16 view lists the four banks with the same target/value text
+  and small gauges.
+- **Project A/B crossfader** (Settings > Q-Link panel > **Show Project A/B crossfader**,
+  `xfader_panel` in `config.json`, default off): a draggable A/B slider for the MPC's Project
+  Crossfader (Crossfader 1: Side A / Side B). When the Q-Link panel is also shown it sits at the
+  bottom of the column; with the Q-Link panel off it fills the column. Dragging it sends 0-127
+  (0 = all A, 127 = all B) to the MPC. It needs the helper below installed and loaded.
 
-Choose it in **Settings > Q-Link panel**:
+`qlink_panel` in `config.json` stores the Q-Link choice as `off`, `bank` or `all`;
+`xfader_panel` stores the crossfader toggle as `true`/`false`.
 
-- **Off** (default)
-- **Current bank (4 Q-Links)** — the four slots of the active Q-Link bank
-- **All 16 Q-Links (grouped by bank)** — all 16 slots in four bank groups
+## How it works
 
-`qlink_panel` in `config.json` stores the choice as `off`, `bank` or `all`.
+MPC OS 3.11's Lua controller-script API exposes:
 
-## How it gets the data
+- Q-Link state without the panel being open: `mpc.controlSurface.qlinks[i].TargetName.value`,
+  `.ValueString.value` and `.GetPosition()` (16 slots on an MPC One+).
+- The Project Crossfader: `mpc.force.crossfader.Move(position)`. Despite its namespace this
+  object exists on the MPC One+ and moves the Project Crossfader (Crossfader 1, A/B) directly.
+  The position is **normalised 0.0-1.0** (Lua API convention), not 0-127; 0.0 is all A, 1.0 is
+  all B.
 
-MPC OS 3.11's Lua controller-script API exposes Q-Link state without the panel being open:
-`mpc.controlSurface.qlinks[i].TargetName.value`, `.ValueString.value` and `.GetPosition()` (16 slots
-on an MPC One+). The helper is the read-only script `mvcQlinks.lua` at the repository root:
+The helper is the script `mvcQlinks.lua` at the repository root:
 
-- It adds no MIDI mappings and consumes no MIDI; it only reads the Q-Link slots and prints
-  `MVC_QLINK {json}` lines to the MPC's stdout/journal when the values change (and once a second as
-  a heartbeat).
-- Settings > Q-Link panel > **Install Q-Link helper on MPC** uploads `mvcQlinks.lua` and a generated
-  `mvcQlinks.ini` into `/storage/MPC Documents/Devices/` over the existing root SSH connection.
-  The `.ini` binds the script to the MPC's built-in MIDI port name found in
-  `/proc/asound/seq/clients` (on an MPC One+ this is `MPC One + MPC Studio Live MIDI Port`).
-- The app starts `ssh <mpc> journalctl -u acvs -n 0 -f -o cat` in the background and parses those
-  lines. The helper prints only plain Q-Link values, never project data or files.
+- Published to MPC by **Install Q-Link helper on MPC** together with a generated `mvcQlinks.ini`
+  in `/storage/MPC Documents/Devices/` (over the existing root SSH connection). The `.ini`
+  binds the script to the add-in's MIDI ports: `input=MPC Remote Out`, `output=MPC Remote In`.
+- Every 250 ms it reads the 16 Q-Link slots and prints `MVC_QLINK {json}` lines to the MPC
+  journal when the values change (and once a second as a heartbeat). The app follows the
+  journal over SSH (`journalctl -u acvs -n 0 -f -o cat`) and draws the Q-Link panel.
+- It maps MIDI **CC 20 on channel 16** (`AddCCToScript(15, 20)`; Lua channels are zero-based)
+  and in `HandleMIDICC` calls `mpc.force.crossfader.Move(value / 127.0)`, printing `MVC_XFADER
+  <value>` when it changes. The app sends that CC through the add-in's MCP `send_midi` tool
+  (same SSH tunnel, no extra command per move); the add-in plays it into MPC on `MPC Remote Out`.
 
 Requirements and one-time setup:
 
 1. MPC OS 3.11 or later with **Preferences > Enhancements > Enable Enhancements** and
-   **Unverified Controller Scripts** switched on (this is also needed for third-party Lua controller
-   scripts in general).
+   **Unverified Controller Scripts** switched on (this is also needed for third-party Lua
+   controller scripts in general).
 2. Click **Install Q-Link helper on MPC** in Settings > Q-Link panel.
-3. MPC scans controller scripts on start-up or when **Unverified Controller Scripts** is toggled off
-   and on again: do either once after installing. Later changes to the panel setting take effect in
-   the app immediately.
+3. MPC scans controller scripts on start-up or when **Unverified Controller Scripts** is toggled
+   off and on again: do either once after installing. Later changes to the panel settings take
+   effect in the app immediately.
 
-Without the helper (or before it has loaded), the selected panel shows a "Waiting for Q-Link
+Without the helper (or before it has loaded), the Q-Link panel shows a "Waiting for Q-Link
 helper..." message. If the helper stops or the SSH journal stream drops, the app retries it.
 
 ## Notes / limits
 
-- Verified on an MPC One+ (MPC OS 3.11.0.12): the script loaded with the internal port name above
-  and returned all 16 Q-Link target names, value strings and positions without opening the Q-Link
-  panel. Other MPC models need a port name that exists in `/proc/asound/seq/clients`; if detection
-  fails, the generated `.ini` can be edited by hand.
-- The current-bank view follows the app's Q-Link bank tracking (hardware Q-LINK button, bank LEDs /
-  plugin-page highlight on MPC One). If the bank is not known, bank 1 is shown.
-- **Force crossfader (not on MPC One):** the Force crossfader is absolute CC 32 on channel 1
-  (0 = A, 127 = B). The Force panel can drag it (sent through the add-in `/set` route, with a `/cc`
-  fallback for older builds), and hardware fader moves from `/input` now update the virtual cap too.
-  The Q-Link side panel itself only shows Q-Link slots; the crossfader is a separate control.
-- `mpc.filesystem.Write` is not exposed by the MPC 3.11 standalone build tested, so the helper uses
-  the journal (`print`) rather than a file export.
-- This does not show a screenshot of the MPC's own Q-Link panel; it draws a virtual panel from the
-  live Q-Link state. The real panel's pixels are not rendered when it is closed.
+- Verified on an MPC One+ (MPC OS 3.11.0.12): the helper loaded with `MPC Remote Out` /
+  `MPC Remote In`, exported all 16 Q-Link targets/values/positions without opening the Q-Link
+  panel, and CC 20 values 0/32/64/96/127 moved the Project Crossfader linearly (A end / 25 % /
+  centre / 75 % / B end). The app's MCP `send_midi` bridge was verified live too.
+- The app's A/B slider sends values only while dragging; it starts at 64 and the MPC side has no
+  Lua getter for the current crossfader position, so there is no read-back/sync if something
+  else moves it.
+- The current-bank Q-Link view follows the app's Q-Link bank tracking (hardware Q-LINK button,
+  bank LEDs / plugin-page highlight on MPC One). If the bank is not known, bank 1 is shown.
+- **Force hardware crossfader (different control):** the Force crossfader is absolute CC 32 on
+  channel 1 (0 = A, 127 = B). The Force panel can drag it (sent through the add-in `/set` route,
+  with a `/cc` fallback for older builds), and hardware fader moves from `/input` update the
+  virtual cap too. MPC One / One+ has no physical crossfader or touch strip; the optional
+  Project A/B slider above drives the MPC's own Project Crossfader instead.
+- `mpc.filesystem.Read` and `Write` are not exposed by the MPC 3.11 standalone build tested, so
+  the helper uses the journal (`print`) and the add-in MIDI port rather than files.
+- This does not show a screenshot of the MPC's own Q-Link panel; it draws a virtual panel from
+  the live Q-Link state. The real panel's pixels are not rendered when it is closed.
 - To remove the helper, delete `mvcQlinks.ini` and `mvcQlinks.lua` from the MPC's
   `MPC Documents/Devices` folder and reload scripts (or restart the MPC).
