@@ -1534,6 +1534,8 @@ class QLinkPanelTests(unittest.TestCase):
         joined = "\n".join(texts)
         self.assertIn("TRACK LEVEL", joined)
         self.assertIn("SEQUENCE LOOP END", joined)
+        # 16 Q-Link rings in the 2-column x 8 layout
+        self.assertGreaterEqual(sum(1 for kind, a, kw in app.canvas.items if kind == "oval"), 16)
 
     def test_xfader_card_draws_alone_and_with_qlink(self):
         app = self._app("off", xfader=True)

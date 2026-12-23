@@ -9,8 +9,9 @@ screen; the app narrows the panel area slightly while the column is shown).
   can stay closed while the controller shows what the Q-Links control and their values. The
   current-bank view mirrors the MPC Q-Link UI: four circular value gauges with a red arc, the
   target name under each ring and the value string below it (the red arc follows
-  `GetPosition()` 0-127). The all-16 view lists the four banks with the same target/value
-  text and small gauges.
+  `GetPosition()` 0-127). The all-16 view fits all 16 Q-Links in the column as two columns
+  of eight compact knobs (banks 1-2 on the left, banks 3-4 on the right), each ring with its
+  target name and value beside it.
 - **Project A/B crossfader in the side column** (optional, `xfader_panel` in `config.json`,
   default off): a draggable card in the side column styled after the MPC's Project
   Crossfader screen (Crossfader 1):

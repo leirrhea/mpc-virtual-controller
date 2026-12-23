@@ -51,7 +51,8 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
 - Q-Link bank LEDs follow hardware Q-LINK presses (usbmon) and the plugin page's
   orange Q-Link highlight.
 - **Optional Q-Link panel + Project A/B crossfader:** Settings > Q-Link panel can show
-  the current bank's 4 Q-Links or all 16 Q-Links grouped by bank in a dark column on
+  the current bank's 4 Q-Links or all 16 Q-Links as two columns of eight compact knobs in a
+  dark column on
   the black background beside the MPC panel (not over the virtual screen), drawn from
   live MPC OS 3.11 Q-Link state (via a small controller script installed from
   Settings), so the MPC's own Q-Link panel can stay closed. The optional **Show Project

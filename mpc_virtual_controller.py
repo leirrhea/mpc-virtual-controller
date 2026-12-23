@@ -72,7 +72,7 @@ PROFILE_PATH = _res("buttons.conf")       # MPC One profile; other models use de
 DEVICES_DIR = _res("devices")
 MODELS = {"one": "MPC One / One+", "live3": "MPC Live III", "force": "Force"}
 QLINK_PANEL_MODES = {"off": "Off", "bank": "Current bank (4 Q-Links)",
-                     "all": "All 16 Q-Links (grouped by bank)"}
+                     "all": "All 16 Q-Links (2 columns of 8)"}
 QLINK_HELPER_DIR = "/storage/MPC Documents/Devices"
 # MIDI bridge from the app to mvcQlinks.lua (moves the MPC 3 Project Crossfader via Lua).
 XFADER_CHANNEL = 16     # MIDI channel 16 (1-based for the add-in's MCP send_midi tool)
@@ -5437,33 +5437,49 @@ class App:
                     canvas.create_text(tx, y1_q - pad * 0.45, text="BANK %d  \u00b7  MPC Q-Link state" % bank,
                                        fill="#6a7684", font=("Segoe UI", small_sz), anchor="sw", tags=tags)
                 else:
-                    body_top = header_y + pad * 0.4
-                    avail = y1_q - body_top - pad * 0.4
-                    unit_h = max(12.0, avail / 20.0)
+                    # All 16 Q-Links: two columns of 8 compact knobs (banks 1-2 left, 3-4 right).
+                    body_top = header_y + pad * 0.35
+                    avail = max(80.0, y1_q - body_top - pad * 0.35)
                     head_font = ("Segoe UI", head_sz, "bold")
-                    row_font = ("Segoe UI", row_sz)
-                    head_red = red
-                    y = body_top
-                    for grp in self._qlink_panel_rows("all"):
-                        canvas.create_text(tx, y + unit_h * 0.55, text="BANK %d" % grp["bank"],
-                                           fill=head_red, font=head_font, anchor="w", tags=tags)
-                        y += unit_h
-                        for n, row in enumerate(grp["rows"]):
-                            cy = y + unit_h * 0.5
-                            ring_r = min(unit_h * 0.28, 11.0)
-                            self._draw_qlink_ring(canvas, tx + ring_r + 1, cy, ring_r,
-                                                  row["position"], tags)
-                            left_x = tx + ring_r * 2 + 8
-                            if row["value"]:
-                                val = self._canvas_fit_text(row["value"], row_font, (rx - tx) * 0.34)
-                                canvas.create_text(rx, cy, text=val, fill="#f2f2f4", font=row_font,
-                                                   anchor="e", tags=tags)
-                            avail_tgt = max(20.0, rx - left_x - (rx - tx) * 0.36)
-                            tgt = self._canvas_fit_text(row["target"].upper(), row_font, avail_tgt)
-                            canvas.create_text(left_x, cy, text=tgt, fill="#d7d9de", font=row_font,
-                                               anchor="w", tags=tags)
-                            y += unit_h
-                        canvas.create_line(tx, y, rx, y, fill="#26282d", tags=tags)
+                    cell_sz = max(7, min(9, int(round(pw * 0.028))))
+                    tgt_font = ("Segoe UI", cell_sz, "bold")
+                    val_font = ("Segoe UI", cell_sz)
+                    col_gap = max(6.0, pw * 0.035)
+                    col_w = max(30.0, (rx - tx - col_gap) / 2.0)
+                    head_h = max(13.0, min(19.0, avail * 0.042))
+                    row_h = max(16.0, (avail - head_h * 2.0) / 8.0)
+                    groups = self._qlink_panel_rows("all")
+                    for col in (0, 1):
+                        cx0 = tx + col * (col_w + col_gap)
+                        cx1 = cx0 + col_w
+                        ring_r = max(6.0, min(col_w * 0.20, row_h * 0.31))
+                        ring_x = cx0 + ring_r + 1.0
+                        text_x = cx0 + ring_r * 2.0 + 6.0
+                        text_w = max(20.0, cx1 - text_x)
+                        y = body_top
+                        for bi in (0, 1):
+                            grp = groups[col * 2 + bi]
+                            canvas.create_text(cx0, y + head_h * 0.55, text="BANK %d" % grp["bank"],
+                                               fill=red, font=head_font, anchor="w", tags=tags)
+                            y += head_h
+                            for row in grp["rows"]:
+                                cy = y + row_h * 0.5
+                                self._draw_qlink_ring(canvas, ring_x, cy, ring_r,
+                                                      row["position"], tags)
+                                has_val = bool(row["value"])
+                                tgt = self._canvas_fit_text(row["target"].upper(), tgt_font, text_w)
+                                ty = cy - (cell_sz * 0.55 if has_val else 0.0)
+                                canvas.create_text(text_x, ty, text=tgt, fill="#d7d9de",
+                                                   font=tgt_font, anchor="w", tags=tags)
+                                if has_val:
+                                    val = self._canvas_fit_text(row["value"], val_font, text_w)
+                                    canvas.create_text(text_x, cy + cell_sz * 0.75,
+                                                       text=val, fill="#f2f2f4",
+                                                       font=val_font, anchor="w", tags=tags)
+                                y += row_h
+                    canvas.create_line(tx + col_w + col_gap / 2.0, body_top + 1.0,
+                                       tx + col_w + col_gap / 2.0, body_top + avail - 1.0,
+                                       fill="#1c1f24", tags=tags)
                 if xf:
                     self._draw_xfader_card(canvas, x0, y1_q + gap, x1, y1, tags, standalone=False)
             elif xf:

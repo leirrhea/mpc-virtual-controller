@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Optional **Q-Link side panel** (Settings > Q-Link panel): Off, Current bank
-  (4 Q-Links), or All 16 Q-Links grouped by bank, drawn as a dark column on the black
+  (4 Q-Links), or All 16 Q-Links as two columns of eight compact knobs (banks 1-2 left,
+  3-4 right), drawn as a dark column on the black
   background beside the MPC panel (does not cover the virtual screen; the panel area
   narrows slightly while it is shown). The current-bank view uses the MPC Q-Link UI
   style: circular value gauges (red arc from GetPosition) with target and value under
