@@ -71,6 +71,9 @@ def _res(name):
 PROFILE_PATH = _res("buttons.conf")       # MPC One profile; other models use devices/<model>/buttons.conf
 DEVICES_DIR = _res("devices")
 MODELS = {"one": "MPC One / One+", "live3": "MPC Live III", "force": "Force"}
+QLINK_PANEL_MODES = {"off": "Off", "bank": "Current bank (4 Q-Links)",
+                     "all": "All 16 Q-Links (grouped by bank)"}
+QLINK_HELPER_DIR = "/storage/MPC Documents/Devices"
 META_PATH = _res("profile_meta.json")
 ICON_PATH = _res("mpc_icon.ico")
 USBMON_BIN_PATH = _res("usbmon_reader")
@@ -620,6 +623,87 @@ def ask_host(root, current=""):
 
 def _no_window():
     return getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def parse_mpc_midi_ports(text):
+    """Pick the MPC's built-in MIDI port name from /proc/asound/seq/clients.
+
+    On an MPC One+ the ALSA client is "MPC One +" with a port "MPC Studio Live MIDI Port",
+    and MPC's MIDI preferences call that device "MPC One + MPC Studio Live MIDI Port".
+    Controller scripts match that exact name.
+    """
+    client = None
+    ports = []
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        m = re.match(r'^Client\s+\d+\s*:\s*"([^"]+)"', line)
+        if m:
+            client = m.group(1)
+            continue
+        m = re.match(r'^Port\s+\d+\s*:\s*"([^"]+)"', line)
+        if m and client:
+            ports.append((client, m.group(1)))
+    for client, port in ports:
+        if port.strip().lower() == "mpc studio live midi port":
+            return "%s %s" % (client, port)
+    for client, port in ports:
+        low = port.strip().lower()
+        if "studio live" in low and "midi port" in low:
+            return "%s %s" % (client, port)
+    raise RuntimeError("Could not find the MPC's built-in MIDI port in /proc/asound/seq/clients")
+
+
+def detect_mpc_midi_port(host, user="root"):
+    """SSH query for the port name to put in mvcQlinks.ini."""
+    target = "%s@%s" % (user, host)
+    r = subprocess.run(["ssh", *SSH_OPTS, target, "cat /proc/asound/seq/clients"],
+                       capture_output=True, text=True, timeout=15, creationflags=_no_window())
+    if r.returncode:
+        raise RuntimeError((r.stderr or r.stdout or "ssh failed").strip())
+    return parse_mpc_midi_ports(r.stdout)
+
+
+def build_mvc_qlinks_ini(port_name):
+    """The controller-script profile for mvcQlinks.lua; binds an existing internal port."""
+    port = str(port_name or "").strip()
+    if not port or "," in port:
+        raise RuntimeError("invalid MIDI port name for the Q-Link helper: %r" % (port_name,))
+    return ("[info]\n"
+            "device=MPC Virtual Controller Q-Links\n"
+            "manufacturer=MPC Virtual Controller\n"
+            "input=%s\n"
+            "output=%s\n"
+            "script=mvcQlinks.lua\n"
+            "scriptVersion=1.0\n") % (port, port)
+
+
+def parse_qlink_panel_line(line):
+    """Parse one 'MVC_QLINK {...}' journal line into [{index,target,value,position}] or None."""
+    if not isinstance(line, str):
+        return None
+    line = line.strip()
+    prefix = "MVC_QLINK "
+    pos = line.find(prefix)
+    if pos < 0:
+        return None
+    try:
+        data = json.loads(line[pos + len(prefix):])
+    except Exception:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("qlinks"), list):
+        return None
+    out = []
+    for i, q in enumerate(data["qlinks"]):
+        if not isinstance(q, dict):
+            continue
+        try:
+            idx = int(q.get("index", i))
+            pos = int(q.get("position", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        out.append({"index": idx, "target": str(q.get("target", "") or ""),
+                    "value": str(q.get("value", "") or ""), "position": pos})
+    return out
 
 
 def _free_port():
@@ -3081,6 +3165,9 @@ class App:
                     self.qlink_bank = _b
         except Exception:
             pass
+        self.qlink_panel = _cfg.get("qlink_panel") if _cfg.get("qlink_panel") in QLINK_PANEL_MODES else "off"
+        self.qlink_values = []
+        self._qlink_proc = None
         self._led_proc = None
         self._obs_cond = threading.Condition()
         self._obs_seq = 0
@@ -3137,6 +3224,7 @@ class App:
             self._panel_base_img = self._render_panel_base()
         self._poll_ui()
         threading.Thread(target=self._qlink_worker, daemon=True).start()
+        threading.Thread(target=self._qlink_panel_loop, daemon=True).start()
         if self.rs is not None:
             self.rs.start()
             self.root.after(5000, self._watch_rscreen)
@@ -3962,6 +4050,7 @@ class App:
             self._layout_oleds()
             self._draw_fader()
         self._update_screen_photo()
+        self._draw_qlink_panel()
         self._draw_screen_notice()
 
     def _px(self, x, y):
@@ -4034,6 +4123,7 @@ class App:
             self.canvas.tag_raise("latched")
             self.canvas.tag_raise("press")
             self.canvas.tag_raise("trail")
+            self.canvas.tag_raise("qlink_panel")
             self.canvas.tag_raise("screen_notice")
         except Exception:
             pass
@@ -4160,6 +4250,7 @@ class App:
             self.canvas.tag_raise("latched")
             self.canvas.tag_raise("press")
             self.canvas.tag_raise("trail")
+            self.canvas.tag_raise("qlink_panel")
             self.canvas.tag_raise("screen_notice")
         except Exception:
             pass
@@ -4525,6 +4616,10 @@ class App:
             except Exception:
                 pass
         self._update_leds()
+        try:
+            self._draw_qlink_panel()
+        except Exception:
+            pass
 
     @staticmethod
     def _parse_usbmon_line(line):
@@ -5026,6 +5121,251 @@ class App:
         except Exception:
             pass
 
+    # ------------------------------------------------------ Q-Link panel
+    def _qlink_panel_rows(self, mode=None):
+        """Rows for the optional virtual Q-Link side panel (bank: 4 rows, all: 4 bank groups)."""
+        mode = mode or getattr(self, "qlink_panel", "off")
+        vals = {}
+        for i, v in enumerate(getattr(self, "qlink_values", []) or []):
+            if not isinstance(v, dict):
+                continue
+            try:
+                vals[int(v.get("index", i))] = v
+            except (TypeError, ValueError):
+                continue
+
+        def rows_for(bank):
+            base = (bank - 1) * 4
+            rows = []
+            for n in range(4):
+                q = vals.get(base + n, {})
+                rows.append({"label": "Q-Link %d" % (n + 1),
+                             "target": str(q.get("target") or "\u2014"),
+                             "value": str(q.get("value") or "")})
+            return rows
+
+        if mode == "bank":
+            bank = max(1, min(4, int(getattr(self, "qlink_bank", 1) or 1)))
+            return rows_for(bank)
+        if mode == "all":
+            return [{"bank": b, "rows": rows_for(b)} for b in range(1, 5)]
+        return []
+
+    def _canvas_fit_text(self, text, font, max_width):
+        text = str(text or "")
+        try:
+            f = tkfont.Font(font=font)
+            if f.measure(text) <= max_width:
+                return text
+            ell = "\u2026"
+            lo, hi = 0, len(text)
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                if f.measure(text[:mid].rstrip() + ell) <= max_width:
+                    lo = mid
+                else:
+                    hi = mid - 1
+            return (text[:lo].rstrip() + ell) if lo else ell
+        except Exception:
+            return text[:max(1, int(max_width / 7))]
+
+    def _draw_qlink_panel(self):
+        canvas = getattr(self, "canvas", None)
+        if canvas is None:
+            return
+        try:
+            canvas.delete("qlink_panel")
+        except Exception:
+            return
+        mode = getattr(self, "qlink_panel", "off")
+        scale = getattr(self, "_scale", None)
+        if mode not in ("bank", "all") or not scale or not hasattr(self, "screen_rect"):
+            return
+        try:
+            sx, sy = self._px(self.screen_rect[0], self.screen_rect[1])
+            sw = max(1.0, self.screen_rect[2] * scale)
+            sh = max(1.0, self.screen_rect[3] * scale)
+            tags = ("qlink_panel",)
+            has_data = bool(getattr(self, "qlink_values", []))
+            if mode == "bank":
+                bank = max(1, min(4, int(getattr(self, "qlink_bank", 1) or 1)))
+                pw = max(90.0, sw * 0.43)
+                px0, py0, px1, py1 = sx + sw - pw, sy, sx + sw, sy + sh
+                canvas.create_rectangle(px0, py0, px1, py1, fill="#0b1320", outline="#35506a",
+                                        width=1, tags=tags)
+                title_font = ("Segoe UI", max(7, int(round(sh * 0.040))), "bold")
+                small_font = ("Segoe UI", max(6, int(round(sh * 0.027))))
+                target_font = ("Segoe UI", max(7, int(round(sh * 0.032))), "bold")
+                top = py0 + max(4.0, sh * 0.018)
+                canvas.create_text(px0 + 8, top, text="Q-LINK BANK %d" % bank, fill="#7fd4ff",
+                                   font=title_font, anchor="nw", tags=tags)
+                if not has_data:
+                    canvas.create_text((px0 + px1) / 2.0, (py0 + py1) / 2.0 + 8,
+                                       text="Waiting for Q-Link helper...\nInstall it in Settings > Q-Link panel",
+                                       fill=DIM, font=small_font, width=max(50, int(pw - 16)),
+                                       justify="center", anchor="center", tags=tags)
+                else:
+                    row_top = py0 + max(18.0, sh * 0.115)
+                    row_h = (py1 - row_top - 2.0) / 4.0
+                    for n, row in enumerate(self._qlink_panel_rows("bank")):
+                        y = row_top + n * row_h
+                        if n:
+                            canvas.create_line(px0 + 6, y, px1 - 6, y, fill="#1f3144", tags=tags)
+                        canvas.create_text(px0 + 8, y + 4, text=row["label"], fill="#6fc3ff",
+                                           font=small_font, anchor="nw", tags=tags)
+                        if row["value"]:
+                            val = self._canvas_fit_text(row["value"], small_font, pw * 0.42)
+                            canvas.create_text(px1 - 8, y + 4, text=val, fill="#ffd27f",
+                                               font=small_font, anchor="ne", tags=tags)
+                        tgt = self._canvas_fit_text(row["target"], target_font, pw - 16)
+                        canvas.create_text(px0 + 8, y + row_h * 0.40, text=tgt, fill="#f2f5fa",
+                                           font=target_font, anchor="nw", tags=tags)
+            else:
+                pw = max(160.0, sw * 0.84)
+                px0, py0, px1, py1 = sx + sw - pw, sy, sx + sw, sy + sh
+                canvas.create_rectangle(px0, py0, px1, py1, fill="#0b1320", outline="#35506a",
+                                        width=1, tags=tags)
+                title_font = ("Segoe UI", max(7, int(round(sh * 0.038))), "bold")
+                head_font = ("Segoe UI", max(6, int(round(sh * 0.028))), "bold")
+                row_font = ("Segoe UI", max(6, int(round(sh * 0.025))))
+                top = py0 + max(4.0, sh * 0.014)
+                canvas.create_text(px0 + 8, top, text="Q-LINK PANEL \u00b7 ALL 16", fill="#7fd4ff",
+                                   font=title_font, anchor="nw", tags=tags)
+                if not has_data:
+                    canvas.create_text((px0 + px1) / 2.0, (py0 + py1) / 2.0 + 8,
+                                       text="Waiting for Q-Link helper...\nInstall it in Settings > Q-Link panel",
+                                       fill=DIM, font=row_font, width=max(80, int(pw - 16)),
+                                       justify="center", anchor="center", tags=tags)
+                else:
+                    col_gap = 4.0
+                    col_w = (pw - 12.0 - col_gap) / 2.0
+                    body_top = py0 + max(20.0, sh * 0.11)
+                    line_h = max(8.0, (py1 - body_top - 2.0) / 10.0)
+                    groups = self._qlink_panel_rows("all")
+                    for col in range(2):
+                        cx0 = px0 + 6 + col * (col_w + col_gap)
+                        y = body_top
+                        for b in (1 + col * 2, 2 + col * 2):
+                            grp = groups[b - 1]
+                            canvas.create_text(cx0, y + line_h * 0.5, text="BANK %d" % b,
+                                               fill="#6fc3ff", font=head_font, anchor="w", tags=tags)
+                            y += line_h
+                            for n, row in enumerate(grp["rows"]):
+                                if row["value"]:
+                                    val = self._canvas_fit_text(row["value"], row_font, col_w * 0.34)
+                                    canvas.create_text(cx0 + col_w, y + line_h * 0.5, text=val,
+                                                       fill="#ffd27f", font=row_font, anchor="e",
+                                                       tags=tags)
+                                left = "Q%d  %s" % (n + 1, row["target"])
+                                left = self._canvas_fit_text(left, row_font, col_w * 0.64)
+                                canvas.create_text(cx0, y + line_h * 0.5, text=left,
+                                                   fill="#eef3fa", font=row_font, anchor="w",
+                                                   tags=tags)
+                                y += line_h
+                            if y < py1 - line_h * 0.5:
+                                canvas.create_line(cx0, y, cx0 + col_w, y, fill="#1f3144", tags=tags)
+            try:
+                canvas.tag_raise("qlink_panel")
+            except Exception:
+                pass
+            if getattr(self, "_screen_notice", None):
+                try:
+                    canvas.tag_raise("screen_notice")
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _restart_qlink_panel_stream(self):
+        proc = getattr(self, "_qlink_proc", None)
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        if getattr(self, "qlink_panel", "off") == "off":
+            self.qlink_values = []
+        self._draw_qlink_panel()
+
+    def _apply_qlink_values(self, vals):
+        self.qlink_values = vals
+        self._draw_qlink_panel()
+
+    def _qlink_panel_loop(self):
+        while not self._closing:
+            if getattr(self, "qlink_panel", "off") == "off":
+                time.sleep(0.5)
+                continue
+            proc = None
+            try:
+                target = "%s@%s" % (getattr(self.conn, "user", "root"), self.conn.host)
+                proc = subprocess.Popen(
+                    ["ssh", *SSH_OPTS, target, "journalctl -u acvs -n 0 -f -o cat"],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    text=True, encoding="utf-8", errors="replace",
+                    creationflags=_no_window())
+                self._qlink_proc = proc
+                for line in proc.stdout:
+                    if self._closing or getattr(self, "qlink_panel", "off") == "off":
+                        break
+                    vals = parse_qlink_panel_line(line)
+                    if vals is not None:
+                        self.post(lambda vals=vals: self._apply_qlink_values(vals))
+            except Exception:
+                pass
+            finally:
+                if proc is not None:
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+                    try:
+                        proc.wait(timeout=2)
+                    except Exception:
+                        pass
+                if getattr(self, "_qlink_proc", None) is proc:
+                    self._qlink_proc = None
+            if not self._closing and getattr(self, "qlink_panel", "off") != "off":
+                time.sleep(1.0)
+
+    def install_qlink_helper(self):
+        self.set_status("Installing Q-Link helper on the MPC...")
+
+        def done(res, err):
+            if err is not None:
+                self.set_status("Q-Link helper: %s" % err, error=True)
+            else:
+                self.set_status(res)
+                self._draw_qlink_panel()
+        self.submit(self._install_qlink_helper_worker, done)
+
+    def _install_qlink_helper_worker(self):
+        host = self.conn.host
+        user = getattr(self.conn, "user", "root")
+        port = detect_mpc_midi_port(host, user)
+        ini = build_mvc_qlinks_ini(port)
+        try:
+            with open(_res("mvcQlinks.lua"), encoding="utf-8") as f:
+                lua = f.read()
+        except Exception as e:
+            raise RuntimeError("mvcQlinks.lua is missing: %s" % e)
+        target = "%s@%s" % (user, host)
+        base = QLINK_HELPER_DIR
+
+        def ssh(cmd, data=None, timeout=20):
+            r = subprocess.run(["ssh", *SSH_OPTS, target, cmd], input=data,
+                               capture_output=True, timeout=timeout, creationflags=_no_window())
+            if r.returncode:
+                msg = (r.stderr or r.stdout or b"").decode("utf-8", "replace").strip()
+                raise RuntimeError(msg or "ssh command failed")
+        ssh("mkdir -p '%s'" % base, timeout=15)
+        for name, text in (("mvcQlinks.lua", lua), ("mvcQlinks.ini", ini)):
+            ssh("cat > '%s/%s.new'" % (base, name), data=text.encode("utf-8"))
+        ssh("cd '%s' && mv -f mvcQlinks.lua.new mvcQlinks.lua && mv -f mvcQlinks.ini.new mvcQlinks.ini" % base,
+            timeout=15)
+        return ("Q-Link helper installed on the MPC. Toggle Preferences > Enhancements > "
+                "Unverified Controller Scripts off/on (or restart the MPC) to load it.")
+
     def set_screen_fast(self, enabled):
         if getattr(self, "rs", None) is not None:
             self.set_status("Fast screen applies to the add-in stream only (Remote Screen is active)")
@@ -5207,7 +5547,7 @@ class App:
         try:
             self.canvas.tag_raise("screen")
             self.canvas.tag_raise("trail")
-            self.canvas.tag_raise("screen_notice")
+            self.canvas.tag_raise("qlink_panel")
             self.canvas.tag_raise("screen_notice")
         except Exception:
             pass
@@ -5403,6 +5743,7 @@ class App:
                 width=max(2, int(round(2.2 * sc))), tags=("press",)))
             self.canvas.tag_raise("press")
             self.canvas.tag_raise("trail")
+            self.canvas.tag_raise("qlink_panel")
             self.canvas.tag_raise("screen_notice")
         except Exception:
             pass
@@ -5424,6 +5765,7 @@ class App:
                 width=max(2, int(round(2.2 * self._scale))), tags=("press",)))
             self.canvas.tag_raise("press")
             self.canvas.tag_raise("trail")
+            self.canvas.tag_raise("qlink_panel")
             self.canvas.tag_raise("screen_notice")
         except Exception:
             pass
@@ -5501,6 +5843,7 @@ class App:
                                           fill=color, outline="",
                                           tags=("trail", tag))
             self.canvas.tag_raise("trail")
+            self.canvas.tag_raise("qlink_panel")
             self.canvas.tag_raise("screen_notice")
             self._trail_anims.append({"ring": ring, "dot": dot, "x": x, "y": y,
                                       "r0": r0, "rd0": rd0, "w0": w0, "tag": tag,
@@ -7070,6 +7413,38 @@ class App:
                      bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                      font=("Segoe UI", 8)).pack(anchor="w")
 
+        # ---- Q-Link panel card
+        card, body = _ui_card(cards_parent, "Q-Link panel", {"fill": "x", "padx": 18, "pady": (0, 10)})
+        tk.Label(body, text="Always show the Q-Link names and values on the virtual screen, even when the "
+                            "Q-Link panel is closed on the MPC.",
+                 bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
+                 font=("Segoe UI", 8)).pack(anchor="w", pady=(0, 4))
+        qlink_mode_var = tk.StringVar(value=getattr(self, "qlink_panel", "off"))
+
+        def qlink_mode_changed():
+            mode = qlink_mode_var.get()
+            if mode not in QLINK_PANEL_MODES:
+                mode = "off"
+            self.qlink_panel = mode
+            c = load_config()
+            c["qlink_panel"] = mode
+            save_config(c)
+            self.set_status("Q-Link panel: %s" % QLINK_PANEL_MODES[mode])
+            self._restart_qlink_panel_stream()
+
+        for key in ("off", "bank", "all"):
+            tk.Radiobutton(body, text=QLINK_PANEL_MODES[key], variable=qlink_mode_var, value=key,
+                           command=qlink_mode_changed, bg=CARD_BG, fg=FG, selectcolor="#333333",
+                           activebackground=BG, activeforeground=FG,
+                           font=("Segoe UI", 9)).pack(anchor="w")
+        RoundButton(body, "Install Q-Link helper on MPC", self.install_qlink_helper,
+                    bg=CARD_BG, height=28).pack(anchor="w", pady=(6, 2))
+        tk.Label(body, text="Installs a small read-only controller script (mvcQlinks.lua) into the MPC's Devices "
+                            "folder. Requires Preferences > Enhancements > Unverified Controller Scripts; toggle "
+                            "that enhancement off/on or restart the MPC once after installing.",
+                 bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
+                 font=("Segoe UI", 8)).pack(anchor="w")
+
         # ---- Panel skin card
         card, body = _ui_card(cards_parent, "Panel skin", {"fill": "x", "padx": 18, "pady": (0, 10)})
         skin_var = tk.StringVar(value=self.skin_key)
@@ -7244,6 +7619,7 @@ class App:
             c["trail_hardware"] = self.trail_hardware
             c["trail_sync"] = getattr(self, "trail_sync", True)
             c["screen_fast"] = bool(getattr(self, "screen_fast", False))
+            c["qlink_panel"] = getattr(self, "qlink_panel", "off")
             c["trail_color_screen"] = self.trail_colors["screen"]
             c["trail_color_controls"] = self.trail_colors["controls"]
             c["trail_color_hardware"] = self.trail_colors["hardware"]
@@ -7608,6 +7984,11 @@ class App:
         try:
             if self._led_proc is not None and self._led_proc.poll() is None:
                 self._led_proc.terminate()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "_qlink_proc", None) is not None:
+                self._qlink_proc.terminate()
         except Exception:
             pass
         try:

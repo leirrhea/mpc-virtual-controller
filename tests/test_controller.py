@@ -1378,6 +1378,130 @@ class ScreenNoticeTests(unittest.TestCase):
         self.assertEqual(cleared, [True])
 
 
+class QLinkPanelTests(unittest.TestCase):
+    SAMPLE_CLIENTS = (
+        'Client   0 : "System" [Kernel Legacy]\n'
+        '  Port   0 : "Timer" (Rwe-) [In/Out]\n'
+        'Client  16 : "MPC One +" [Kernel Legacy]\n'
+        '  Port   0 : "MPC Studio Live Public" (RWeX) [In/Out]\n'
+        '  Port   2 : "MPC Studio Live MIDI Port" (RWeX) [In/Out]\n'
+        'Client 128 : "JUCE" [User Legacy]\n'
+        '  Port   0 : "Virtual MIDI Output 1" (-We-) [Out]\n'
+    )
+
+    class FakeCanvas:
+        def __init__(self):
+            self.items = []
+            self.deleted = []
+            self.raised = []
+
+        def delete(self, tag=None):
+            self.deleted.append(tag)
+            self.items.clear()
+
+        def create_rectangle(self, *a, **kw):
+            self.items.append(("rect", a, kw))
+
+        def create_text(self, *a, **kw):
+            self.items.append(("text", a, kw))
+
+        def create_line(self, *a, **kw):
+            self.items.append(("line", a, kw))
+
+        def tag_raise(self, tag):
+            self.raised.append(tag)
+
+    def _values(self):
+        names = ["TRACK LEVEL", "PLAYHEAD", "METRONOME ENABLE", "METRONOME LEVEL",
+                 "TIME DIVISION", "SWING", "TIME CORRECT", "TIME CORRECT STRENGTH",
+                 "CURRENT TRACK", "REC ARM", "TRACK VELOCITY", "TRACK TRANSPOSE",
+                 "SEQUENCE TEMPO", "SEQUENCE LENGTH", "SEQUENCE LOOP START", "SEQUENCE LOOP END"]
+        return [{"index": i, "target": n, "value": "v%d" % i, "position": i}
+                for i, n in enumerate(names)]
+
+    def _app(self, mode):
+        app = DummyApp()
+        app.canvas = self.FakeCanvas()
+        app._scale = 1.0
+        app._px = lambda x, y: (x, y)
+        app.screen_rect = (10.0, 20.0, 400.0, 250.0)
+        app._screen_notice = None
+        app.qlink_panel = mode
+        app.qlink_bank = 2
+        app.qlink_values = self._values()
+        app._qlink_panel_rows = lambda mode=None: m.App._qlink_panel_rows(app, mode)
+        app._canvas_fit_text = lambda text, font, max_width: text
+        return app
+
+    def _texts(self, app):
+        return [kw.get("text", "") for kind, a, kw in app.canvas.items if kind == "text"]
+
+    def test_parser_and_port_detection(self):
+        line = 'MVC_QLINK {"num":16,"qlinks":[{"index":0,"target":"TRACK LEVEL","value":"0.00dB","position":88}]}'
+        vals = m.parse_qlink_panel_line(line)
+        self.assertEqual(vals, [{"index": 0, "target": "TRACK LEVEL", "value": "0.00dB", "position": 88}])
+        # journalctl lines with a service/pid prefix are tolerated too
+        wrapped = "Dec 23 az01-launch-MPC[1]: " + line
+        self.assertEqual(m.parse_qlink_panel_line(wrapped), vals)
+        self.assertIsNone(m.parse_qlink_panel_line("MVC_QLINK_ERROR broken"))
+        self.assertEqual(m.parse_mpc_midi_ports(self.SAMPLE_CLIENTS), "MPC One + MPC Studio Live MIDI Port")
+        ini = m.build_mvc_qlinks_ini("MPC One + MPC Studio Live MIDI Port")
+        self.assertIn("input=MPC One + MPC Studio Live MIDI Port", ini)
+        self.assertIn("output=MPC One + MPC Studio Live MIDI Port", ini)
+        self.assertIn("script=mvcQlinks.lua", ini)
+        self.assertIn("scriptVersion=1.0", ini)
+
+    def test_rows_bank_and_all(self):
+        app = self._app("bank")
+        bank = m.App._qlink_panel_rows(app, "bank")
+        self.assertEqual([r["target"] for r in bank],
+                         ["TIME DIVISION", "SWING", "TIME CORRECT", "TIME CORRECT STRENGTH"])
+        all_rows = m.App._qlink_panel_rows(app, "all")
+        self.assertEqual([g["bank"] for g in all_rows], [1, 2, 3, 4])
+        self.assertEqual(all_rows[0]["rows"][0]["target"], "TRACK LEVEL")
+        self.assertEqual(all_rows[3]["rows"][3]["target"], "SEQUENCE LOOP END")
+
+    def test_panel_draws_current_bank(self):
+        app = self._app("bank")
+        m.App._draw_qlink_panel(app)
+        texts = self._texts(app)
+        self.assertIn("Q-LINK BANK 2", texts)
+        self.assertIn("TIME DIVISION", texts)
+        self.assertNotIn("TRACK LEVEL", texts)
+        self.assertIn("qlink_panel", app.canvas.raised)
+
+    def test_panel_draws_all_16_grouped(self):
+        app = self._app("all")
+        m.App._draw_qlink_panel(app)
+        texts = self._texts(app)
+        self.assertIn("Q-LINK PANEL \u00b7 ALL 16", texts)
+        for b in ("BANK 1", "BANK 2", "BANK 3", "BANK 4"):
+            self.assertIn(b, texts)
+        joined = "\n".join(texts)
+        self.assertIn("TRACK LEVEL", joined)
+        self.assertIn("SEQUENCE LOOP END", joined)
+
+    def test_panel_off_and_waiting(self):
+        app = self._app("off")
+        m.App._draw_qlink_panel(app)
+        self.assertEqual(app.canvas.items, [])
+        self.assertIn("qlink_panel", app.canvas.deleted)
+        app = self._app("bank")
+        app.qlink_values = []
+        m.App._draw_qlink_panel(app)
+        self.assertTrue(any("Waiting for Q-Link helper" in t for t in self._texts(app)))
+
+    def test_helper_script_is_bundled(self):
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mvcQlinks.lua"),
+                  encoding="utf-8") as f:
+            lua = f.read()
+        self.assertIn("GetNumQLinks", lua)
+        self.assertIn("TargetName.value", lua)
+        self.assertIn("ValueString.value", lua)
+        self.assertIn("MVC_QLINK ", lua)
+        self.assertIn("timer.Start", lua)
+
+
 class DirectConnectionTests(unittest.TestCase):
     class FakeOpener:
         def __init__(self):

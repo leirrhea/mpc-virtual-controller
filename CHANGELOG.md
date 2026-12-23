@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Optional **Q-Link side panel** on the virtual screen (Settings > Q-Link panel):
+  Off, Current bank (4 Q-Links), or All 16 Q-Links grouped by bank. It reads live
+  Q-Link target names, value strings and positions from MPC OS 3.11 through a small
+  read-only controller script (`mvcQlinks.lua`, installed to the MPC's Devices
+  folder from Settings) and the existing SSH connection; the MPC's own Q-Link panel
+  can stay closed. Needs **Unverified Controller Scripts** enabled; reload scripts
+  (toggle that enhancement off/on) or restart the MPC after installing. Works with
+  the MPC One+; other models need a matching internal MIDI port name.
+- The virtual screen now also keeps the Q-Link panel above screen/LED updates and
+  click trails; its placeholder explains how to install the helper when selected.
+
 ## 1.0.2 - 2026-12-23
 
 Desktop companion for Akai MPC One / One+ / MPC Live III / Akai Force / other MPC OS 3.x units
