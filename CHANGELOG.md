@@ -7,10 +7,11 @@
   MPC's selected bank: the app sends CC 40..55 on channel 16 (value 64 + delta) through the
   add-in's MCP `send_midi` to `mvcQlinks.lua`, which calls
   `mpc.controlSurface.qlinks[i].Touch()` (CC 56..71 bracket the drag) + `.Twist(delta)`.
-  Each twist prints `MVC_QLINK_ONE` with that Q-Link's real target/value/position, so the
-  ring follows the actual parameter value (Twist's position scale varies by target) instead
-  of a guessed step. The helper must be reinstalled/reloaded once (Settings > Q-Link panel >
-  Install Q-Link helper on MPC; the new helper prints `MVC_QLINK_TWIST_READY base=40 touch=56
+  Each twist prints `MVC_QLINK_ONE` with that Q-Link's real target/value/position, and the
+  app moves the ring immediately while dragging using a per-Q-Link scale learned from those
+  real positions, then reconciles with the helper state (Twist's position scale varies by
+  target). The helper must be reinstalled/reloaded once (Settings > Q-Link panel > Install
+  Q-Link helper on MPC; the new helper prints `MVC_QLINK_TWIST_READY base=40 touch=56
   count=16`).
 - **Big screen:** right-click inside the Big screen window now closes it (the same gesture
   that opens it by right-clicking the remote screen).

@@ -3315,6 +3315,10 @@ class App:
         self._xfader_pending = None
         self._qlink_hits = []
         self._qlink_drag = None
+        self._qlink_preview = {}
+        self._qlink_scale = {}
+        self._qlink_sent = {}
+        self._qlink_last_actual = {}
         self._qlink_side_rect = None
         self._qlink_proc = None
         self._led_proc = None
@@ -5349,10 +5353,70 @@ class App:
                 continue
         return None
 
+    def _qlink_actual_position(self, idx):
+        for row in getattr(self, "qlink_values", []) or []:
+            if not isinstance(row, dict):
+                continue
+            try:
+                if int(row.get("index", -1)) == int(idx):
+                    return max(0, min(127, int(row.get("position", 0) or 0)))
+            except (TypeError, ValueError):
+                continue
+        return None
+
+    def _qlink_display_pos(self, idx, actual):
+        prev = getattr(self, "_qlink_preview", None) or {}
+        if idx in prev:
+            try:
+                return max(0.0, min(127.0, float(prev[idx])))
+            except (TypeError, ValueError):
+                pass
+        return actual
+
+    def _qlink_sync_preview_from_actual(self, idx, pos):
+        """Feed helper-reported position into the drag preview and scale estimate."""
+        try:
+            idx = int(idx)
+            pos = max(0, min(127, int(pos)))
+        except (TypeError, ValueError):
+            return
+        preview = getattr(self, "_qlink_preview", None)
+        if preview is None:
+            preview = self._qlink_preview = {}
+        sent = getattr(self, "_qlink_sent", None)
+        if sent is None:
+            sent = self._qlink_sent = {}
+        scales = getattr(self, "_qlink_scale", None)
+        if scales is None:
+            scales = self._qlink_scale = {}
+        last = getattr(self, "_qlink_last_actual", None)
+        if last is None:
+            last = self._qlink_last_actual = {}
+        d = sent.get(idx, 0)
+        prev_actual = last.get(idx)
+        if d and prev_actual is not None:
+            dp = pos - prev_actual
+            if dp != 0:
+                sc = dp / float(d)
+                if 0.2 <= abs(sc) <= 4.0:
+                    scales[idx] = max(0.2, min(4.0, sc))
+        sent[idx] = 0
+        last[idx] = pos
+        drag = getattr(self, "_qlink_drag", None)
+        if drag is not None and int(drag.get("index", -1)) == idx:
+            preview[idx] = pos
+        else:
+            preview.pop(idx, None)
+
     def _qlink_panel_press(self, hit, y):
         idx = int(hit["index"])
         self._drag = "qlink_panel"
         self._qlink_drag = {"index": idx, "last_y": float(y), "accum": 0.0}
+        actual = self._qlink_actual_position(idx)
+        if actual is not None:
+            self._qlink_preview[idx] = actual
+            self._qlink_last_actual[idx] = actual
+        self._qlink_sent[idx] = 0
         self._xfader_last_click = 0.0
         self.qlink_op(("panel_touch", idx))
         tgt = str(hit.get("target") or "\u2014")
@@ -5369,9 +5433,29 @@ class App:
         idx, delta = int(idx), int(delta)
         if idx < 0 or idx >= 16:
             return
-        # The helper reports the real target value/position after each Twist
-        # (MVC_QLINK_ONE); don't fake the ring position here since Twist's
-        # position scale depends on the target parameter.
+        # Move the ring immediately for a responsive drag, using a per-Q-Link scale
+        # learned from the helper's real positions (Twist position steps vary by target).
+        preview = getattr(self, "_qlink_preview", None)
+        if preview is None:
+            preview = self._qlink_preview = {}
+        scales = getattr(self, "_qlink_scale", None)
+        if scales is None:
+            scales = self._qlink_scale = {}
+        sent = getattr(self, "_qlink_sent", None)
+        if sent is None:
+            sent = self._qlink_sent = {}
+        actual = self._qlink_actual_position(idx)
+        cur = preview.get(idx, actual if actual is not None else 0)
+        scale = scales.get(idx, 1.0) or 1.0
+        try:
+            preview[idx] = max(0.0, min(127.0, float(cur) + float(delta) * float(scale)))
+        except (TypeError, ValueError):
+            pass
+        sent[idx] = sent.get(idx, 0) + delta
+        try:
+            self._draw_qlink_panel()
+        except Exception:
+            pass
         self.qlink_op(("panel_twist", idx, delta))
         self.set_status("Q-Link %d: %s%d  (hold and drag up/down)" % (
             idx + 1, "+" if delta > 0 else "", delta))
@@ -5561,8 +5645,10 @@ class App:
                     cx = (x0 + x1) / 2.0
                     ring_r = max(10.0, min(pw * 0.21, row_h * 0.27))
                     for n, row in enumerate(self._qlink_panel_rows("bank")):
+                        qidx = (bank - 1) * 4 + n
+                        shown_pos = self._qlink_display_pos(qidx, row["position"])
                         cy = body_top + n * row_h + ring_r + 2.0
-                        self._draw_qlink_ring(canvas, cx, cy, ring_r, row["position"], tags)
+                        self._draw_qlink_ring(canvas, cx, cy, ring_r, shown_pos, tags)
                         ty = cy + ring_r + 5.0
                         tgt = self._canvas_fit_text(row["target"].upper(), ("Segoe UI", small_sz), pw - 2 * pad)
                         canvas.create_text(cx, ty, text=tgt, fill="#b9bcc2",
@@ -5571,7 +5657,7 @@ class App:
                         canvas.create_text(cx, ty + small_sz * 1.9, text=val, fill="#f2f2f4",
                                            font=("Segoe UI", value_sz), anchor="n", tags=tags)
                         self._qlink_hits.append({
-                            "index": (bank - 1) * 4 + n, "x0": tx, "x1": rx,
+                            "index": qidx, "x0": tx, "x1": rx,
                             "y0": body_top + n * row_h, "y1": body_top + (n + 1) * row_h,
                             "cx": cx, "cy": cy, "r": ring_r, "target": row["target"]})
                     canvas.create_text(tx, y1_q - pad * 0.45, text="BANK %d  \u00b7  MPC Q-Link state" % bank,
@@ -5603,9 +5689,11 @@ class App:
                                                fill=red, font=head_font, anchor="w", tags=tags)
                             y += head_h
                             for n, row in enumerate(grp["rows"]):
+                                qidx = (grp["bank"] - 1) * 4 + n
+                                shown_pos = self._qlink_display_pos(qidx, row["position"])
                                 cy = y + row_h * 0.5
                                 self._draw_qlink_ring(canvas, ring_x, cy, ring_r,
-                                                      row["position"], tags)
+                                                      shown_pos, tags)
                                 has_val = bool(row["value"])
                                 tgt = row["target"].upper() or "\u2014"
                                 canvas.create_text(text_x, y + 2.0, text=tgt, fill="#d7d9de",
@@ -5617,7 +5705,7 @@ class App:
                                                        font=val_font, anchor="sw", width=text_w,
                                                        justify="left", tags=tags)
                                 self._qlink_hits.append({
-                                    "index": (grp["bank"] - 1) * 4 + n,
+                                    "index": qidx,
                                     "x0": cx0, "x1": cx1, "y0": y, "y1": y + row_h,
                                     "cx": ring_x, "cy": cy, "r": ring_r,
                                     "target": row["target"]})
@@ -5797,6 +5885,12 @@ class App:
 
     def _apply_qlink_values(self, vals):
         self.qlink_values = vals
+        for row in vals or []:
+            if isinstance(row, dict):
+                try:
+                    self._qlink_sync_preview_from_actual(row.get("index"), row.get("position", 0))
+                except Exception:
+                    pass
         self._draw_qlink_panel()
 
     def _apply_qlink_one(self, one):
@@ -5824,6 +5918,10 @@ class App:
             if not vals:
                 return
             vals.append(dict(one))
+        try:
+            self._qlink_sync_preview_from_actual(idx, one.get("position", 0))
+        except Exception:
+            pass
         self._draw_qlink_panel()
 
     def _qlink_panel_loop(self):
@@ -6594,7 +6692,22 @@ class App:
             d = getattr(self, "_qlink_drag", None)
             self._qlink_drag = None
             if d is not None:
-                self.qlink_op(("panel_touch", int(d["index"])))
+                idx = int(d["index"])
+                self.qlink_op(("panel_touch", idx))
+                after = getattr(getattr(self, "root", None), "after", None)
+                if after is not None:
+                    def clear_preview(i=idx):
+                        prev = getattr(self, "_qlink_preview", None)
+                        if prev and i in prev:
+                            prev.pop(i, None)
+                            try:
+                                self._draw_qlink_panel()
+                            except Exception:
+                                pass
+                    try:
+                        after(700, clear_preview)
+                    except Exception:
+                        pass
         elif drag == "screen":
             self._touch_up()
         elif drag == "strip":

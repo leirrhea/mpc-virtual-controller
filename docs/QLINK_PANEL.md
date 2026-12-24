@@ -17,8 +17,9 @@ screen; the app narrows the panel area slightly while the column is shown).
   slots can be turned independently without changing the MPC's selected Q-Link bank. The app
   sends CC 40..55 on channel 16 through the add-in's MCP `send_midi` to `mvcQlinks.lua`
   (64 + delta twists by delta), and CC 56..71 bracket the drag with `Touch()` start/end
-  gestures. Each twist prints `MVC_QLINK_ONE` with the slot's real target/value/position, so
-  the ring follows the actual parameter value (Twist's position scale depends on the target). Reinstall the helper
+  gestures. Each twist prints `MVC_QLINK_ONE` with the slot's real target/value/position; the
+  ring moves immediately during a drag (a per-Q-Link scale learned from those positions) and
+  reconciles with the helper state (Twist's position scale depends on the target). Reinstall the helper
   (Settings > Q-Link panel > Install Q-Link helper on MPC) and reload scripts after updating
   so the helper registers the new CCs.
 - **Project A/B crossfader in the side column** (optional, `xfader_panel` in `config.json`,

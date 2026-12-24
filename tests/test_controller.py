@@ -1475,6 +1475,10 @@ class QLinkPanelTests(unittest.TestCase):
         app._xfader_pending = None
         app._qlink_hits = []
         app._qlink_drag = None
+        app._qlink_preview = {}
+        app._qlink_scale = {}
+        app._qlink_sent = {}
+        app._qlink_last_actual = {}
         app._ops = []
         app.qlink_op = lambda op: app._ops.append(op)
         app._closing = False
@@ -1483,6 +1487,9 @@ class QLinkPanelTests(unittest.TestCase):
         app._qlink_panel_hit_at = lambda x, y: m.App._qlink_panel_hit_at(app, x, y)
         app._qlink_panel_press = lambda hit, y: m.App._qlink_panel_press(app, hit, y)
         app._qlink_panel_turn = lambda idx, delta: m.App._qlink_panel_turn(app, idx, delta)
+        app._qlink_actual_position = lambda idx: m.App._qlink_actual_position(app, idx)
+        app._qlink_display_pos = lambda idx, actual: m.App._qlink_display_pos(app, idx, actual)
+        app._qlink_sync_preview_from_actual = lambda idx, pos: m.App._qlink_sync_preview_from_actual(app, idx, pos)
         app._xfader_hit_at = lambda x, y: m.App._xfader_hit_at(app, x, y)
         app._qlink_panel_rows = lambda mode=None: m.App._qlink_panel_rows(app, mode)
         app._canvas_fit_text = lambda text, font, max_width: text
@@ -1629,8 +1636,9 @@ class QLinkPanelTests(unittest.TestCase):
         before = app.qlink_values[5]["position"]
         m.App._canvas_drag(app, types.SimpleNamespace(x=cx, y=cy - 12.0))
         self.assertEqual(app._ops[-1], ("panel_twist", 5, 2))
-        # ring position follows the helper's MVC_QLINK_ONE line, not a guessed bump
+        # immediate visual preview; the helper state stays authoritative
         self.assertEqual(app.qlink_values[5]["position"], before)
+        self.assertEqual(m.App._qlink_display_pos(app, 5, before), before + 2)
         m.App._canvas_release(app, types.SimpleNamespace(x=cx, y=cy - 12.0))
         self.assertEqual(app._ops[-1], ("panel_touch", 5))
         self.assertIsNone(app._drag)
@@ -1685,6 +1693,7 @@ class QLinkPanelTests(unittest.TestCase):
         m.App._apply_qlink_one(app, one)
         self.assertEqual(app.qlink_values[5]["value"], "51%")
         self.assertEqual(app.qlink_values[5]["position"], 1)
+        self.assertEqual(m.App._qlink_display_pos(app, 5, 1), 1)
 
     def test_xfader_double_click_resets_to_center(self):
         app = self._app("off", xfader=True)
