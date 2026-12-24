@@ -27,6 +27,7 @@ import os
 import queue
 import re
 import socket
+import statistics
 import struct
 import subprocess
 import sys
@@ -156,6 +157,19 @@ def clamp_audio_delay_ms(value):
     except (TypeError, ValueError):
         v = 0
     return max(0, min(AUDIO_DELAY_MAX_MS, v))
+
+
+def av_delay_from_measurements(single_frame_ms, rtt_ms, frame_age_ms, render_ms, audio_buffer_ms):
+    """A/V delay (ms) from measured pipeline numbers, all in milliseconds.
+
+    single_frame_ms: a fresh /screen fetch (request + capture + PNG encode + transfer + reply).
+    The streamed frame skips the request leg (-rtt/2), adds half a frame interval of content
+    age and the app's decode/render + display. Audio reaches the speaker after its output
+    buffer plus one network leg (+rtt/2). The result is video latency minus audio latency.
+    """
+    video = single_frame_ms + frame_age_ms - rtt_ms / 2.0 + render_ms + 16.0
+    audio = max(0.0, audio_buffer_ms) + rtt_ms / 2.0
+    return max(0, min(AUDIO_DELAY_MAX_MS, int(round(video - audio))))
 
 
 def screen_cap_warning(info):
@@ -1160,6 +1174,27 @@ class MPCConnection:
 
     def get(self, path, timeout=5.0):
         return self._request(path, timeout=timeout)
+
+    def get_bytes(self, path, timeout=5.0):
+        """GET a binary route (for example a PNG frame from /screen) without text decoding."""
+        if not self.local_port:
+            raise RuntimeError("not connected")
+        url = "http://%s:%d%s" % (self.host if self.direct else "127.0.0.1", self.local_port, path)
+        req = urllib.request.Request(url)
+        try:
+            with self._opener.open(req, timeout=timeout) as r:
+                out = r.read()
+            if self.direct:
+                self._alive = True
+            return out
+        except urllib.error.URLError as e:
+            if self.direct:
+                self._alive = False
+            raise RuntimeError(str(e.reason))
+        except Exception:
+            if self.direct:
+                self._alive = False
+            raise
 
     def post_json(self, path, obj, timeout=10.0):
         data = json.dumps(obj).encode("utf-8")
@@ -3902,6 +3937,8 @@ class App:
         self._screen_notice = None    # (title, detail, error) drawn over the virtual touch screen
         self._last_frame_pil = None
         self._last_frame_png = None
+        self._screen_recv_ts = 0.0
+        self._screen_render_ms = 0.0
         self._resize_job = None
         self._pending_canvas_size = None
         self.big_label = None
@@ -7582,6 +7619,7 @@ class App:
         if (w, h) not in ((1280, 800), (640, 400)):
             return
         self._latest_frame_data = data
+        self._screen_recv_ts = time.perf_counter()
         with self._obs_cond:
             self._obs_seq += 1
             self._obs_png = data
@@ -7616,17 +7654,95 @@ class App:
             except Exception:
                 return None
 
+    def measure_av_delay(self):
+        """Measure the live screen and desktop-audio pipelines; return (delay_ms, detail).
+
+        Screen (add-in stream): a fresh /screen fetch times one request/response round trip
+        plus capture (capture_ms), PNG encode (encode_ms) and the transfer; a streamed frame
+        adds half a frame interval of content age and the app's decode/render, minus the
+        request leg that the stream does not pay.
+        Audio: the desktop player's buffered latency (queue + device, from
+        DesktopAudioPlayer.latency_ms without the current A/V delay) plus one network leg.
+        The delay to add is video latency minus audio latency.
+        """
+        if getattr(self, "rs", None) is not None:
+            raise RuntimeError("Auto sync measures the add-in screen stream; Remote Screen sends "
+                               "picture and audio on the same connection, so 0 ms is right there")
+        st = self.audio_player.status()
+        if not (st.get("enabled") and st.get("playing") and not st.get("error")):
+            raise RuntimeError("turn on desktop audio playback and play some MPC audio first")
+        base_audio = max(0.0, float(st.get("latency_ms", 0.0)) - float(st.get("delay_ms", 0.0)))
+        half, fps = self._screen_stream_params()
+        rtts, caps, encs = [], [], []
+        for _ in range(5):
+            t0 = time.perf_counter()
+            info = json.loads(self.conn.get("/info", timeout=4.0))
+            rtts.append((time.perf_counter() - t0) * 1000.0)
+            try:
+                caps.append(float(info.get("capture_ms") or 0.0))
+                encs.append(float(info.get("encode_ms") or 0.0))
+            except Exception:
+                pass
+        rtt = statistics.median(rtts)
+        cap = statistics.median(caps) if caps else 0.0
+        enc = statistics.median(encs) if encs else 0.0
+        singles, png = [], None
+        for _ in range(5):
+            t0 = time.perf_counter()
+            png = self.conn.get_bytes("/screen?half=%d" % half, timeout=5.0)
+            singles.append((time.perf_counter() - t0) * 1000.0)
+        single = statistics.median(singles)
+        decode_ms = 0.0
+        if HAVE_PIL and png:
+            try:
+                t0 = time.perf_counter()
+                im = Image.open(io.BytesIO(png))
+                im.load()
+                if im.mode != "RGBA":
+                    im = im.convert("RGBA")
+                try:
+                    w = max(1, int(round(self.screen_rect[2] * self._scale)))
+                    h = max(1, int(round(self.screen_rect[3] * self._scale)))
+                    if im.size != (w, h):
+                        im = im.resize((w, h), _LANCZOS)
+                except Exception:
+                    pass
+                decode_ms = (time.perf_counter() - t0) * 1000.0
+            except Exception:
+                decode_ms = 0.0
+        # the live frame path's own queue+decode+PhotoImage time, when frames have arrived
+        render_ms = max(float(getattr(self, "_screen_render_ms", 0.0) or 0.0), decode_ms + 10.0)
+        frame_age = 500.0 / max(1, int(fps))
+        delay = av_delay_from_measurements(single, rtt, frame_age, render_ms, base_audio)
+        video_ms = single + frame_age - rtt / 2.0 + render_ms + 16.0
+        audio_ms = base_audio + rtt / 2.0
+        detail = ("video ~%.0f ms (capture %.0f, encode %.0f, frame age %.0f, transfer/render %.0f), "
+                  "audio ~%.0f ms (output %.0f + network %.0f)"
+                  % (video_ms, cap, enc, frame_age, max(0.0, single - rtt - cap - enc) + render_ms + 16.0,
+                     audio_ms, base_audio, rtt / 2.0))
+        return delay, detail
+
     def _apply_latest_frame(self):
         if self._closing:
             return
         data = getattr(self, "_latest_frame_data", None)
         if data is None:
             return
+
+        def _note_render():
+            t_recv = getattr(self, "_screen_recv_ts", 0.0)
+            if t_recv:
+                dt = (time.perf_counter() - t_recv) * 1000.0
+                if 0.0 <= dt < 2000.0:
+                    old = float(getattr(self, "_screen_render_ms", 0.0) or 0.0)
+                    self._screen_render_ms = dt if old <= 0.0 else (old * 0.8 + dt * 0.2)
+
         if not HAVE_PIL:
             try:
                 self._screen_photo = tk.PhotoImage(data=base64.b64encode(data).decode("ascii"))
                 self._clear_screen_notice()
                 self._update_screen_item()
+                _note_render()
             except Exception as e:
                 self.set_status("Screen frame error: %s" % e, error=True)
                 self._set_screen_notice("Screen frame error", str(e), error=True)
@@ -7649,6 +7765,7 @@ class App:
                     sync(im)
             self._update_screen_photo()
             self._update_big_screen(im)
+            _note_render()
         except Exception as e:
             self.set_status("Screen frame error: %s" % e, error=True)
             self._set_screen_notice("Screen frame error", str(e), error=True)
@@ -10149,11 +10266,59 @@ class App:
                  font=("Segoe UI", 8)).pack(anchor="w")
         tk.Label(body, text="Audio delay to match video (ms)", bg=CARD_BG, fg=FG,
                  font=("Segoe UI", 9)).pack(anchor="w", pady=(8, 0))
+        delay_row = tk.Frame(body, bg=CARD_BG)
+        delay_row.pack(anchor="w", pady=(4, 2))
         audio_delay_var = tk.StringVar(value=str(getattr(self, "audio_delay_ms", 0)))
-        delay_entry = _ui_entry(body, audio_delay_var, width=8)
-        delay_entry.pack(anchor="w", pady=(4, 2), ipady=3)
+        delay_entry = _ui_entry(delay_row, audio_delay_var, width=8)
+        delay_entry.pack(side=tk.LEFT, ipady=3)
+        auto_delay_note_var = tk.StringVar(value="")
+
+        def auto_delay_click():
+            auto_btn.set_enabled(False)
+            auto_delay_note_var.set("Auto: measuring screen and audio latency...")
+
+            def work():
+                try:
+                    delay, detail = self.measure_av_delay()
+                    err = None
+                except Exception as e:
+                    delay, detail, err = None, "", e
+
+                def done():
+                    try:
+                        if not w.winfo_exists():
+                            return
+                        auto_btn.set_enabled(True)
+                        if err is not None:
+                            auto_delay_note_var.set("Auto: %s" % err)
+                            self.set_status("Audio delay auto: %s" % err)
+                            return
+                        audio_delay_var.set(str(delay))
+                        self.audio_delay_ms = delay
+                        try:
+                            self.audio_player.set_delay_ms(delay)
+                        except Exception:
+                            pass
+                        c = load_config()
+                        c["audio_delay_ms"] = delay
+                        save_config(c)
+                        auto_delay_note_var.set("Auto: set %d ms and saved. %s" % (delay, detail))
+                        self.set_status("Audio delay auto: %d ms" % delay)
+                    except Exception:
+                        pass
+
+                self.post(done)
+
+            threading.Thread(target=work, daemon=True).start()
+
+        auto_btn = RoundButton(delay_row, "Auto", auto_delay_click, bg=CARD_BG, height=28)
+        auto_btn.pack(side=tk.LEFT, padx=(8, 0))
+        tk.Label(body, textvariable=auto_delay_note_var, bg=CARD_BG, fg=DIM, justify=tk.LEFT,
+                 wraplength=560, font=("Segoe UI", 8)).pack(anchor="w")
         tk.Label(body, text="0 = off (up to %d ms). Delays desktop audio and recordings so they line up with the "
-                            "video; trails follow the delayed sound. Applies when you press Save." % AUDIO_DELAY_MAX_MS,
+                            "video; trails follow the delayed sound. Auto measures the live screen stream and the "
+                            "desktop audio output and fills in the difference (saved at once); manual values apply "
+                            "when you press Save." % AUDIO_DELAY_MAX_MS,
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                  font=("Segoe UI", 8)).pack(anchor="w")
 

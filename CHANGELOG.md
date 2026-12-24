@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Virtual MPC inputs - fix scrambled MVI1 channel layout (distortion):** `MpcInputSender`
+  concatenated the three stereo source blocks (planar per pair) where `mvc_audiotap.so` and
+  the documented wire format expect frame-interleaved `L34,R34,L56,R56,L78,R78`. The tap
+  therefore wrote a 3x time-compressed / 1-in-3-samples signal into every input pair, which
+  the MPC heard as distortion with 344.5 Hz block-rate sidebands around ~300/388 Hz (and
+  made audio appear on In 3/4 and 7/8 even when only Desktop audio was on). New
+  `interleave6()` builds the correct 6-channel payload (also reused by the 6-ch recording);
+  verified against the tap's rx/tx capture: In 5/6 = clean desktop loopback, In 3/4 and 7/8
+  silent. Note: the MPC audio track must listen to **Input 5/6** for Desktop audio (Input
+  3/4 is the Windows input-device source, Input 7/8 the WAV file).
+- **Audio delay to match video - Auto button:** Settings > Audio now has an **Auto** button
+  that measures the live pipelines and sets/saves the delay (`av_delay_from_measurements`):
+  a fresh add-in `/screen` fetch + `capture_ms`/`encode_ms`/RTT from `/info` + half a screen
+  frame interval + the app's measured decode/render (and display) give the video latency;
+  the desktop player's output buffer (`latency_ms` without the current delay) + one network
+  leg give the audio latency; delay = video - audio (clamped 0..2000 ms). The note under the
+  field shows the breakdown (e.g. video ~355 ms, audio ~206 ms -> 149 ms on UMC waveOut).
 - **Virtual MPC inputs - glitch-free injection on the MPC + capture tooling:**
   `mvc_audiotap.so` now queues incoming `MVI1` blocks in a FIFO and writes exactly one block
   per engine `processBlock` (the old hook used the "latest" block, so SSH/TCP/timer jitter

@@ -1125,6 +1125,70 @@ class InputPipelineTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<H", gp.data, 6)[0], 128)
         self.assertEqual(struct.unpack_from("<I", gp.data, 12)[0], 44100)
 
+    def test_interleave6_puts_pairs_in_mvi1_channel_order(self):
+        import array
+        mi = self.mi
+
+        def stereo(l, r, n=4):
+            return array.array("h", [v for i in range(n) for v in (l + i, r + i)]).tobytes()
+
+        p = mi.interleave6(stereo(10, 20), stereo(30, 40), stereo(50, 60))
+        a = array.array("h")
+        a.frombytes(p)
+        self.assertEqual(len(a), 24)
+        self.assertEqual(list(a[:12]), [10, 20, 30, 40, 50, 60, 11, 21, 31, 41, 51, 61])
+        self.assertEqual(list(a[12:18]), [12, 22, 32, 42, 52, 62])
+
+    def test_sender_mvi1_payload_is_interleaved_six_channel(self):
+        import array
+
+        class GoodProc:
+            def __init__(self):
+                self.data = bytearray()
+                self.stdin = self
+            def poll(self):
+                return None
+            def kill(self):
+                pass
+            def flush(self):
+                pass
+            def write(self, b):
+                self.data.extend(b)
+            def close(self):
+                pass
+
+        class Src:
+            def __init__(self, l, r):
+                self.block = array.array("h", [v for _ in range(128) for v in (l, r)]).tobytes()
+            def read(self, n):
+                return self.block
+            def flush(self):
+                pass
+            def close(self):
+                pass
+            def stop(self):
+                pass
+
+        gp = GoodProc()
+        snd = self.mi.MpcInputSender("127.0.0.1", "root")
+        snd.device, snd.desktop, snd.file = Src(1, 2), Src(3, 4), Src(5, 6)
+        snd._open_stream = lambda: gp
+        snd._enabled["device"] = snd._enabled["desktop"] = snd._enabled["file"] = True
+        snd._ensure_running()
+        th = snd._thread
+        time.sleep(0.3)
+        snd.stop()
+        if th is not None:
+            th.join(timeout=2.0)
+        self.assertGreater(len(gp.data), 16 + 1536)
+        self.assertEqual(bytes(gp.data[:4]), b"MVI1")
+        payload = gp.data[16:16 + 1536]
+        self.assertEqual(list(payload[:12]), [1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0])
+        a = array.array("h")
+        a.frombytes(payload[:1536])
+        self.assertEqual(list(a[:6]), [1, 2, 3, 4, 5, 6])
+        self.assertEqual(list(a[-6:]), [1, 2, 3, 4, 5, 6])
+
     def test_source_flush_clears_buffered_audio(self):
         src = self.mi.DesktopLoopbackSource()
         src._q.put_nowait(b"\x01" * 512)
@@ -1368,6 +1432,11 @@ class AudioAndToolbarTests(unittest.TestCase):
         self.assertEqual(m.clamp_audio_delay_ms(-5), 0)
         self.assertEqual(m.clamp_audio_delay_ms("abc"), 0)
         self.assertEqual(m.clamp_audio_delay_ms(99999), m.AUDIO_DELAY_MAX_MS)
+        # Auto: video (single 164, frame age 17, render 20, display 16, -rtt/2 22) = 195 ms;
+        # audio (buffer 90 + rtt/2 22) = 112 ms -> 83 ms; audio ahead of video clamps to 0.
+        self.assertEqual(m.av_delay_from_measurements(164, 44, 17, 20, 90), 83)
+        self.assertEqual(m.av_delay_from_measurements(60, 44, 17, 10, 150), 0)
+        self.assertEqual(m.av_delay_from_measurements(9000, 0, 0, 0, 0), m.AUDIO_DELAY_MAX_MS)
         p = m.DesktopAudioPlayer(None, delay_ms=500)
         self.assertEqual(p.status()["delay_ms"], 500.0)
         p._latency_ms = 10.0

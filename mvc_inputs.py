@@ -787,6 +787,29 @@ class AppPlaybackFeed:
                 continue
 
 
+def interleave6(a, b, c):
+    """Interleave three stereo int16 blocks into the 6-channel MVI1 payload.
+
+    The MVI1 wire format is frame-interleaved L34,R34,L56,R56,L78,R78; the sources
+    produce one contiguous stereo block each (planar per pair). mvc_audiotap.so reads
+    the payload as interleaved 6-channel, so concatenating the blocks scrambled the
+    audio (1/3 of every 128-frame block silent, 3x decimated samples, 344.5 Hz
+    block-rate sidebands around 300/388 Hz).
+    """
+    aa = array.array("h"); aa.frombytes(a)
+    bb = array.array("h"); bb.frombytes(b)
+    cc = array.array("h"); cc.frombytes(c)
+    n = min(len(aa), len(bb), len(cc)) // 2
+    out = array.array("h", bytes(n * 12))
+    out[0::6] = aa[0:2 * n:2]
+    out[1::6] = aa[1:2 * n:2]
+    out[2::6] = bb[0:2 * n:2]
+    out[3::6] = bb[1:2 * n:2]
+    out[4::6] = cc[0:2 * n:2]
+    out[5::6] = cc[1:2 * n:2]
+    return out.tobytes()
+
+
 # ---------------------------------------------------------------- sender
 class MpcInputSender:
     """Sends the enabled sources to MPC inputs 3/4, 5/6, 7/8 as 6-ch MVI1 packets."""
@@ -986,9 +1009,10 @@ class MpcInputSender:
                         pk = 0.0
                 self.levels[name] = pk
                 parts.append(data)
+            payload = interleave6(parts[0], parts[1], parts[2])
             try:
                 pkt = (b"MVI1" + struct.pack("<BBHII", 6, 0, BLOCK_FRAMES, seq & 0xFFFFFFFF, RATE) +
-                       parts[0] + parts[1] + parts[2])
+                       payload)
                 if proc.poll() is not None:
                     raise IOError("input stream closed")
                 proc.stdin.write(pkt)
@@ -1006,7 +1030,7 @@ class MpcInputSender:
                 next_open = time.monotonic() + open_delay
                 open_delay = min(5.0, open_delay * 1.7)
                 stop.wait(0.05)
-            self._record_block(parts)
+            self._record_block(parts, payload)
             nxt += dt
             wait = nxt - time.monotonic()
             if wait > 0:
@@ -1050,20 +1074,15 @@ class MpcInputSender:
     def stop_record(self):
         self._stop_record()
 
-    def _record_block(self, parts):
+    def _record_block(self, parts, payload=None):
         with self._lock:
             w = self._rec_w
         if w is None:
             return
         try:
-            # de-interleave the three stereo blocks into 6 interleaved channels
-            a, b, c = parts
-            out = bytearray(BLOCK_FRAMES * 12)
-            for i in range(BLOCK_FRAMES):
-                out[i * 12:i * 12 + 4] = a[i * 4:i * 4 + 4]
-                out[i * 12 + 4:i * 12 + 8] = b[i * 4:i * 4 + 4]
-                out[i * 12 + 8:i * 12 + 12] = c[i * 4:i * 4 + 4]
-            w.writeframes(bytes(out))
+            if payload is None:                 # 6 interleaved channels, same layout as MVI1
+                payload = interleave6(parts[0], parts[1], parts[2])
+            w.writeframes(payload)
         except Exception:
             pass
 

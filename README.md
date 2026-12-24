@@ -61,6 +61,9 @@ Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader 
   (Desktop audio, WASAPI loopback of the Windows default playback device) and Input 7/8
   (WAV file, looping) over the MPC-side `mvc_audiotap.so` (6-channel stream on port 9106,
   written into the engine's input buffer; Inputs 1/2 stay the hardware capture), with
+  the wire format frame-interleaved `L34,R34,L56,R56,L78,R78` (set the MPC audio track's
+  AUDIO IN to match: Input 5/6 for Desktop audio, Input 3/4 for the Windows device, Input
+  7/8 for the WAV file), with
   live level readouts and "Record what is sent". When the app's Output device is an ASIO
   driver (e.g. Focusrite USB ASIO), the MPC audio the app itself plays through ASIO is
   mixed into the desktop input too (WASAPI loopback cannot hear ASIO; other apps' ASIO
@@ -245,6 +248,12 @@ audio (needs ffmpeg). Verified on an MPC One+ (MPC OS 3.11.0.12): screen, lossle
 MP4 recording. Picture and audio come over the same Remote Screen connection; for the add-in stream
 and Link Audio (or when a recording is still out of sync) use **Audio delay to match video (ms)** in
 Settings > Audio (`audio_delay_ms`), which delays desktop playback and the recorded audio track.
+The **Auto** button beside it measures the live pipeline instead of guessing: add-in `/info`
+(capture/encode ms and RTT), timed `/screen` fetches, half a stream frame interval and the app's
+own decode/render give the video latency; the desktop player's output buffer plus one network leg
+gives the audio latency; the difference is filled in and saved at once (the note shows the
+breakdown). Remote Screen carries picture and audio over one connection, so Auto explains that
+0 ms is right there.
 See [docs/REMOTE_SCREEN.md](docs/REMOTE_SCREEN.md).
 
 ## Requirements
