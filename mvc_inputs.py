@@ -815,6 +815,136 @@ class AppPlaybackFeed:
                 continue
 
 
+class _WAVEOUTCAPSW(ctypes.Structure):
+    _fields_ = [("wMid", wintypes.WORD), ("wPid", wintypes.WORD),
+                ("vDriverVersion", wintypes.UINT), ("szPname", wintypes.WCHAR * 32),
+                ("dwFormats", wintypes.DWORD), ("wChannels", wintypes.WORD),
+                ("wReserved1", wintypes.WORD), ("dwSupport", wintypes.DWORD)]
+
+
+class WaveOutSink:
+    """Play stereo 44.1 kHz int16 PCM to a Windows waveOut device found by name hint.
+
+    Used for the MPC USB Audio playback endpoint: the desktop loopback is played to the
+    MPC's USB audio gadget (which adds it to the MPC's inputs 1/2 - see usbaudio.conf
+    to_mpc_in=host1,host2) while Windows' default output stays on the normal speakers.
+    """
+
+    def __init__(self, name_hint="MPC USB Audio"):
+        self.name_hint = name_hint or "MPC USB Audio"
+        self.handle = None
+        self.error = ""
+        self.pending = []
+        self.device = ""
+        self._w = None
+
+    def _winmm(self):
+        if self._w is not None:
+            return self._w
+        w = ctypes.windll.winmm
+        w.waveOutGetNumDevs.restype = wintypes.UINT
+        w.waveOutGetDevCapsW.argtypes = [ctypes.c_size_t, ctypes.c_void_p, wintypes.UINT]
+        w.waveOutGetDevCapsW.restype = wintypes.UINT
+        w.waveOutOpen.argtypes = [ctypes.POINTER(wintypes.HANDLE), wintypes.UINT, ctypes.c_void_p,
+                                  ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD]
+        w.waveOutOpen.restype = wintypes.UINT
+        w.waveOutPrepareHeader.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.UINT]
+        w.waveOutWrite.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.UINT]
+        w.waveOutUnprepareHeader.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.UINT]
+        w.waveOutReset.argtypes = [wintypes.HANDLE]
+        w.waveOutClose.argtypes = [wintypes.HANDLE]
+        self._w = w
+        return w
+
+    def open(self):
+        if self.handle is not None:
+            return True
+        if os.name != "nt":
+            self.error = "waveOut needs Windows"
+            return False
+        w = self._winmm()
+        idx = None
+        hint = self.name_hint.lower()
+        for i in range(int(w.waveOutGetNumDevs())):
+            c = _WAVEOUTCAPSW()
+            if w.waveOutGetDevCapsW(i, ctypes.byref(c), ctypes.sizeof(c)) == 0:
+                if hint in c.szPname.lower():
+                    idx, self.device = i, c.szPname
+                    break
+        if idx is None:
+            self.error = "device %r not found" % self.name_hint
+            return False
+        fmt = _WAVEFORMATEX(1, 2, RATE, RATE * 4, 4, 16, 0)
+        h = wintypes.HANDLE()
+        rc = w.waveOutOpen(ctypes.byref(h), wintypes.UINT(idx), ctypes.byref(fmt), None, None, 0)
+        if rc != 0:
+            self.error = "waveOutOpen(%s) failed (%d)" % (self.device, rc)
+            return False
+        self.handle, self.pending, self.error = h, [], ""
+        return True
+
+    def _reap(self):
+        if self.handle is None:
+            return
+        keep = []
+        for hdr, buf in self.pending:
+            if hdr.dwFlags & 0x1:                 # WHDR_DONE
+                try:
+                    self._w.waveOutUnprepareHeader(self.handle, ctypes.byref(hdr), ctypes.sizeof(hdr))
+                except Exception:
+                    pass
+            else:
+                keep.append((hdr, buf))
+        self.pending = keep
+
+    def write(self, pcm):
+        if self.handle is None or not pcm:
+            return False
+        if len(pcm) & 3:
+            pcm = pcm[:len(pcm) & ~3]
+        if not pcm:
+            return False
+        self._reap()
+        if len(self.pending) >= 12:               # device stalled: do not queue forever
+            return True
+        try:
+            buf = ctypes.create_string_buffer(pcm, len(pcm))
+            hdr = _WAVEHDR()
+            hdr.lpData = ctypes.cast(buf, ctypes.c_void_p)
+            hdr.dwBufferLength = len(pcm)
+            if self._w.waveOutPrepareHeader(self.handle, ctypes.byref(hdr), ctypes.sizeof(hdr)) != 0:
+                return False
+            if self._w.waveOutWrite(self.handle, ctypes.byref(hdr), ctypes.sizeof(hdr)) != 0:
+                try:
+                    self._w.waveOutUnprepareHeader(self.handle, ctypes.byref(hdr), ctypes.sizeof(hdr))
+                except Exception:
+                    pass
+                return False
+            self.pending.append((hdr, buf))
+            return True
+        except Exception as e:
+            self.error = str(e)
+            return False
+
+    def close(self):
+        h, self.handle = self.handle, None
+        if h is not None and self._w is not None:
+            try:
+                self._w.waveOutReset(h)
+            except Exception:
+                pass
+            for hdr, buf in self.pending:
+                try:
+                    self._w.waveOutUnprepareHeader(h, ctypes.byref(hdr), ctypes.sizeof(hdr))
+                except Exception:
+                    pass
+            self.pending = []
+            try:
+                self._w.waveOutClose(h)
+            except Exception:
+                pass
+
+
 def interleave6(a, b, c):
     """Interleave three stereo int16 blocks into the 6-channel MVI1 payload.
 
@@ -862,13 +992,17 @@ class MpcInputSender:
         self._rec_w = None
         self._file_path = ""
         self._dev_index = 0
+        self.usb_device = ""                    # when set: play desktop to this waveOut device (MPC USB Audio) instead of SSH
 
     # --- configuration ---
     def configure(self, device_on=None, device_index=None, device_name=None,
                   desktop_on=None, file_on=None, file_path=None,
-                  gain=None):
+                  gain=None, usb_device=None):
         changed = False
         with self._lock:
+            if usb_device is not None and str(usb_device) != self.usb_device:
+                self.usb_device = str(usb_device)
+                changed = True
             if device_on is not None and bool(device_on) != self._enabled["device"]:
                 self._enabled["device"] = bool(device_on); changed = True
             if desktop_on is not None and bool(desktop_on) != self._enabled["desktop"]:
@@ -958,6 +1092,8 @@ class MpcInputSender:
             return None
 
     def _run(self, stop):
+        if self.usb_device:
+            return self._run_usb(stop)
         seq = 0
         nxt = time.monotonic()
         proc = None
@@ -1070,6 +1206,69 @@ class MpcInputSender:
                 drop_proc(proc)
         except Exception:
             pass
+
+    def _run_usb(self, stop):
+        """USB audio path: desktop loopback -> waveOut "MPC USB Audio" (MPC inputs 1/2).
+
+        No SSH stream is opened: the MPC USB Audio gadget's playback endpoint feeds the
+        MPC's inputs 1,2 directly (usbaudio.conf to_mpc_in=host1,host2, input_mode=sum).
+        """
+        dt = BLOCK_FRAMES / float(RATE)
+        zeros = bytes(BLOCK_BYTES)
+        nxt = time.monotonic()
+        acc = bytearray()
+        sink = None
+        while not stop.is_set():
+            if sink is None:
+                sink = WaveOutSink(self.usb_device)
+                if not sink.open():
+                    self.error = "USB audio: " + (sink.error or "cannot open")
+                    stop.wait(1.0)
+                    sink = None
+                    continue
+            with self._lock:
+                en = dict(self._enabled)
+            parts = []
+            for name in ("device", "desktop", "file"):
+                src = {"device": self.device, "desktop": self.desktop, "file": self.file}[name]
+                data = None
+                if en.get(name):
+                    try:
+                        data = src.read(BLOCK_BYTES)
+                    except Exception:
+                        data = None
+                if data is None or len(data) != BLOCK_BYTES:
+                    data = zeros
+                    pk = 0.0
+                else:
+                    try:
+                        mv = max(abs(v) for v in struct.unpack("<%dh" % (len(data) // 2), data))
+                        pk = mv / 32768.0
+                    except Exception:
+                        pk = 0.0
+                self.levels[name] = pk
+                parts.append(data)
+            # The gadget playback is stereo and lands on MPC inputs 1/2; the desktop
+            # source is the one that goes there (Windows default output stays on speakers).
+            acc.extend(parts[1] if en.get("desktop") else zeros)
+            if len(acc) >= 2048:                       # ~11.6 ms chunks
+                n = len(acc) // 4 * 4
+                if not sink.write(bytes(acc[:n])):
+                    self.error = "USB audio: " + (sink.error or "write failed")
+                    sink.close()
+                    sink = None
+                del acc[:n]
+            self.sent += 1
+            if sink is not None:
+                self.error = ""
+            nxt += dt
+            wait = nxt - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            elif wait < -0.05:
+                nxt = time.monotonic()
+        if sink is not None:
+            sink.close()
 
     # --- recording of what is sent (6-ch WAV) ---
     def start_record(self, path):

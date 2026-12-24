@@ -15,6 +15,7 @@ import argparse
 import base64
 import collections
 import ctypes
+from ctypes import wintypes
 import datetime
 import hashlib
 import http.server
@@ -2594,6 +2595,224 @@ class TapSharedPublisher:
             return True
 
 
+class UsbCaptureBridge:
+    """Publish the MPC USB Audio capture (MPC Out 1/2 over USB) into Local\\\\MPCVC-Tap.
+
+    The MPC USB Audio gadget's capture endpoint (4 ch WASAPI shared, float 44.1 kHz) is
+    to_host=out1,out2,in1,in2: channels 0/1 are the MPC's Out 1/2. They are written into
+    the 32-channel engine-tap ring (channels 0/1; the other 30 stay zero) so the
+    MPC Virtual ASIO driver and MixPlexus receive MPC audio over USB instead of the
+    Wi-Fi/SSH engine tap. The other 30 engine outputs are not available over USB.
+    """
+
+    def __init__(self):
+        self.running = False
+        self.error = ""
+        self.blocks = 0
+        self.peak = 0.0
+        self.channels = 0
+        self.rate = 0
+        self.device = ""
+        self.publisher = TapSharedPublisher()
+        self._stop = threading.Event()
+        self._thread = None
+
+    def start(self):
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        t, self._thread = self._thread, None
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout=1.5)
+        self.running = False
+
+    def status(self):
+        return {"running": self.running, "error": self.error, "blocks": self.blocks,
+                "peak": round(self.peak, 4), "channels": self.channels, "rate": self.rate,
+                "device": self.device}
+
+    @staticmethod
+    def _find_endpoint():
+        import winreg
+        root = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture"
+        try:
+            k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, root)
+        except Exception:
+            return None
+        for i in range(winreg.QueryInfoKey(k)[0]):
+            g = winreg.EnumKey(k, i)
+            try:
+                with winreg.OpenKey(k, g) as ek:
+                    if winreg.QueryValueEx(ek, "DeviceState")[0] != 1:
+                        continue
+                with winreg.OpenKey(k, g + r"\Properties") as pk:
+                    desc = winreg.QueryValueEx(pk, "{b3f8fa53-0004-438e-9003-51a46e139bfc},6")[0]
+                    name = winreg.QueryValueEx(pk, "{a45c254e-df1c-4efd-8020-67d146a850e0},2")[0]
+                if "MPC USB Audio" in desc:
+                    return "{0.0.1.00000000}.%s" % g, name, desc
+            except Exception:
+                continue
+        return None
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                if self._capture_loop():
+                    break
+            except Exception as e:
+                self.error = str(e)
+            if not self._stop.is_set():
+                self._stop.wait(1.0)
+        self.running = False
+
+    def _capture_loop(self):
+        """Returns True when stopped normally (or device missing is a retry: returns False)."""
+        found = self._find_endpoint()
+        if not found:
+            self.error = "MPC USB Audio capture endpoint not found"
+            return False
+        devid, name, desc = found
+        self.device = "%s (%s)" % (name, desc)
+        import mvc_inputs as mi_
+        ole32 = ctypes.windll.ole32
+        ole32.CoInitializeEx(None, 0)
+        enum = ctypes.c_void_p()
+        hr = ole32.CoCreateInstance(ctypes.byref(mi_._guid(mi_._CLSID_MMDEVICE_ENUM)), None, 23,
+                                    ctypes.byref(mi_._guid(mi_._IID_MMDEVICE_ENUM)), ctypes.byref(enum))
+        if hr != 0 or not enum.value:
+            self.error = "CoCreateInstance failed 0x%08x" % (hr & 0xffffffff)
+            return False
+        dev = ctypes.c_void_p()
+        hr = mi_._com_call(enum, 5, ctypes.c_long, [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_void_p)],
+                           devid, ctypes.byref(dev))
+        if hr != 0 or not dev.value:
+            self.error = "GetDevice failed 0x%08x" % (hr & 0xffffffff)
+            return False
+        client = ctypes.c_void_p()
+        iid = mi_._guid(mi_._IID_IAUDIO_CLIENT)
+        hr = mi_._com_call(dev, 3, ctypes.c_long,
+                           [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                           ctypes.byref(iid), 23, None, ctypes.byref(client))
+        if hr != 0 or not client.value:
+            self.error = "Activate(IAudioClient) failed 0x%08x" % (hr & 0xffffffff)
+            return False
+        pfmt = ctypes.c_void_p()
+        hr = mi_._com_call(client, 8, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(pfmt))
+        if hr != 0 or not pfmt.value:
+            self.error = "GetMixFormat failed 0x%08x" % (hr & 0xffffffff)
+            return False
+        wf = ctypes.cast(pfmt, ctypes.POINTER(mi_._WAVEFORMATEX)).contents
+        tag, nch, rate, bps = wf.wFormatTag, wf.nChannels, wf.nSamplesPerSec, wf.wBitsPerSample
+        is_float = (tag == 3)
+        if tag == 0xFFFE:
+            sub = ctypes.string_at(ctypes.cast(pfmt, ctypes.c_void_p).value + 24, 16)
+            is_float = (bytes(sub) == bytes(mi_._guid(mi_._SUBTYPE_FLOAT)))
+        self.channels, self.rate = int(nch), int(rate)
+        # shared-mode capture, 1 s buffer (same style as the loopback source)
+        hr = mi_._com_call(client, 3, ctypes.c_long,
+                           [ctypes.c_int, ctypes.c_uint32, ctypes.c_longlong, ctypes.c_longlong,
+                            ctypes.c_void_p, ctypes.c_void_p], 0, 0, 10000000, 0, pfmt, None)
+        if hr != 0:
+            self.error = "IAudioClient.Initialize(capture) failed 0x%08x" % (hr & 0xffffffff)
+            return False
+        cap = ctypes.c_void_p()
+        iid = mi_._guid(mi_._IID_IAUDIO_CAPTURE)
+        hr = mi_._com_call(client, 14, ctypes.c_long, [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                           ctypes.byref(iid), ctypes.byref(cap))
+        if hr != 0 or not cap.value:
+            self.error = "GetService(IAudioCaptureClient) failed 0x%08x" % (hr & 0xffffffff)
+            return False
+        mi_._com_call(client, 10, ctypes.c_long, [])          # Start
+        self.running = True
+        self.error = ""
+        pend = array.array("h")                              # stereo int16 left/right frames
+        try:
+            while not self._stop.is_set():
+                got = 0
+                for _ in range(50):
+                    pn = wintypes.UINT(0)
+                    mi_._com_call(cap, 5, ctypes.c_long, [ctypes.POINTER(wintypes.UINT)], ctypes.byref(pn))
+                    if pn.value == 0:
+                        break
+                    data = ctypes.c_void_p()
+                    nf = wintypes.UINT(0)
+                    flags = wintypes.DWORD(0)
+                    dpos = ctypes.c_ulonglong(0)
+                    qpc = ctypes.c_ulonglong(0)
+                    hr = mi_._com_call(cap, 3, ctypes.c_long,
+                                       [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.UINT),
+                                        ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(ctypes.c_ulonglong),
+                                        ctypes.POINTER(ctypes.c_ulonglong)],
+                                       ctypes.byref(data), ctypes.byref(nf), ctypes.byref(flags),
+                                       ctypes.byref(dpos), ctypes.byref(qpc))
+                    if hr != 0:
+                        break
+                    if nf.value:
+                        if flags.value & 0x2 or not data.value:
+                            pend.extend(b"\x00" * (nf.value * 4))
+                        else:
+                            bps_b = bps // 8
+                            raw = ctypes.string_at(data.value, nf.value * nch * bps_b)
+                            if is_float and bps_b == 4:
+                                a = array.array("f")
+                                a.frombytes(raw)
+                                app = pend.append
+                                for i in range(0, len(a), nch):
+                                    l = a[i]
+                                    r = a[i + 1] if nch > 1 else l
+                                    if l != l: l = 0.0
+                                    if r != r: r = 0.0
+                                    l = 1.0 if l > 1.0 else (-1.0 if l < -1.0 else l)
+                                    r = 1.0 if r > 1.0 else (-1.0 if r < -1.0 else r)
+                                    app(int(l * 32767.0)); app(int(r * 32767.0))
+                            elif bps_b == 2:
+                                a = array.array("h")
+                                a.frombytes(raw)
+                                if nch == 2:
+                                    pend.extend(a)
+                                else:
+                                    app = pend.append
+                                    for i in range(0, len(a), nch):
+                                        app(a[i]); app(a[i + 1] if nch > 1 else a[i])
+                            elif bps_b == 4:
+                                a = array.array("i")
+                                a.frombytes(raw)
+                                app = pend.append
+                                for i in range(0, len(a), nch):
+                                    app(a[i] >> 16); app((a[i + 1] if nch > 1 else a[i]) >> 16)
+                        got += nf.value
+                    mi_._com_call(cap, 4, ctypes.c_long, [wintypes.UINT], nf.value)
+                while len(pend) >= 256:                    # one 128-frame engine block
+                    blk = pend[:256]
+                    del pend[:256]
+                    out = array.array("h", bytes(128 * 32 * 2))
+                    out[0::32] = blk[0::2]
+                    out[1::32] = blk[1::2]
+                    pk = 0.0
+                    for v in blk:
+                        av = v if v >= 0 else -v
+                        if av > pk:
+                            pk = av
+                    self.peak = pk / 32768.0
+                    try:
+                        self.publisher.publish(32, 128, rate, out.tobytes())
+                        self.blocks += 1
+                    except Exception as e:
+                        self.error = str(e)
+                time.sleep(0.002 if got else 0.004)
+        finally:
+            try:
+                mi_._com_call(client, 11, ctypes.c_long, [])   # Stop
+            except Exception:
+                pass
+        return True
+
+
 class MpcTapAudio:
     """Receive the engine output tap (mvc_audiotap.so in the MPC) over SSH.
 
@@ -4091,7 +4310,8 @@ class App:
                     device_name=str(_cfg.get("input_device_name", "") or ""),
                     desktop_on=bool(_cfg.get("input_desktop_on", False)),
                     file_on=bool(_cfg.get("input_file_on", False)),
-                    file_path=str(_cfg.get("input_file", "") or ""))
+                    file_path=str(_cfg.get("input_file", "") or ""),
+                    usb_device=str(_cfg.get("input_usb_device", "") or ""))
             except Exception:
                 self.input_sender = None
         self._app_audio_feed = None
@@ -4141,6 +4361,13 @@ class App:
             self.audio_player.enable()
         self.root.after(2000, self._keepalive)
         threading.Thread(target=self._addin_watchdog_loop, daemon=True).start()
+        self.usb_capture_bridge = None
+        if os.name == "nt" and bool(_cfg.get("usb_capture_publish", False)):
+            try:
+                self.usb_capture_bridge = UsbCaptureBridge()
+                self.usb_capture_bridge.start()
+            except Exception:
+                self.usb_capture_bridge = None
         if mvc_inputs is not None:
             threading.Thread(target=self._input_bridge_loop, daemon=True).start()
         threading.Thread(target=ensure_audiotap, args=(self.conn.host, getattr(self.conn, "user", "root")),
