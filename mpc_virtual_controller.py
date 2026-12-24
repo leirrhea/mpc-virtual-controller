@@ -1337,41 +1337,42 @@ def asio_helper_path():
 
 
 def list_asio_devices():
-    """Installed ASIO drivers as [(registry name, CLSID string)] from HKLM\\SOFTWARE\\ASIO."""
+    """Installed ASIO drivers as [(registry name, CLSID string)] from HKLM and HKCU SOFTWARE\\ASIO."""
     if sys.platform != "win32":
         return []
     try:
         import winreg
     except Exception:
         return []
-    out = []
-    try:
-        root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\ASIO", 0,
-                              winreg.KEY_READ | winreg.KEY_WOW64_64KEY)
-    except OSError:
-        return []
-    try:
-        i = 0
-        while True:
-            try:
-                name = winreg.EnumKey(root, i)
-            except OSError:
-                break
-            i += 1
-            try:
-                k = winreg.OpenKey(root, name)
-                clsid = str(winreg.QueryValueEx(k, "CLSID")[0] or "").strip()
-                winreg.CloseKey(k)
-            except OSError:
-                continue
-            if clsid:
-                out.append((name, clsid))
-    finally:
+    out = {}
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
         try:
-            winreg.CloseKey(root)
-        except Exception:
-            pass
-    return sorted(out, key=lambda x: x[0].lower())
+            root = winreg.OpenKey(hive, r"SOFTWARE\ASIO", 0,
+                                  winreg.KEY_READ | winreg.KEY_WOW64_64KEY)
+        except OSError:
+            continue
+        try:
+            i = 0
+            while True:
+                try:
+                    name = winreg.EnumKey(root, i)
+                except OSError:
+                    break
+                i += 1
+                try:
+                    k = winreg.OpenKey(root, name)
+                    clsid = str(winreg.QueryValueEx(k, "CLSID")[0] or "").strip()
+                    winreg.CloseKey(k)
+                except OSError:
+                    continue
+                if clsid and name not in out:
+                    out[name] = clsid
+        finally:
+            try:
+                winreg.CloseKey(root)
+            except Exception:
+                pass
+    return sorted(out.items(), key=lambda x: x[0].lower())
 
 
 def resolve_asio_device(name):
@@ -1382,6 +1383,126 @@ def resolve_asio_device(name):
         if dev_name == name:
             return clsid
     return ""
+
+
+VIRTUAL_ASIO_NAME = "MPC Virtual ASIO"
+VIRTUAL_ASIO_CLSID = "{7A3C1B52-4E21-4C9A-9B1D-5A2F6E770142}"
+
+
+def virtual_asio_dll_path():
+    """Path of the bundled virtual ASIO driver DLL (source or install folder)."""
+    p = _res("mpc_virtual_asio.dll")
+    if os.path.isfile(p):
+        return p
+    p = os.path.join(HERE, "tools", "virtual_asio", "mpc_virtual_asio.dll")
+    return p if os.path.isfile(p) else ""
+
+
+def virtual_asio_installed():
+    """Path of the registered InprocServer32 DLL if it exists, else ''."""
+    if sys.platform != "win32":
+        return ""
+    try:
+        import winreg
+    except Exception:
+        return ""
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        try:
+            with winreg.OpenKey(hive, r"SOFTWARE\Classes\CLSID\%s\InprocServer32" % VIRTUAL_ASIO_CLSID) as k:
+                p = str(winreg.QueryValueEx(k, "")[0] or "")
+        except OSError:
+            continue
+        if p and os.path.isfile(p):
+            return p
+    return ""
+
+
+def virtual_asio_machine_wide():
+    """True when HKLM\\SOFTWARE\\ASIO\\MPC Virtual ASIO exists (what DAWs like REAPER scan)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, "SOFTWARE\\ASIO\\" + VIRTUAL_ASIO_NAME):
+            return True
+    except OSError:
+        return False
+
+
+def _register_asio_hklm_elevated(dll):
+    """Run the HKLM registration elevated (one UAC prompt). Returns True if it was launched."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        clsid = VIRTUAL_ASIO_CLSID
+        name = VIRTUAL_ASIO_NAME
+        desc = "MPC Virtual ASIO (MPC Virtual Controller engine tap)"
+        cmd = ('/c reg add "HKLM\\SOFTWARE\\ASIO\\%s" /v CLSID /t REG_SZ /d "%s" /f & '
+               'reg add "HKLM\\SOFTWARE\\ASIO\\%s" /v Description /t REG_SZ /d "%s" /f & '
+               'reg add "HKLM\\SOFTWARE\\Classes\\CLSID\\%s\\InprocServer32" /ve /t REG_SZ /d "%s" /f & '
+               'reg add "HKLM\\SOFTWARE\\Classes\\CLSID\\%s\\InprocServer32" /v ThreadingModel /t REG_SZ /d Apartment /f'
+               % (name, clsid, name, desc, clsid, dll, clsid))
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", "cmd.exe", cmd, None, 0)
+        return int(rc) > 32
+    except Exception:
+        return False
+
+
+def register_virtual_asio(source=None, elevate=False):
+    """Install and register "MPC Virtual ASIO" (32 inputs = Out 1/2..31/32, 44.1 kHz).
+
+    Copies the bundled DLL to %LOCALAPPDATA%\\MPC Virtual Controller\\mpc_virtual_asio.dll
+    (a stable path for InprocServer32) and writes HKCU\\SOFTWARE\\ASIO + HKCU\\SOFTWARE\\Classes
+    always, and HKLM\\SOFTWARE\\ASIO too when the process is elevated. With elevate=True
+    and no HKLM entry yet, asks Windows (UAC) to add the machine-wide entries that hosts
+    like REAPER scan. Returns (ok, message).
+    """
+    if sys.platform != "win32":
+        return False, "Windows only"
+    dll = source or virtual_asio_dll_path()
+    if not dll or not os.path.isfile(dll):
+        return False, "mpc_virtual_asio.dll not found"
+    try:
+        import shutil
+        import winreg
+        base = os.path.join(os.environ.get("LOCALAPPDATA") or HERE, "MPC Virtual Controller")
+        os.makedirs(base, exist_ok=True)
+        target = os.path.join(base, "mpc_virtual_asio.dll")
+        if os.path.abspath(dll) != os.path.abspath(target):
+            try:
+                shutil.copyfile(dll, target)
+            except PermissionError:
+                pass
+        dll = target
+    except Exception as e:
+        return False, "install failed: %s" % e
+
+    def write(hive):
+        with winreg.CreateKeyEx(hive, "SOFTWARE\\ASIO\\" + VIRTUAL_ASIO_NAME, 0, winreg.KEY_WRITE) as k:
+            winreg.SetValueEx(k, "CLSID", 0, winreg.REG_SZ, VIRTUAL_ASIO_CLSID)
+            winreg.SetValueEx(k, "Description", 0, winreg.REG_SZ,
+                              "MPC Virtual ASIO (MPC Virtual Controller engine tap)")
+        with winreg.CreateKeyEx(hive, "SOFTWARE\\Classes\\CLSID\\" + VIRTUAL_ASIO_CLSID + "\\InprocServer32",
+                                0, winreg.KEY_WRITE) as k:
+            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, dll)
+            winreg.SetValueEx(k, "ThreadingModel", 0, winreg.REG_SZ, "Apartment")
+
+    try:
+        write(winreg.HKEY_CURRENT_USER)
+    except OSError as e:
+        return False, "registry write failed: %s" % e
+    try:
+        write(winreg.HKEY_LOCAL_MACHINE)
+        return True, "registered for all users: " + dll
+    except OSError:
+        pass
+    if elevate and _register_asio_hklm_elevated(dll):
+        return True, ("registered for this user (%s); approve the administrator prompt to add "
+                      "the machine-wide ASIO entry" % dll)
+    return True, ("registered for this user (%s); DAWs that only scan HKLM\\SOFTWARE\\ASIO need "
+                  "the machine-wide entry: click Register again and approve the administrator "
+                  "prompt (or run tools\\virtual_asio\\register_asio.cmd as administrator)" % dll)
 
 
 def audio_device_label(value):
@@ -2263,6 +2384,100 @@ TAP_PORT = 9105
 TAP_PAIR_LABELS = [("all", "Mix all outputs")] + [
     (str(i), "Out %d/%d" % (2 * i + 1, 2 * i + 2)) for i in range(16)]
 
+# Shared memory ring read by the virtual ASIO driver (tools/virtual_asio/mpc_virtual_asio.cpp).
+TAP_SHM_NAME = "Local\\MPCVC-Tap"
+TAP_SHM_RING_FRAMES = 88200
+TAP_SHM_CHANNELS = 32
+TAP_SHM_MAGIC = 0x3153564D          # 'MVS1'
+TAP_SHM_HEADER = 32
+
+
+class TapSharedPublisher:
+    """Publish 32-channel engine tap blocks into Local\\MPCVC-Tap for mpc_virtual_asio.dll.
+
+    Layout: 32-byte header (magic u32, writePos u32 volatile, ringFrames u32, channels u32,
+    rate u32, pad[3]) followed by int16 ring[ringFrames][channels] interleaved; channel 0
+    is Out 1 L. writePos is the frame index of the next frame to write (wraps at
+    ringFrames). Taps with fewer than 32 channels are widened with zeroes.
+    """
+
+    def __init__(self, name=TAP_SHM_NAME):
+        self._name = name
+        self._lock = threading.Lock()
+        self._handle = None
+        self._view = None
+        self._ring = 0
+        self._wp = None
+        self._write_pos = 0
+        self.blocks = 0
+        self.error = "" if os.name == "nt" else "shared memory needs Windows"
+
+    def _open(self):
+        if self._view is not None:
+            return True
+        if os.name != "nt":
+            return False
+        try:
+            from ctypes import wintypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateFileMappingW.restype = wintypes.HANDLE
+            k32.CreateFileMappingW.argtypes = (wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+                                               wintypes.DWORD, wintypes.DWORD, wintypes.LPCWSTR)
+            k32.MapViewOfFile.restype = wintypes.LPVOID
+            k32.MapViewOfFile.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
+                                          wintypes.DWORD, ctypes.c_size_t)
+            row = TAP_SHM_CHANNELS * 2
+            size = TAP_SHM_HEADER + TAP_SHM_RING_FRAMES * row
+            h = k32.CreateFileMappingW(wintypes.HANDLE(-1), None, 0x04, 0, size, self._name)
+            if not h:
+                self.error = "CreateFileMapping failed (%d)" % ctypes.get_last_error()
+                return False
+            view = k32.MapViewOfFile(h, 0x0002 | 0x0004, 0, 0, size)
+            if not view:
+                self.error = "MapViewOfFile failed (%d)" % ctypes.get_last_error()
+                k32.CloseHandle(h)
+                return False
+            hdr = struct.pack("<IIIII", TAP_SHM_MAGIC, 0, TAP_SHM_RING_FRAMES, TAP_SHM_CHANNELS, 44100)
+            ctypes.memmove(view, hdr, len(hdr))
+            self._handle, self._view, self._write_pos = h, view, 0
+            self._wp = ctypes.c_uint32.from_address(view + 4)
+            self._ring = view + TAP_SHM_HEADER
+            return True
+        except Exception as e:
+            self.error = str(e)
+            return False
+
+    def publish(self, nch, frames, rate, payload):
+        """Write one interleaved int16 block (nch channels x frames) into the ring."""
+        with self._lock:
+            if not self._open():
+                return False
+            if frames < 1 or frames > TAP_SHM_RING_FRAMES or nch < 1 or nch > TAP_SHM_CHANNELS:
+                return False
+            row = TAP_SHM_CHANNELS * 2
+            if nch == TAP_SHM_CHANNELS:
+                data = payload
+            else:
+                src = nch * 2
+                wide = bytearray(frames * row)
+                mv = memoryview(wide)
+                for i in range(frames):
+                    mv[i * row:i * row + src] = payload[i * src:(i + 1) * src]
+                data = bytes(wide)
+            if len(data) != frames * row:
+                return False
+            pos = self._write_pos
+            first = min(frames, TAP_SHM_RING_FRAMES - pos)
+            ctypes.memmove(self._ring + pos * row, data, first * row)
+            rest = frames - first
+            if rest:
+                ctypes.memmove(self._ring, data[first * row:], rest * row)
+            pos = (pos + frames) % TAP_SHM_RING_FRAMES
+            self._write_pos = pos
+            self._wp.value = pos
+            self.blocks += 1
+            return True
+
 
 class MpcTapAudio:
     """Receive the engine output tap (mvc_audiotap.so in the MPC) over SSH.
@@ -2296,6 +2511,9 @@ class MpcTapAudio:
         self.remote_user = remote_user or "root"
         self.via = "tap"
         self.remote_error = ""
+        self.publisher = TapSharedPublisher()
+        self.share = False
+        self._asio_q = None
         self._update_source()
 
     def pair_label(self):
@@ -2329,6 +2547,17 @@ class MpcTapAudio:
     def unsubscribe(self, q):
         with self._lock:
             self._subs.discard(q)
+
+    def enable_asio_share(self):
+        """Keep the tap running and publish all engine channels to shared memory for the
+        virtual ASIO driver, even when local playback is off."""
+        self.share = True
+        with self._lock:
+            if self._asio_q is None:
+                self._asio_q = queue.Queue(maxsize=1)
+                self._subs.add(self._asio_q)
+            self._ensure_started_locked()
+            self._ensure_watchdog_locked()
 
     def status(self):
         with self._lock:
@@ -2457,6 +2686,11 @@ class MpcTapAudio:
         return bytes(buf)
 
     def _emit(self, nch, frames, rate, payload, pair):
+        if self.share:
+            try:
+                self.publisher.publish(nch, frames, rate, payload)
+            except Exception:
+                pass
         try:
             a = array.array("h")
             a.frombytes(payload)
@@ -3694,6 +3928,11 @@ class App:
                                      pair=str(_cfg.get("tap_pair", "all") or "all"))
         self.audio_source_pref = str(_cfg.get("audio_source", "auto") or "auto")
         self.tap_pair = str(_cfg.get("tap_pair", "all") or "all")
+        if os.name == "nt" and bool(_cfg.get("asio_share", True)):
+            try:                     # feed Local\\MPCVC-Tap for the virtual ASIO driver
+                self.tap_audio.enable_asio_share()
+            except Exception:
+                pass
         self.audio = self._pick_audio_source(self.audio_source_pref)
         self.desktop_audio_enabled = bool(_cfg.get("audio", True))
         self.audio_device = str(_cfg.get("audio_device", "") or "")
@@ -8735,17 +8974,45 @@ class App:
             tk.Label(body, text="MPC output pair (direct engine tap)", bg=CARD_BG, fg=FG,
                      font=("Segoe UI", 9)).pack(anchor="w", pady=(8, 0))
             _audio_option(body, pair_var, pair_labels, pair_selected).pack(fill=tk.X, pady=(6, 4))
-            tk.Label(body, text="Direct tap reads the engine's output buses Out 1/2..7/8 from the "
-                                "MPC-side mvc_audiotap.so (loaded by the add-in loader). Mix all sums "
-                                "the four stereo pairs.",
+            tk.Label(body, text="Direct tap reads all 32 engine output channels Out 1/2..31/32 from the "
+                                "MPC-side mvc_audiotap.so (loaded by the add-in loader). Mix all averages "
+                                "the sixteen stereo pairs.",
                      bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                      font=("Segoe UI", 8)).pack(anchor="w")
+
+        # ---- Virtual ASIO driver (DAWs can record all 16 output pairs while the app is connected)
+        def asio_status_text():
+            inst = virtual_asio_installed()
+            if inst:
+                return ("MPC Virtual ASIO is registered: 32 inputs = Out 1/2..31/32, 44.1 kHz. "
+                        "Pick \"MPC Virtual ASIO\" as the ASIO driver in your DAW while this app is running.")
+            if not virtual_asio_dll_path():
+                return "MPC Virtual ASIO driver (mpc_virtual_asio.dll) is not bundled with this build."
+            return ("MPC Virtual ASIO is not registered yet: register it to record all 16 MPC output "
+                    "pairs as 32 ASIO inputs in a DAW while the app is running.")
+
+        asio_var = tk.StringVar(value=asio_status_text())
+
+        def asio_register():
+            ok, msg = register_virtual_asio(elevate=True)
+            asio_var.set(("MPC Virtual ASIO: %s" % msg) if ok else ("MPC Virtual ASIO error: %s" % msg))
+            self.set_status("MPC Virtual ASIO: %s" % msg)
+
+        tk.Label(body, textvariable=asio_var, bg=CARD_BG, fg=FG, anchor="w", justify=tk.LEFT,
+                 wraplength=560, font=("Segoe UI", 9)).pack(anchor="w", pady=(10, 4))
+        RoundButton(body, "Register ASIO driver", asio_register, bg=CARD_BG, width=170,
+                    height=28).pack(anchor="w")
+        tk.Label(body, text="Registers %LOCALAPPDATA%\\MPC Virtual Controller\\mpc_virtual_asio.dll; "
+                            "asks for administrator rights once for the machine-wide ASIO entry. "
+                            "Keep this app running with the MPC connected while the DAW records.",
+                 bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
+                 font=("Segoe UI", 8)).pack(anchor="w", pady=(2, 0))
 
         tk.Label(body, text="Output device", bg=CARD_BG, fg=FG,
                  font=("Segoe UI", 9)).pack(anchor="w", pady=(8, 0))
         default_label = "Windows default output"
         devices = list_waveout_devices()
-        asio_devices = [name for name, _clsid in list_asio_devices()]
+        asio_devices = [name for name, _clsid in list_asio_devices() if name != VIRTUAL_ASIO_NAME]
         device_labels = [default_label]
         label_to_device = {default_label: ""}
         for d in devices:

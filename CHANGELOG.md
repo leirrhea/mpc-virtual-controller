@@ -10,6 +10,27 @@
   chosen stereo pair (Out 1/2 .. Out 31/32) or a mix of all pairs through
   the existing desktop player / OBS / recorder. Settings > Audio has "MPC audio source"
   (Auto / direct tap / Link Audio / Remote Screen audio) and "MPC output pair".
+- **Virtual MPC inputs (computer → MPC):** `mvc_audiotap.so` also listens on the MPC's
+  `127.0.0.1:9106` for a 6-channel `MVI1` stream (L/R for inputs 3/4, 5/6, 7/8) and patches
+  `MpcJuceFilter::processBlock`'s vtable slot to write those channels into the engine's
+  32-channel IO buffer (channels 2..7); inputs 1/2 stay the hardware capture. A new
+  `mvc_inputs.py` + Settings > Audio "MPC inputs (computer → MPC)" card offers three
+  independent, enable/disable-able sources: Windows input device (waveIn) → Input 3/4,
+  Desktop audio (WASAPI loopback) → Input 5/6, WAV file (looping) → Input 7/8, with
+  live level readouts and "Record what is sent" (6-channel WAV). Sent over SSH `nc`
+  `127.0.0.1 9106`.
+- **Virtual ASIO driver ("MPC Virtual ASIO", x64):** `tools/virtual_asio/mpc_virtual_asio.dll`
+  is an in-process COM ASIO driver that exposes the 32 engine output channels of the direct
+  tap as 32 ASIO inputs (Out 1/2 .. Out 31/32, 44.1 kHz float32, 2 silent outputs). The app
+  publishes every tap block into the shared-memory ring `Local\\MPCVC-Tap`
+  (`TapSharedPublisher`; `MpcTapAudio.enable_asio_share()` keeps the tap running for it even
+  when local playback is off); the driver is self-clocked on the tap stream (wall-clock
+  fallback zero blocks when the tap is silent) and copies frames into the host's ASIO
+  buffers. Settings > Audio has "Register ASIO driver" (copies the DLL to
+  `%LOCALAPPDATA%\\MPC Virtual Controller`, writes HKCU entries and asks for admin once for
+  the HKLM\\SOFTWARE\\ASIO entries that hosts like REAPER scan); `tools/virtual_asio/`
+  also has `build_asio.cmd`, `register_asio.cmd`, `asio_tap_probe.cpp` (COM test host that
+  records all 32 inputs to WAV) and `feed_test_tone.py` (synthetic tones without an MPC).
 - **Adaptive add-in loader + reconnect watchdog:** the loader now writes
   `/data/mpc-addins/remote/mvc_launch.sh` (prepends the add-ins to the live
   `LD_PRELOAD` and execs the MPC launcher) instead of snapshotting the hakai preload

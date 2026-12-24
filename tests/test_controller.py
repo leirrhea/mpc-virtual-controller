@@ -396,6 +396,64 @@ class MpcTapAudioTests(unittest.TestCase):
         self.assertEqual(pcm, (16, 17, -16, -17))
         self.assertEqual(m.TAP_PAIR_LABELS[-1], ("15", "Out 31/32"))
 
+    @unittest.skipUnless(os.name == "nt", "shared memory ring is Windows-only")
+    def test_shared_publisher_ring(self):
+        import ctypes
+        from ctypes import wintypes
+        name = "Local\\MPCVC-Test-%d" % os.getpid()
+        pub = m.TapSharedPublisher(name)
+        # 4-channel source widened to 32 channels: frames [1,2,3,4], [5,6,7,8]
+        self.assertTrue(pub.publish(4, 2, 44100, struct.pack("<8h", 1, 2, 3, 4, 5, 6, 7, 8)))
+        self.assertEqual(pub.blocks, 1)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenFileMappingW.restype = wintypes.HANDLE
+        k32.OpenFileMappingW.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR)
+        k32.MapViewOfFile.restype = wintypes.LPVOID
+        k32.MapViewOfFile.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
+                                      wintypes.DWORD, ctypes.c_size_t)
+        k32.UnmapViewOfFile.argtypes = (wintypes.LPVOID,)
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        row = m.TAP_SHM_CHANNELS * 2
+        size = m.TAP_SHM_HEADER + m.TAP_SHM_RING_FRAMES * row
+        h = k32.OpenFileMappingW(0x0004, False, name)
+        self.assertTrue(h)
+        view = k32.MapViewOfFile(h, 0x0004, 0, 0, size)
+        self.assertTrue(view)
+        try:
+            magic, wp, ring, ch, rate = struct.unpack("<IIIII", ctypes.string_at(view, 20))
+            self.assertEqual((magic, wp, ring, ch, rate),
+                             (m.TAP_SHM_MAGIC, 2, m.TAP_SHM_RING_FRAMES, 32, 44100))
+            f0 = struct.unpack("<32h", ctypes.string_at(view + m.TAP_SHM_HEADER, row))
+            f1 = struct.unpack("<32h", ctypes.string_at(view + m.TAP_SHM_HEADER + row, row))
+            self.assertEqual(f0[:6], (1, 2, 3, 4, 0, 0))
+            self.assertEqual(f1[:6], (5, 6, 7, 8, 0, 0))
+            # 32-channel source is written verbatim and writePos advances
+            p32 = struct.pack("<64h", *range(64))
+            self.assertTrue(pub.publish(32, 2, 44100, p32))
+            wp2 = struct.unpack("<II", ctypes.string_at(view, 8))[1]
+            self.assertEqual(wp2, 4)
+            g0 = struct.unpack("<32h", ctypes.string_at(view + m.TAP_SHM_HEADER + 2 * row, row))
+            g1 = struct.unpack("<32h", ctypes.string_at(view + m.TAP_SHM_HEADER + 3 * row, row))
+            self.assertEqual(g0[:4], (0, 1, 2, 3))
+            self.assertEqual(g1[:4], (32, 33, 34, 35))
+        finally:
+            k32.UnmapViewOfFile(view)
+            k32.CloseHandle(h)
+
+    def test_emit_publishes_to_shared_ring_and_keepalive(self):
+        r = m.MpcTapAudio(remote_host="mpc")
+        try:
+            with mock.patch.object(r, "_spawn_locked") as sp:
+                r.enable_asio_share()
+                self.assertTrue(sp.called)
+            self.assertTrue(r.share)
+            self.assertIn(r._asio_q, r._subs)
+            r.publisher = m.TapSharedPublisher("Local\\MPCVC-TestEmit-%d" % os.getpid())
+            r._emit(2, 4, 44100, struct.pack("<8h", *range(8)), "0")
+            self.assertEqual(r.publisher.blocks, 1)
+        finally:
+            r.close()
+
     def test_parse_mvt_packet_in_read_audio(self):
         r = m.MpcTapAudio(remote_host="mpc")
         r._pair = "0"

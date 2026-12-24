@@ -16,6 +16,7 @@ python -m PyInstaller --noconfirm --onefile --windowed --clean ^
   --add-data "%~dp0third_party\linkaudio\bin\linkaudio-rx-armv7;." ^
   --add-data "%~dp0third_party\asio\bin\asio_out.exe;." ^
   --add-data "%~dp0third_party\audiotap\mvc_audiotap.so;." ^
+  --add-data "%~dp0tools\virtual_asio\mpc_virtual_asio.dll;." ^
   --add-data "%~dp0devices;devices" ^
   --distpath "%~dp0release\dist" ^
   --workpath "%~dp0release\build" ^
