@@ -1286,6 +1286,7 @@ class MpcInputSender:
         nxt = time.monotonic()
         acc = bytearray()
         sink = None
+        prefill = True
         mmcss = mmcss_enter("Pro Audio")
         while not stop.is_set():
             if sink is None:
@@ -1295,6 +1296,8 @@ class MpcInputSender:
                     stop.wait(1.0)
                     sink = None
                     continue
+                acc.clear()
+                prefill = True
             with self._lock:
                 en = dict(self._enabled)
             parts = []
@@ -1320,13 +1323,19 @@ class MpcInputSender:
             # The gadget playback is stereo and lands on MPC inputs 1/2; the desktop
             # source is the one that goes there (Windows default output stays on speakers).
             acc.extend(parts[1] if en.get("desktop") else zeros)
-            if len(acc) >= 2048:                       # ~11.6 ms chunks
+            # First write queues two ~11.6 ms chunks: that leaves one chunk (~11.6 ms)
+            # queued in waveOut, so a short Python/OS stall in this thread does not let
+            # the device starve between writes (later writes are one chunk each, which
+            # keeps the same lead: writes and playback both run at 44.1 k frames/s).
+            need = 4096 if prefill else 2048
+            if len(acc) >= need:
                 n = len(acc) // 4 * 4
                 if not sink.write(bytes(acc[:n])):
                     self.error = "USB audio: " + (sink.error or "write failed")
                     sink.close()
                     sink = None
                 del acc[:n]
+                prefill = False
             self.sent += 1
             if sink is not None:
                 self.error = ""

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **USB sender: one-chunk waveOut cushion:** after opening the sink, the first write
+  queues 4096 bytes (~23 ms, two 2048-byte chunks) instead of 2048; later writes stay
+  one chunk (~11.6 ms), leaving one chunk (~11.6 ms) permanently queued in waveOut so
+  a short Python/OS stall no longer lets the device starve (adds ~11.6 ms to the
+  desktop→MPC leg). 110 s quiet soak: `input underruns` +15 total (mostly +0..+2 per
+  10 s) vs +40 for the previous run with bursts of +9/+12/+17; chain check clean
+  (9/9 corr 1.000, 0 glitch windows).
 - **Screen preview load cap (`screen_fps`):** new optional config key caps the fps the app
   asks the MPC add-in's `/stream` for (0 = mode default, 30 fps fast / 8 fps full).
   Each streamed frame costs the MPC ~12 ms capture + ~18 ms PNG encode, so 30 fps is
