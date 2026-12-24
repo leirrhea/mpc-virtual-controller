@@ -106,26 +106,26 @@ match it; the only omitted entry was the data wheel touch sensor (Note 111 on ch
 1, Akai calls it Keypad Enter), now added as `WHEEL-TOUCH` and sent when the virtual
 data dial is clicked without turning.
 
-Free numbers ? used numbers press, turn or light Force controls when they reach the
+Free numbers — used numbers press, turn or light Force controls when they reach the
 Force panel's own MIDI port (e.g. MockbaMod's Private port), so keep instrument MIDI
 there on the free ones:
 
-- channels **2?9** and **11?16**
-- channel 1 notes: 6?8, 10, 12?34, 39?40, 50?51, 64?66, 68?72, 74?80, 104?110,
-  119?121, 125?127
-- channel 1 CCs: 6?8, 10, 12?15, 24?31, 33?34, 39?48, 50?51, 64?66, 68?72, 74?80,
-  83?90, 96?99, 101?111, 119?121, 125?127
-- channel 10 notes: 0?53 and 118?127 (54?117 are the 64 pads)
+- channels **2–9** and **11–16**
+- channel 1 notes: 6–8, 10, 12–34, 39–40, 50–51, 64–66, 68–72, 74–80, 104–110,
+  119–121, 125–127
+- channel 1 CCs: 6–8, 10, 12–15, 24–31, 33–34, 39–48, 50–51, 64–66, 68–72, 74–80,
+  83–90, 96–99, 101–111, 119–121, 125–127
+- channel 10 notes: 0–53 and 118–127 (54–117 are the 64 pads)
 
 Other notes from the map:
 
 - Pad rows are reversed from Akai's printed map on the real Force: the top row is
-  notes 54?61 (verified by hardware capture and matching the profile here).
-- Pads also send polyphonic pressure on channel 10, notes 54?117; the virtual pads
+  notes 54–61 (verified by hardware capture and matching the profile here).
+- Pads also send polyphonic pressure on channel 10, notes 54–117; the virtual pads
   send velocity only.
 - Button LED values: 0 off, 1 dim, 3 full, 2/4 second colour. Every Force button LED
   has a dim state, and the MPC shows "off" as dim (1).
-- Q-Link OLED displays 0?7 are shown; the MPC can also send display 16 on the Force
+- Q-Link OLED displays 0–7 are shown; the MPC can also send display 16 on the Force
   (not shown here).
 - Model ID in SysEx is 0x40. Force 2 (R1, no Force panel on USB) takes lights, pad
   colours and displays from a `/panel` helper; not supported here.
