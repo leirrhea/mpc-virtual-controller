@@ -56,6 +56,13 @@ Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader 
   glossy lit caps with a glow; values: 0 off, 1 first colour dim, 2 second colour
   dim, 3 first colour full (white), 4 second colour full (red); pad-bank A/B/C/D
   show red with the active bank brighter.
+- **Optional clickable Shift buttons:** the red Shift function printed under (or on) each
+  panel button can be a clickable button: one click sends Shift + that button (no need to
+  hold SHIFT first). Settings > Panel buttons & Favorites toggles it (on by default).
+- **Favorites:** quick-action tiles in the side column (recommended actions on first run,
+  or any button / Shift function chosen in the Favorites editor from the toolbar or
+  Settings). Click a tile to run it, right-click to remove it; right-click a Shift pill
+  on the panel to add/remove it; the editor reorders, clears and adds recommended ones.
 - Pads: live pad RGB colours from the MPC pad-colour SysEx, preserving the MPC's
   dim/bright LED levels so dim pads stay visibly dimmer than bright note flashes
   (see *Pad LED updates* below).

@@ -257,6 +257,51 @@ class UsbMidiParsingTests(unittest.TestCase):
         self.assertEqual(app.pad_colors[1], (0, 0, 0))
         self.assertEqual(len(updates), 2)
 
+    def test_pad_color_burst_trim_keeps_first_and_last(self):
+        class FakeRoot:
+            def __init__(self):
+                self.jobs = []
+
+            def after(self, ms, fn):
+                self.jobs.append((ms, fn))
+                return len(self.jobs)
+
+        app = DummyApp()
+        app.pad_colors = {1: (0, 0, 0)}
+        app.PAD_MIN_SHOW = m.App.PAD_MIN_SHOW
+        app._pad_pending = {}
+        app._pad_drawn_at = {}
+        app._pad_pump_jobs = {}
+        app.root = FakeRoot()
+        app._update_pads = lambda changed: None
+        app._schedule_save_pad_colors = lambda: None
+        for name in ("_queue_pad_color", "_pump_pad", "_pump_pad_job"):
+            setattr(app, name, types.MethodType(getattr(m.App, name), app))
+        # First colour is drawn immediately; then 38 distinct colours arrive in one burst
+        # (faster than the 45 ms hold) - this used to raise
+        # "TypeError: sequence index must be integer, not 'slice'" on del q[1:-1].
+        m.App._queue_pad_color(app, 1, (1, 0, 0))
+        self.assertEqual(app.pad_colors[1], (1, 0, 0))
+        for k in range(2, 40):
+            m.App._queue_pad_color(app, 1, (k, 0, 0))
+        q = app._pad_pending[1]
+        self.assertLessEqual(len(q), 24)                  # trimmed instead of raising
+        self.assertEqual(q[0], (2, 0, 0))                 # first pending flash kept
+        self.assertEqual(q[-1], (39, 0, 0))               # latest state kept
+        self.assertEqual(q[1], (26, 0, 0))                # 3..25 were dropped by the trim at k=26
+        # once the hold elapses the kept flashes are drawn in order
+        app._pad_drawn_at[1] -= 0.10
+        app._pump_pad(1)
+        self.assertEqual(app.pad_colors[1], (2, 0, 0))
+        app._pad_drawn_at[1] -= 0.10
+        app._pump_pad(1)
+        self.assertEqual(app.pad_colors[1], (26, 0, 0))
+        for _ in range(30):
+            app._pad_drawn_at[1] -= 0.10
+            app._pump_pad(1)
+        self.assertEqual(app.pad_colors[1], (39, 0, 0))
+        self.assertNotIn(1, app._pad_pending)
+
     def test_usb_trail_suppresses_late_listener_copy(self):
         app = DummyApp()
         app._local_action_times = {}
@@ -1505,6 +1550,292 @@ class ScreenNoticeTests(unittest.TestCase):
         app._latest_frame_data = buf.getvalue()
         m.App._apply_latest_frame(app)
         self.assertEqual(cleared, [True])
+
+
+class ShiftButtonsAndFavoritesTests(unittest.TestCase):
+    class FakeCanvas:
+        def __init__(self):
+            self.items = []
+            self.deleted = []
+            self.raised = []
+
+        def delete(self, tag=None):
+            self.deleted.append(tag)
+            self.items.clear()
+
+        def create_rectangle(self, *a, **kw):
+            self.items.append(("rect", a, kw))
+
+        def create_text(self, *a, **kw):
+            self.items.append(("text", a, kw))
+
+        def create_line(self, *a, **kw):
+            self.items.append(("line", a, kw))
+
+        def create_oval(self, *a, **kw):
+            self.items.append(("oval", a, kw))
+
+        def create_arc(self, *a, **kw):
+            self.items.append(("arc", a, kw))
+
+        def tag_raise(self, tag):
+            self.raised.append(tag)
+
+    def _model_app(self):
+        app = make_app()
+        app.model = "one"
+        app._build_model()
+        app.available = {b["name"] for b in app.button_defs} | {"SHIFT"}
+        app.shift_buttons = True
+        app._shift_hits = []
+        app._button_label = lambda name: m.App._button_label(app, name)
+        app._button_sub = lambda name: m.App._button_sub(app, name)
+        app._shift_hotspots = lambda: m.App._shift_hotspots(app)
+        app._favorite_display = lambda fav: m.App._favorite_display(app, fav)
+        app._run_favorite = lambda fav: m.App._run_favorite(app, fav)
+        app.set_status = lambda *a, **k: None
+        return app
+
+    def _shift_hits_for(self, app):
+        hits = []
+        for b, (x, y, w, h) in m.App._shift_hotspots(app):
+            hits.append({"name": b["name"], "sub": b["sub"],
+                         "x0": x, "y0": y, "x1": x + w, "y1": y + h})
+        return hits
+
+    def test_shift_hotspots_one_layout(self):
+        app = self._model_app()
+        spots = m.App._shift_hotspots(app)
+        with_sub = [b for b in app.button_defs if b.get("sub") and b.get("label") is not None]
+        self.assertEqual(len(spots), len(with_sub))
+        by_name = {b["name"]: (b, rect) for b, rect in spots}
+        undo = next(b for b in app.button_defs if b["name"] == "UNDO")
+        b, (x, y, w, h) = by_name["UNDO"]
+        self.assertEqual(undo["sub"], "REDO")
+        # the pill sits centred just under the cap, like the printed Shift pill
+        self.assertAlmostEqual(x + w / 2.0, undo["x"] + undo["w"] / 2.0, places=3)
+        self.assertAlmostEqual(y + h / 2.0, undo["y"] + undo["h"] + 9.6, places=3)
+        self.assertLessEqual(w, 80.0)
+        self.assertGreaterEqual(w, 24.0)
+        self.assertAlmostEqual(h, 13.2, places=3)
+        # DATA -/+ have no label and no Shift function, so they are not hotspots
+        self.assertNotIn("DATA-MINUS", by_name)
+
+    def test_hit_test_shift_pill_before_cap(self):
+        app = self._model_app()
+        app._shift_hits = self._shift_hits_for(app)
+        h = next(x for x in app._shift_hits if x["name"] == "UNDO")
+        cx, cy = (h["x0"] + h["x1"]) / 2.0, (h["y0"] + h["y1"]) / 2.0
+        kind, data = m.App._hit_test(app, cx, cy)
+        self.assertEqual(kind, "shift")
+        self.assertEqual(data["name"], "UNDO")
+        self.assertEqual(data["sub"], "REDO")
+        # with Shift buttons disabled the same point is not a Shift hotspot (falls through)
+        app._shift_hits = []
+        hit2 = m.App._hit_test(app, cx, cy)
+        self.assertTrue(hit2 is None or hit2[0] != "shift")
+        # the cap itself still hits the normal button
+        undo = next(b for b in app.button_defs if b["name"] == "UNDO")
+        app._shift_hits = self._shift_hits_for(app)
+        kind3, data3 = m.App._hit_test(app, undo["x"] + undo["w"] / 2.0, undo["y"] + undo["h"] - 1.0)
+        self.assertEqual((kind3, data3["name"]), ("button", "UNDO"))
+
+    def test_tap_shift_button_holds_shift_around_tap(self):
+        app = DummyApp()
+        app.available = {"SHIFT", "UNDO"}
+        app.latched = {}
+        app._macro_recording = None
+        app._mark_local_action = lambda *n: None
+        status = []
+        app.set_status = lambda msg, **kw: status.append(msg)
+        calls = []
+
+        class Conn:
+            def button(self, name, hold=None, action=None):
+                calls.append((name, hold, action))
+                return "ok"
+
+        app.conn = Conn()
+        app.submit = lambda fn, done=None: fn()
+        with mock.patch.object(m.time, "sleep", lambda s: None):
+            m.App.tap_shift_button(app, "UNDO")
+        self.assertEqual(calls, [("SHIFT", None, "down"), ("UNDO", 60, None), ("SHIFT", None, "up")])
+        # SHIFT already latched: only the button tap is sent (Shift stays held)
+        calls.clear()
+        app.latched = {"SHIFT": None}
+        app.tap_button = lambda name, hold=60: m.App.tap_button(app, name, hold=hold)
+        with mock.patch.object(m.time, "sleep", lambda s: None):
+            m.App.tap_shift_button(app, "UNDO")
+        self.assertEqual(calls, [("UNDO", 60, None)])
+        # unknown button: nothing sent, error in status
+        calls.clear()
+        app.latched = {}
+        m.App.tap_shift_button(app, "NOPE")
+        self.assertEqual(calls, [])
+        self.assertTrue(any("not in the MPC profile" in s for s in status))
+
+    def test_favorites_load_save(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "favorites.json")
+            with mock.patch.object(m, "FAVORITES_PATH", path):
+                self.assertIsNone(m.load_favorites())          # missing -> first-run seeding
+                favs = [{"type": "button", "name": "UNDO"}, {"type": "shift", "name": "BROWSE"}]
+                m.save_favorites(favs)
+                self.assertEqual(m.load_favorites(), favs)
+                # bad entries are dropped
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write('{"favorites": [{"type": "bogus", "name": "X"}, {"type": "shift", "name": "UNDO"}, "junk"]}')
+                self.assertEqual(m.load_favorites(), [{"type": "shift", "name": "UNDO"}])
+
+    def test_favorite_display_catalog_and_toggle(self):
+        app = self._model_app()
+        app.favorites = []
+        self.assertEqual(m.App._favorite_display(app, {"type": "shift", "name": "UNDO"}),
+                         ("REDO", "SHIFT + UNDO"))
+        self.assertEqual(m.App._favorite_display(app, {"type": "button", "name": "UNDO"}),
+                         ("UNDO", "button"))
+        catalog = m.App._favorite_catalog(app)
+        self.assertIn(("shift", "UNDO", "REDO", "SHIFT + UNDO"), catalog)
+        self.assertIn(("button", "UNDO", "UNDO", "button"), catalog)
+        self.assertFalse(any(name == "SHIFT" for kind, name, _t, _c in catalog))
+        app._redraw_side_column = lambda: None
+        with mock.patch.object(m, "save_favorites") as sv:
+            self.assertTrue(m.App._favorite_toggle(app, "shift", "UNDO"))
+            self.assertEqual(app.favorites, [{"type": "shift", "name": "UNDO"}])
+            self.assertFalse(m.App._favorite_toggle(app, "shift", "UNDO"))
+            self.assertEqual(app.favorites, [])
+            self.assertEqual(sv.call_count, 2)
+        # recommended list adds only actions present on the panel and not already listed
+        app.available = {"SHIFT", "UNDO", "BROWSE", "MENU"}
+        app.favorites = [{"type": "shift", "name": "UNDO"}]
+        with mock.patch.object(m, "save_favorites"):
+            added = m.App._favorites_add_recommended(app)
+        added_pairs = [(f["type"], f["name"]) for f in app.favorites]
+        self.assertIn(("shift", "UNDO"), added_pairs)
+        self.assertIn(("shift", "BROWSE"), added_pairs)
+        self.assertEqual(added_pairs.count(("shift", "UNDO")), 1)
+        self.assertGreater(added, 0)
+        self.assertTrue(all(name in app.available for _k, name in added_pairs))
+
+    def _panel_app(self, qlink="off", xfader=False):
+        app = self._model_app()
+        app.canvas = self.FakeCanvas()
+        app._scale = 1.0
+        app._px = lambda x, y: (x, y)
+        app.screen_rect = (10.0, 20.0, 400.0, 250.0)
+        app._qlink_side_rect = (420.0, 20.0, 240.0, 500.0)
+        app._screen_notice = None
+        app.qlink_panel = qlink
+        app.qlink_bank = 2
+        app.qlink_values = []
+        app.xfader_panel = xfader
+        app.xfader_value = 64
+        app._xfader_hit = None
+        app.favorites_panel = True
+        app.favorites = [{"type": "shift", "name": "UNDO"}, {"type": "button", "name": "UNDO"},
+                         {"type": "shift", "name": "BROWSE"}]
+        app._qlink_hits = []
+        app._fav_hits = []
+        app._screen_notice = None
+        app.latched = {}
+        app.set_status = lambda *a, **k: None
+        app._canvas_fit_text = lambda text, font, max_width: text
+        app._favorite_display = lambda fav: m.App._favorite_display(app, fav)
+        app._favorites_hit_at = lambda x, y: m.App._favorites_hit_at(app, x, y)
+        app._draw_favorites_card = lambda canvas, x0, y0, x1, ymax, tags, stretch=False: \
+            m.App._draw_favorites_card(app, canvas, x0, y0, x1, ymax, tags, stretch=stretch)
+        app._qlink_panel_rows = lambda mode=None: m.App._qlink_panel_rows(app, mode)
+        app._qlink_display_pos = lambda idx, actual: m.App._qlink_display_pos(app, idx, actual)
+        app._draw_qlink_ring = lambda canvas, cx, cy, r, value, tags: m.App._draw_qlink_ring(
+            app, canvas, cx, cy, r, value, tags)
+        app._draw_xfader_card = lambda canvas, x0, y0, x1, y1, tags, standalone=False, draw_bg=True: None
+        return app
+
+    def test_favorites_card_draws_in_side_column(self):
+        app = self._panel_app(qlink="off")
+        m.App._draw_qlink_panel(app)
+        texts = [kw.get("text", "") for kind, a, kw in app.canvas.items if kind == "text"]
+        self.assertIn("FAVORITES", texts)
+        self.assertIn("REDO", texts)
+        self.assertIn("SHIFT + UNDO", texts)
+        self.assertIn("UNDO", texts)
+        self.assertIn("BUTTON", texts)
+        self.assertIn("SAVE", texts)
+        self.assertIn("SHIFT + BROWSE", texts)
+        self.assertEqual(len(app._fav_hits), 3)
+        h = app._fav_hits[0]
+        self.assertEqual((h["type"], h["name"]), ("shift", "UNDO"))
+        self.assertIs(app._favorites_hit_at((h["x0"] + h["x1"]) / 2.0, (h["y0"] + h["y1"]) / 2.0), h)
+        self.assertIn("qlink_panel", app.canvas.raised)
+
+    def test_favorites_and_qlink_share_column(self):
+        app = self._panel_app(qlink="bank")
+        app.qlink_values = [{"index": 4 + i, "target": "T%d" % i, "value": "v%d" % i, "position": 10}
+                            for i in range(4)]
+        m.App._draw_qlink_panel(app)
+        texts = [kw.get("text", "") for kind, a, kw in app.canvas.items if kind == "text"]
+        self.assertIn("FAVORITES", texts)
+        self.assertIn("Q-LINK", texts)
+        self.assertEqual(len(app._qlink_hits), 4)
+        self.assertEqual(len(app._fav_hits), 3)
+        # the Q-Link card starts below the Favorites card
+        self.assertGreater(app._qlink_hits[0]["y0"], app._fav_hits[-1]["y1"])
+
+    def test_favorites_hidden_when_panel_off(self):
+        app = self._panel_app(qlink="off")
+        app.favorites_panel = False
+        m.App._draw_qlink_panel(app)
+        self.assertEqual(app._fav_hits, [])
+        self.assertEqual(app.canvas.items, [])
+
+    def test_shift_button_draw_and_press(self):
+        app = self._model_app()
+        app.canvas = self.FakeCanvas()
+        app._scale = 1.0
+        app._px = lambda x, y: (x, y)
+        app._canvas_fit_text = lambda text, font, max_width: text
+        app.shift_buttons = True
+        m.App._draw_shift_buttons(app)
+        self.assertGreater(len(app._shift_hits), 10)
+        texts = [kw.get("text", "") for kind, a, kw in app.canvas.items if kind == "text"]
+        self.assertIn("REDO", texts)
+        self.assertIn("shift_btns", app.canvas.deleted)
+        self.assertTrue(all(kw.get("tags") == ("shift_btns",) for _k, _a, kw in app.canvas.items))
+        app.shift_buttons = False
+        m.App._draw_shift_buttons(app)
+        self.assertEqual(app._shift_hits, [])
+        self.assertEqual(app.canvas.items, [])
+        # _fav_press runs the favorite's action
+        app.favorites = [{"type": "shift", "name": "UNDO"}]
+        ran = []
+        app.tap_shift_button = lambda name, hold=60: ran.append(("shift", name))
+        app.tap_button = lambda name, hold=60: ran.append(("button", name))
+        status = []
+        app.set_status = lambda msg, **kw: status.append(msg)
+        m.App._fav_press(app, {"index": 0})
+        self.assertEqual(ran, [("shift", "UNDO")])
+        self.assertIn("REDO", status[-1])
+        app.favorites = [{"type": "button", "name": "UNDO"}]
+        m.App._fav_press(app, {"index": 0})
+        self.assertEqual(ran[-1], ("button", "UNDO"))
+
+    def test_shift_hotspots_device_layout(self):
+        app = DummyApp()
+        app.model = "live3"
+        with open(os.path.join(m.DEVICES_DIR, "live3", "layout.json"), encoding="utf-8") as f:
+            import json as _json
+            lay = _json.load(f)
+        app.button_defs = []
+        for b in lay["buttons"]:
+            app.button_defs.append({"name": b["name"], "label": b.get("label"), "sub": b.get("sub"),
+                                    "x": b["rect"][0], "y": b["rect"][1], "w": b["rect"][2],
+                                    "h": b["rect"][3], "sub_pos": b.get("sub_pos", "cap"),
+                                    "latch_default": False})
+        spots = m.App._shift_hotspots(app)
+        self.assertEqual(len(spots), sum(1 for b in lay["buttons"] if b.get("sub")))
+        for b, (x, y, w, h) in spots:
+            self.assertGreater(w, 0)
+            self.assertGreater(h, 0)
 
 
 class QLinkPanelTests(unittest.TestCase):

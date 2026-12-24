@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Clickable Shift buttons (optional):** the red Shift function printed under (or on) each
+  panel button is now a clickable button of its own: one click sends Shift + that button
+  (SHIFT down, button tap, SHIFT up - no need to hold SHIFT first; if SHIFT is latched it
+  just taps the button). Settings > "Panel buttons & Favorites" toggles it (config
+  `shift_buttons`, default on). Right-click a Shift pill adds/removes it in Favorites.
+- **Favorites side panel + editor:** quick-action tiles in the side column (button or Shift
+  action; click = run, right-click = remove). First run seeds the recommended actions
+  (UNDO, REDO, SAVE, PREFS, GRID, TAP TEMPO, ERASE, MENU, PAD MUTE, PAD MIX, XYFX,
+  AUTOMATION, LOOPER, Q-LINK EDIT, MIDI CTRL, DELETE, LATCH, ON/OFF); stored in
+  favorites.json. The column shows the first 6 tiles when the Q-Link panel/crossfader share
+  it (16 when alone) plus "+N more". New **Favorites** toolbar button / Settings > Edit
+  Favorites opens the editor: add any panel button or Shift function, Add recommended,
+  remove, reorder (Up/Down), Run and Clear all (config `favorites_panel`).
+- **Fix:** a pad-colour burst (more than 24 updates faster than the 45 ms hold) raised
+  `TypeError: sequence index must be integer, not 'slice'`: `del q[1:-1]` on a
+  `collections.deque` (deques do not support slice deletion). `_queue_pad_color` now
+  rebuilds the queue keeping the first pending flash and the latest state.
 - **Direct engine audio tap (all 16 pairs, Out 1/2..31/32):** a new armv7 LD_PRELOAD library
   (`mvc_audiotap.so`, `tools/audiotap/mvc_audiotap.c`) is prepended to the MPC app's
   `LD_PRELOAD` by the add-in loader. It hooks `snd_pcm_writei` and copies the engine's
