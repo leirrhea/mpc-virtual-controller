@@ -2788,33 +2788,48 @@ class UsbCaptureBridge:
                         else:
                             bps_b = bps // 8
                             raw = ctypes.string_at(data.value, nf.value * nch * bps_b)
-                            if is_float and bps_b == 4:
-                                a = array.array("f")
-                                a.frombytes(raw)
-                                app = pend.append
-                                for i in range(0, len(a), nch):
-                                    l = a[i]
-                                    r = a[i + 1] if nch > 1 else l
-                                    if l != l: l = 0.0
-                                    if r != r: r = 0.0
-                                    l = 1.0 if l > 1.0 else (-1.0 if l < -1.0 else l)
-                                    r = 1.0 if r > 1.0 else (-1.0 if r < -1.0 else r)
-                                    app(int(l * 32767.0)); app(int(r * 32767.0))
-                            elif bps_b == 2:
-                                a = array.array("h")
-                                a.frombytes(raw)
-                                if nch == 2:
-                                    pend.extend(a)
+                            try:
+                                # Convert only ch0/ch1 with C-level array slicing: the old
+                                # per-sample Python loop over all nch channels held the GIL
+                                # on every ~10 ms device packet (stalling sender/player).
+                                if is_float and bps_b == 4:
+                                    a = array.array("f")
+                                    a.frombytes(raw)
+                                    lf = a[0::nch]
+                                    rf = a[1::nch] if nch > 1 else lf
+                                    try:
+                                        lh = array.array("h", [32767 if v > 1.0 else (-32768 if v < -1.0 else int(v * 32767.0)) for v in lf])
+                                        rh = lh if rf is lf else array.array("h", [32767 if v > 1.0 else (-32768 if v < -1.0 else int(v * 32767.0)) for v in rf])
+                                    except (ValueError, OverflowError):     # NaN etc.
+                                        def f2h(v):
+                                            if v != v:
+                                                return 0
+                                            return 32767 if v > 1.0 else (-32768 if v < -1.0 else int(v * 32767.0))
+                                        lh = array.array("h", [f2h(v) for v in lf])
+                                        rh = lh if rf is lf else array.array("h", [f2h(v) for v in rf])
+                                elif bps_b == 2:
+                                    a = array.array("h")
+                                    a.frombytes(raw)
+                                    if nch == 2:
+                                        pend.extend(a)
+                                        lh = rh = None
+                                    else:
+                                        lh = a[0::nch]
+                                        rh = a[1::nch] if nch > 1 else lh
+                                elif bps_b == 4:
+                                    a = array.array("i")
+                                    a.frombytes(raw)
+                                    lh = array.array("h", [v >> 16 for v in a[0::nch]])
+                                    rh = lh if nch < 2 else array.array("h", [v >> 16 for v in a[1::nch]])
                                 else:
-                                    app = pend.append
-                                    for i in range(0, len(a), nch):
-                                        app(a[i]); app(a[i + 1] if nch > 1 else a[i])
-                            elif bps_b == 4:
-                                a = array.array("i")
-                                a.frombytes(raw)
-                                app = pend.append
-                                for i in range(0, len(a), nch):
-                                    app(a[i] >> 16); app((a[i + 1] if nch > 1 else a[i]) >> 16)
+                                    lh = rh = None
+                                if lh is not None:
+                                    h = array.array("h", bytes(len(lh) * 4))
+                                    h[0::2] = lh
+                                    h[1::2] = rh
+                                    pend.extend(h)
+                            except Exception:
+                                pass
                         got += nf.value
                     mi_._com_call(cap, 4, ctypes.c_long, [wintypes.UINT], nf.value)
                 while len(pend) >= 256:                    # one 128-frame engine block
@@ -2823,12 +2838,7 @@ class UsbCaptureBridge:
                     out = array.array("h", bytes(128 * 32 * 2))
                     out[0::32] = blk[0::2]
                     out[1::32] = blk[1::2]
-                    pk = 0.0
-                    for v in blk:
-                        av = v if v >= 0 else -v
-                        if av > pk:
-                            pk = av
-                    self.peak = pk / 32768.0
+                    self.peak = max(max(blk), -min(blk)) / 32768.0
                     if self.share:
                         try:
                             self.publisher.publish(32, 128, rate, out.tobytes())
