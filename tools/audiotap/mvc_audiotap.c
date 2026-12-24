@@ -30,6 +30,7 @@
 #include <pthread.h>
 #include <dlfcn.h>
 #include <sys/socket.h>
+#include <sys/mman.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
@@ -61,7 +62,112 @@ static uint32_t g_seq = 0;
 static pthread_mutex_t g_cli_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_clients[MAX_CLIENTS];
 
+static void logmsg(const char *fmt, ...);
+
 static int (*real_writei)(void *pcm, const void *buf, unsigned long frames) = NULL;
+
+/* -------- virtual inputs: computer -> MPC input pairs 3/4, 5/6, 7/8 --------
+ * Second TCP port (9106) receives "MVI1" packets: u8 nch=6, u8 flags, u16 frames,
+ * u32 seq, u32 rate, int16 interleaved [L34,R34,L56,R56,L78,R78] * frames.
+ * The engine's MpcJuceFilter::processBlock vtable slot is patched: before the
+ * original runs we copy the latest block into the 32-channel IO buffer channels
+ * 2..7 (MPC inputs 3/4, 5/6, 7/8; inputs 1/2 are the hardware codec capture). */
+#define IN_PORT 9106
+static pthread_mutex_t g_in_lock = PTHREAD_MUTEX_INITIALIZER;
+static int16_t g_in_data[6 * MAX_FRAMES];
+static int g_in_frames = 0;
+static uint32_t g_in_seq = 0, g_in_used = 0;
+static void (*g_orig_pb)(void *, void *, void *) = NULL;
+
+static void *in_io_thread(void *arg) {
+    (void)arg;
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(IN_PORT);
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    if (s < 0 || bind(s, (struct sockaddr *)&sa, sizeof sa) < 0 || listen(s, 2) < 0) {
+        logmsg("in listen failed: %s", strerror(errno));
+        return NULL;
+    }
+    logmsg("in listening on 127.0.0.1:%d", IN_PORT);
+    unsigned char hdr[16];
+    static int16_t buf[6 * MAX_FRAMES];
+    for (;;) {
+        int c = accept(s, NULL, NULL);
+        if (c < 0) { usleep(200000); continue; }
+        logmsg("in client connected");
+        for (;;) {
+            ssize_t got = 0;
+            while (got < 16) { ssize_t n = recv(c, hdr + got, 16 - got, 0); if (n <= 0) break; got += n; }
+            if (got < 16) break;
+            if (memcmp(hdr, "MVI1", 4) != 0) break;
+            unsigned nch = hdr[4];
+            uint16_t fr; memcpy(&fr, hdr + 6, 2);
+            if (nch != 6 || fr < 1 || fr > MAX_FRAMES) break;
+            size_t plen = (size_t)nch * fr * 2;
+            got = 0;
+            while (got < (ssize_t)plen) { ssize_t n = recv(c, (unsigned char *)buf + got, (ssize_t)plen - got, 0); if (n <= 0) break; got += n; }
+            if (got < (ssize_t)plen) break;
+            pthread_mutex_lock(&g_in_lock);
+            memcpy(g_in_data, buf, plen);
+            g_in_frames = fr;
+            g_in_seq++;
+            pthread_mutex_unlock(&g_in_lock);
+        }
+        close(c);
+        logmsg("in client closed");
+    }
+    return NULL;
+}
+
+static void mvc_process_block(void *self, void *buf, void *midi) {
+    if (buf) {
+        uint32_t seq = __atomic_load_n(&g_in_seq, __ATOMIC_RELAXED);
+        if (seq != g_in_used) {
+            int16_t tmp[6 * MAX_FRAMES];
+            int fr = 0;
+            pthread_mutex_lock(&g_in_lock);
+            if (g_in_seq != g_in_used) {
+                fr = g_in_frames;
+                memcpy(tmp, g_in_data, (size_t)6 * fr * 2);
+                g_in_used = g_in_seq;
+            }
+            pthread_mutex_unlock(&g_in_lock);
+            int nc = *(int *)buf;
+            int ns = *(int *)((char *)buf + 4);
+            float **chans = *(float ***)((char *)buf + 0xc);
+            if (fr > 0 && chans && nc >= 8 && ns > 0) {
+                int n = fr < ns ? fr : ns;
+                if (n > MAX_FRAMES) n = MAX_FRAMES;
+                for (int c = 0; c < 6; c++)
+                    for (int i = 0; i < n; i++)
+                        chans[c + 2][i] = (float)tmp[i * 6 + c] / 32768.0f;
+            }
+        }
+    }
+    if (g_orig_pb) g_orig_pb(self, buf, midi);
+}
+
+static void patch_process_block(uint32_t impl) {
+    uint32_t mjc = *(volatile uint32_t *)(uintptr_t)(impl + 0x20);
+    if (!mjc) return;
+    uint32_t vptr = *(volatile uint32_t *)(uintptr_t)mjc;
+    if (vptr != g_base + 0x6f872d4u) { logmsg("vtable mismatch 0x%x", vptr); return; }
+    uintptr_t slot = (uintptr_t)vptr + 0x1c;
+    uintptr_t page = slot & ~(uintptr_t)0xfff;
+    if (mprotect((void *)page, 4096, PROT_READ | PROT_WRITE) != 0) {
+        logmsg("mprotect failed: %s", strerror(errno));
+        return;
+    }
+    g_orig_pb = (void (*)(void *, void *, void *))(uintptr_t)(*(volatile uint32_t *)slot);
+    *(volatile uint32_t *)slot = (uint32_t)(uintptr_t)&mvc_process_block;
+    mprotect((void *)page, 4096, PROT_READ);
+    logmsg("processBlock patched orig=0x%x", (unsigned)(uintptr_t)g_orig_pb);
+}
 static pthread_once_t g_writei_once = PTHREAD_ONCE_INIT;
 
 static void logmsg(const char *fmt, ...) {
@@ -116,6 +222,7 @@ static void *find_impl_thread(void *arg) {
                             __sync_synchronize();
                             g_ready = 1;
                             logmsg("impl found at 0x%08x", cand);
+                            patch_process_block(cand);
                             break;
                         }
                     }
@@ -287,4 +394,6 @@ __attribute__((constructor)) static void tap_init(void) {
     pthread_t t1, t2;
     if (g_ring && pthread_create(&t1, NULL, find_impl_thread, NULL) == 0) pthread_detach(t1);
     if (pthread_create(&t2, NULL, io_thread, NULL) == 0) pthread_detach(t2);
+    pthread_t t3;
+    if (pthread_create(&t3, NULL, in_io_thread, NULL) == 0) pthread_detach(t3);
 }
