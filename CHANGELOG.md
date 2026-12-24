@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Settings dialog: USB audio, USB desktop input, screen fps cap (and tidier cards):**
+  the Audio card's **MPC audio source** dropdown now offers **USB audio (MPC USB Audio
+  capture)** (`audio_source: "usb"`, previously config-only) next to Auto / direct tap
+  (SSH) / Link Audio (LAN) / Remote Screen audio; the MPC inputs card has **Send Desktop
+  audio over USB (MPC USB Audio → MPC inputs 1/2)** (`input_usb_device: "MPC USB Audio"`
+  vs Wi-Fi/SSH) and Live screen has a **Screen fps cap** field (0–60, 0 = mode default;
+  `screen_fps`, applied on Save through the new `set_screen_fps()`, which restarts the
+  add-in stream only when the value changed). The Virtual ASIO driver moved into its own
+  card, help texts name the actual routes, and the MPC-inputs footer hint no longer clips.
 - **Footer shows audio sample rate, buffer size and screen fps:** the status bar now has
   a muted info label left of the audio badge: `44100 Hz · buffer 128 · screen 12 fps`
   (rate/buffer from the ASIO helper's READY line via the player status, fps from

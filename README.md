@@ -135,7 +135,12 @@ Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader 
   waveOut device falls back to the default). ASIO output uses the bundled
   `asio_out.exe` helper and plays the stereo stream on the first two output
   channels of the selected driver; ASIO setup errors appear in the Audio card and
-  the status bar. The bottom status bar shows
+  the status bar. The **MPC audio source** dropdown also offers **USB audio (MPC USB Audio
+  capture)** (`"audio_source": "usb"`), which plays MPC Out 1/2 from the MPC USB Audio
+  capture device instead of the SSH tap or Link Audio, and Settings > MPC inputs has
+  **Send Desktop audio over USB (MPC USB Audio → MPC inputs 1/2)** (`"input_usb_device":
+  "MPC USB Audio"`, no Wi-Fi/SSH audio; the Windows default output stays the normal
+  speakers). The bottom status bar shows
   `audio: playing`, `audio: no Link Audio peers`, or `audio: device error`.
   **Sound in OBS/browser:** the `/obs` page plays the same stream through Web Audio.
   On the MPC enable **MPC LINK AUDIO**; the app bundles the separate GPL
@@ -199,7 +204,9 @@ Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader 
   restart MPC to unlock the extra rate; the MPC sustains about 30 fps at 640x400,
   while full 1280x800 tops out around 8-9 fps regardless). On a test MPC One+,
   screen-change latency in the app was ~0.3 s in Fast 30 fps mode versus ~0.7 s at
-  full resolution. Saved as `screen_fast` in config.json. Diagnostics shows the
+  full resolution. Saved as `screen_fast` in config.json. A **Screen fps cap** field in the
+  same card (saved as `screen_fps`, 0 = mode default 30/8, 1–60; applied on Save) caps the
+  fps requested from the add-in — `12` cuts MPC CPU load while its UI animates. Diagnostics shows the
   add-in's effective cap when its `/info` reports `max_fps` and warns when it is
   below 30. See [Raising the add-in stream cap](#raising-the-add-in-stream-cap) for
   the one-time MPC config edit and what happens after an add-in update.

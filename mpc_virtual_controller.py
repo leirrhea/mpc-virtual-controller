@@ -7886,6 +7886,33 @@ class App:
         self._sync_big_screen_button()
         self.set_status("Live screen: %s" % ("fast 640x400" if enabled else "full 1280x800"))
 
+    def set_screen_fps(self, cap):
+        """Cap the fps requested from the add-in /stream (0 = mode default: 30 fast / 8 full).
+
+        Saves screen_fps to config.json and restarts the add-in stream immediately when it
+        changed. Remote Screen ignores the cap (the MPC's own sharing decides the rate).
+        """
+        try:
+            cap = int(round(float(cap)))
+        except (TypeError, ValueError):
+            return
+        cap = max(0, min(60, cap))
+        old = int(getattr(self, "screen_fps", 0) or 0)
+        self.screen_fps = cap
+        c = load_config()
+        c["screen_fps"] = cap
+        save_config(c)
+        if cap == old:
+            return
+        if getattr(self, "rs", None) is not None:
+            self.set_status("Screen fps cap: %s (add-in stream only; Remote Screen is active)"
+                            % ("default" if cap == 0 else "%d fps" % cap))
+            return
+        self._screen_gen = getattr(self, "_screen_gen", 0) + 1
+        self._set_screen_notice("Switching screen stream...", "", error=False)
+        self._close_screen_stream()
+        self.set_status("Screen fps cap: %s" % ("default" if cap == 0 else "%d fps" % cap))
+
     def _screen_loop(self):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         reported = False
@@ -10470,7 +10497,8 @@ class App:
             child.destroy()
         cfg = load_config()
         self._dialog_header(w, "Application", "Settings",
-                            "Connection, audio, panel skin, and click-trail layers. Changes are saved in config.json.")
+                            "Connection, audio, MPC inputs, live screen, panel and click-trail options. "
+                            "Changes are saved in config.json.")
         footer = tk.Frame(w, bg=BG)
         footer.pack(side=tk.BOTTOM, fill=tk.X, padx=18, pady=(8, 14))
         content = ScrollFrame(w, bg=BG)
@@ -10520,90 +10548,66 @@ class App:
                                   font=("Segoe UI", 9))
             return omx
 
-        src_labels = ["Auto (direct tap if available)", "MPC outputs (direct tap)",
-                      "Link Audio (MPC Main)"]
-        src_vals = {src_labels[0]: "auto", src_labels[1]: "tap", src_labels[2]: "link"}
+        src_labels = ["Auto (direct tap if available)", "MPC outputs (direct tap, SSH)",
+                      "Link Audio (MPC Main, LAN)", "USB audio (MPC USB Audio capture)"]
+        src_vals = {src_labels[0]: "auto", src_labels[1]: "tap", src_labels[2]: "link",
+                    src_labels[3]: "usb"}
         if getattr(self, "rs_audio", None) is not None:
             src_labels.append("Remote Screen audio (screen sharing)")
             src_vals[src_labels[-1]] = "rscreen"
-        if True:
-            cur_src = getattr(self, "audio_source_pref", "auto") or "auto"
-            cur_src_label = next((l for l in src_labels if src_vals[l] == cur_src), src_labels[0])
-            src_var = tk.StringVar(value=cur_src_label)
+        cur_src = getattr(self, "audio_source_pref", "auto") or "auto"
+        cur_src_label = next((l for l in src_labels if src_vals[l] == cur_src), src_labels[0])
+        src_var = tk.StringVar(value=cur_src_label)
 
-            def src_selected(label):
-                val = src_vals.get(label, "auto")
-                self._apply_audio_source_pref(val)
-                c = load_config()
-                c["audio_source"] = val
-                save_config(c)
-                self.set_status("MPC audio source: %s" % label)
-                audio_status_var.set(self._audio_status_text())
+        def src_selected(label):
+            val = src_vals.get(label, "auto")
+            self._apply_audio_source_pref(val)
+            c = load_config()
+            c["audio_source"] = val
+            save_config(c)
+            self.set_status("MPC audio source: %s" % label)
+            audio_status_var.set(self._audio_status_text())
 
-            tk.Label(body, text="MPC audio source", bg=CARD_BG, fg=FG,
-                     font=("Segoe UI", 9)).pack(anchor="w", pady=(8, 0))
-            _audio_option(body, src_var, src_labels, src_selected).pack(fill=tk.X, pady=(6, 4))
-
-            pair_labels = [lbl for _v, lbl in TAP_PAIR_LABELS]
-            pair_vals = {lbl: val for val, lbl in TAP_PAIR_LABELS}
-            cur_pair = getattr(self, "tap_pair", "all") or "all"
-            cur_pair_label = next((lbl for lbl, v in pair_vals.items() if v == cur_pair), pair_labels[0])
-            pair_var = tk.StringVar(value=cur_pair_label)
-
-            def pair_selected(label):
-                val = pair_vals.get(label, "all")
-                self.tap_pair = val
-                ta = getattr(self, "tap_audio", None)
-                if ta is not None:
-                    try:
-                        ta.set_pair(val)
-                    except Exception:
-                        pass
-                c = load_config()
-                c["tap_pair"] = val
-                save_config(c)
-                self.set_status("MPC output pair (direct tap): %s" % label)
-                audio_status_var.set(self._audio_status_text())
-
-            tk.Label(body, text="MPC output pair (direct engine tap)", bg=CARD_BG, fg=FG,
-                     font=("Segoe UI", 9)).pack(anchor="w", pady=(8, 0))
-            _audio_option(body, pair_var, pair_labels, pair_selected).pack(fill=tk.X, pady=(6, 4))
-            tk.Label(body, text="Direct tap reads all 32 engine output channels Out 1/2..31/32 from the "
-                                "MPC-side mvc_audiotap.so (loaded by the add-in loader). Mix all averages "
-                                "the sixteen stereo pairs.",
-                     bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
-                     font=("Segoe UI", 8)).pack(anchor="w")
-
-        # ---- Virtual ASIO driver (DAWs can record all 16 output pairs while the app is connected)
-        def asio_status_text():
-            inst = virtual_asio_installed()
-            if inst:
-                return ("MPC Virtual ASIO is registered: 32 inputs = Out 1/2..31/32, 44.1 kHz. "
-                        "Pick \"MPC Virtual ASIO\" as the ASIO driver in your DAW while this app is running.")
-            if not virtual_asio_dll_path():
-                return "MPC Virtual ASIO driver (mpc_virtual_asio.dll) is not bundled with this build."
-            return ("MPC Virtual ASIO is not registered yet: register it to record all 16 MPC output "
-                    "pairs as 32 ASIO inputs in a DAW while the app is running.")
-
-        asio_var = tk.StringVar(value=asio_status_text())
-
-        def asio_register():
-            ok, msg = register_virtual_asio(elevate=True)
-            asio_var.set(("MPC Virtual ASIO: %s" % msg) if ok else ("MPC Virtual ASIO error: %s" % msg))
-            self.set_status("MPC Virtual ASIO: %s" % msg)
-
-        tk.Label(body, textvariable=asio_var, bg=CARD_BG, fg=FG, anchor="w", justify=tk.LEFT,
-                 wraplength=560, font=("Segoe UI", 9)).pack(anchor="w", pady=(10, 4))
-        RoundButton(body, "Register ASIO driver", asio_register, bg=CARD_BG, width=170,
-                    height=28).pack(anchor="w")
-        tk.Label(body, text="Registers %LOCALAPPDATA%\\MPC Virtual Controller\\mpc_virtual_asio.dll; "
-                            "asks for administrator rights once for the machine-wide ASIO entry. "
-                            "Keep this app running with the MPC connected while the DAW records.",
+        tk.Label(body, text="MPC audio source", bg=CARD_BG, fg=FG,
+                 font=("Segoe UI", 9)).pack(anchor="w", pady=(10, 0))
+        _audio_option(body, src_var, src_labels, src_selected).pack(fill=tk.X, pady=(6, 4))
+        tk.Label(body, text="USB audio reads MPC Out 1/2 from the MPC USB Audio capture device (no Wi-Fi audio). "
+                            "Direct tap and Link Audio use SSH or the LAN; Auto picks the direct tap when available.",
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
-                 font=("Segoe UI", 8)).pack(anchor="w", pady=(2, 0))
+                 font=("Segoe UI", 8)).pack(anchor="w")
+
+        pair_labels = [lbl for _v, lbl in TAP_PAIR_LABELS]
+        pair_vals = {lbl: val for val, lbl in TAP_PAIR_LABELS}
+        cur_pair = getattr(self, "tap_pair", "all") or "all"
+        cur_pair_label = next((lbl for lbl, v in pair_vals.items() if v == cur_pair), pair_labels[0])
+        pair_var = tk.StringVar(value=cur_pair_label)
+
+        def pair_selected(label):
+            val = pair_vals.get(label, "all")
+            self.tap_pair = val
+            ta = getattr(self, "tap_audio", None)
+            if ta is not None:
+                try:
+                    ta.set_pair(val)
+                except Exception:
+                    pass
+            c = load_config()
+            c["tap_pair"] = val
+            save_config(c)
+            self.set_status("MPC output pair (direct tap): %s" % label)
+            audio_status_var.set(self._audio_status_text())
+
+        tk.Label(body, text="MPC output pair (direct engine tap)", bg=CARD_BG, fg=FG,
+                 font=("Segoe UI", 9)).pack(anchor="w", pady=(8, 0))
+        _audio_option(body, pair_var, pair_labels, pair_selected).pack(fill=tk.X, pady=(6, 4))
+        tk.Label(body, text="Direct tap reads all 32 engine output channels Out 1/2..31/32 from the "
+                            "MPC-side mvc_audiotap.so (loaded by the add-in loader). Mix all averages "
+                            "the sixteen stereo pairs.",
+                 bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
+                 font=("Segoe UI", 8)).pack(anchor="w")
 
         tk.Label(body, text="Output device", bg=CARD_BG, fg=FG,
-                 font=("Segoe UI", 9)).pack(anchor="w", pady=(8, 0))
+                 font=("Segoe UI", 9)).pack(anchor="w", pady=(10, 0))
         default_label = "Windows default output"
         devices = list_waveout_devices()
         asio_devices = [name for name, _clsid in list_asio_devices() if name != VIRTUAL_ASIO_NAME]
@@ -10663,7 +10667,8 @@ class App:
                  justify=tk.LEFT, wraplength=560, font=("Segoe UI", 8)).pack(anchor="w", pady=(4, 2))
         tk.Label(body, text="Windows waveOut or installed ASIO driver on this PC. Default follows the Windows "
                             "default output; a disconnected waveOut device falls back to it; ASIO errors are shown "
-                            "above. Sources: the direct engine tap (Out 1/2..7/8 over SSH) or MPC LINK AUDIO.",
+                            "above. The source is chosen under MPC audio source (USB audio, SSH direct tap, "
+                            "Link Audio on the LAN or Remote Screen audio).",
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                  font=("Segoe UI", 8)).pack(anchor="w")
         tk.Label(body, text="Audio delay to match video (ms)", bg=CARD_BG, fg=FG,
@@ -10724,6 +10729,38 @@ class App:
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                  font=("Segoe UI", 8)).pack(anchor="w")
 
+        # ---- Virtual ASIO driver (DAWs can record all 16 output pairs while the app is connected)
+        card, body = _ui_card(cards_parent, "MPC Virtual ASIO driver", {"fill": "x", "padx": 18, "pady": (0, 10)})
+
+        def asio_status_text():
+            inst = virtual_asio_installed()
+            if inst:
+                return ("MPC Virtual ASIO is registered: 32 inputs = Out 1/2..31/32, 44.1 kHz. "
+                        "Pick \"MPC Virtual ASIO\" as the ASIO driver in your DAW while this app is running.")
+            if not virtual_asio_dll_path():
+                return "MPC Virtual ASIO driver (mpc_virtual_asio.dll) is not bundled with this build."
+            return ("MPC Virtual ASIO is not registered yet: register it to record all 16 MPC output "
+                    "pairs as 32 ASIO inputs in a DAW while the app is running.")
+
+        asio_var = tk.StringVar(value=asio_status_text())
+
+        def asio_register():
+            ok, msg = register_virtual_asio(elevate=True)
+            asio_var.set(("MPC Virtual ASIO: %s" % msg) if ok else ("MPC Virtual ASIO error: %s" % msg))
+            self.set_status("MPC Virtual ASIO: %s" % msg)
+
+        tk.Label(body, textvariable=asio_var, bg=CARD_BG, fg=FG, anchor="w", justify=tk.LEFT,
+                 wraplength=560, font=("Segoe UI", 9)).pack(anchor="w", pady=(0, 4))
+        RoundButton(body, "Register ASIO driver", asio_register, bg=CARD_BG, width=170,
+                    height=28).pack(anchor="w")
+        tk.Label(body, text="Registers %LOCALAPPDATA%\\MPC Virtual Controller\\mpc_virtual_asio.dll; "
+                            "asks for administrator rights once for the machine-wide ASIO entry. "
+                            "Keep this app running with the MPC connected while the DAW records. "
+                            "The driver is fed from the SSH/LAN engine tap (all 32 channels), or from USB "
+                            "audio (MPC Out 1/2 only) when usb_capture_publish is enabled in config.json.",
+                 bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
+                 font=("Segoe UI", 8)).pack(anchor="w", pady=(2, 0))
+
         # ---- MPC inputs card (computer -> MPC input 3/4, 5/6, 7/8)
         card, body = _ui_card(cards_parent, "MPC inputs  (computer \u2192 MPC)", {"fill": "x", "padx": 18, "pady": (0, 10)})
         ins = getattr(self, "input_sender", None)
@@ -10778,6 +10815,25 @@ class App:
             tk.Label(body, text="Captures the Windows default playback device. When the Output device above is an "
                                 "ASIO driver (e.g. Focusrite USB ASIO), the MPC audio this app plays through ASIO is "
                                 "mixed in too, because WASAPI loopback cannot hear ASIO output.",
+                     bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
+                     font=("Segoe UI", 8)).pack(anchor="w")
+
+            usb_send_var = tk.BooleanVar(value=bool(str(cfg.get("input_usb_device", "") or "").strip()))
+
+            def in_usb_toggle():
+                on = bool(usb_send_var.get())
+                dev = "MPC USB Audio" if on else ""
+                ins.configure(usb_device=dev)
+                _save_in(input_usb_device=dev)
+                self.set_status("MPC inputs: %s" % ("desktop over USB (MPC inputs 1/2)" if on
+                                                    else "Wi-Fi/SSH stream (inputs 3/4, 5/6, 7/8)"))
+
+            RoundCheck(body, "Send Desktop audio over USB (MPC USB Audio \u2192 MPC inputs 1/2)", usb_send_var,
+                       in_usb_toggle, bg=CARD_BG).pack(anchor="w", pady=(8, 0))
+            tk.Label(body, text="Plays the desktop loopback through the MPC USB Audio playback device into the MPC's "
+                                "inputs 1/2 instead of the Wi-Fi/SSH stream; the Windows default output stays the "
+                                "normal speakers. In USB mode only Desktop audio is sent (Input 3/4 and 7/8 need "
+                                "Wi-Fi/SSH). Takes effect immediately.",
                      bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                      font=("Segoe UI", 8)).pack(anchor="w")
 
@@ -10837,8 +10893,7 @@ class App:
 
             RoundButton(rec_row, "\u25cf Record what is sent", in_rec_toggle, accent=True, bg=CARD_BG,
                         width=180, height=28).pack(side=tk.LEFT)
-            tk.Label(rec_row, text="  3/4, 5/6, 7/8 = the 3 enabled sources; MPC sees them as inputs 3/4, 5/6, 7/8 "
-                                   "(1/2 stay the hardware capture).",
+            tk.Label(rec_row, text="  MPC inputs 3/4, 5/6, 7/8 (USB mode: desktop \u2192 1/2)",
                      bg=CARD_BG, fg=MUTED, font=("Segoe UI", 8), anchor="w").pack(side=tk.LEFT, padx=(8, 0))
 
         # ---- Live screen card
@@ -10867,9 +10922,10 @@ class App:
                             "remembered).",
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                  font=("Segoe UI", 8)).pack(anchor="w")
+        screen_fps_var = tk.StringVar(value=str(int(getattr(self, "screen_fps", 0) or 0)))
         if using_rs:
-            tk.Label(body, text="Currently using Remote Screen. The Fast screen option applies to the add-in "
-                                "screen stream only.",
+            tk.Label(body, text="Currently using Remote Screen. The Fast screen and Screen fps cap options apply to "
+                                "the add-in screen stream only.",
                      bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                      font=("Segoe UI", 8)).pack(anchor="w", pady=(6, 0))
         else:
@@ -10880,8 +10936,20 @@ class App:
 
             RoundCheck(body, "Fast screen (640x400, lower latency)", screen_fast_var,
                        screen_fast_changed, bg=CARD_BG).pack(anchor="w", pady=(6, 2))
-            tk.Label(body, text="Streams half-resolution frames (640x400 at up to 30 fps) instead of full 1280x800, "
-                                "cutting MPC PNG time and network traffic. Takes effect immediately.",
+            tk.Label(body, text="Streams half-resolution frames (640x400, default 30 fps) instead of full 1280x800 "
+                                "(8 fps), cutting MPC PNG time and network traffic. Takes effect immediately.",
+                     bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
+                     font=("Segoe UI", 8)).pack(anchor="w")
+            fps_row = tk.Frame(body, bg=CARD_BG)
+            fps_row.pack(anchor="w", pady=(8, 2))
+            tk.Label(fps_row, text="Screen fps cap", bg=CARD_BG, fg=FG,
+                     font=("Segoe UI", 9)).pack(side=tk.LEFT)
+            fps_entry = _ui_entry(fps_row, screen_fps_var, width=5)
+            fps_entry.pack(side=tk.LEFT, padx=(8, 0), ipady=2)
+            tk.Label(fps_row, text="0 = default (30 fast / 8 full), 1-60", bg=CARD_BG, fg=MUTED,
+                     font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=(8, 0))
+            tk.Label(body, text="Caps the fps asked from the add-in /stream; lower values cut MPC CPU load "
+                                "(12 works well). Applied when you press Save; Fast screen still picks the resolution.",
                      bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                      font=("Segoe UI", 8)).pack(anchor="w")
 
@@ -11136,6 +11204,15 @@ class App:
                 messagebox.showerror(APP_NAME, "Audio delay must be between 0 and %d ms." % AUDIO_DELAY_MAX_MS,
                                      parent=w)
                 return
+            try:
+                fps_cap = int(round(float(screen_fps_var.get().strip() or "0")))
+            except ValueError:
+                messagebox.showerror(APP_NAME, "Screen fps cap must be a whole number (0-60).", parent=w)
+                return
+            if fps_cap < 0 or fps_cap > 60:
+                messagebox.showerror(APP_NAME, "Screen fps cap must be between 0 and 60.", parent=w)
+                return
+            self.set_screen_fps(fps_cap)
             self.audio_delay_ms = audio_delay
             try:
                 self.audio_player.set_delay_ms(audio_delay)

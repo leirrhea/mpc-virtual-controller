@@ -583,6 +583,16 @@ class DiscoveryAndAddinTests(unittest.TestCase):
         app.screen_fast = True
         self.assertEqual(m.App._screen_stream_params(app), (1, 30))
 
+    def test_screen_stream_params_fps_cap(self):
+        app = DummyApp()
+        app.screen_fast = True
+        app.screen_fps = 12
+        self.assertEqual(m.App._screen_stream_params(app), (1, 12))
+        app.screen_fast = False
+        self.assertEqual(m.App._screen_stream_params(app), (0 if m.HAVE_PIL else 1, 12))
+        app.screen_fps = 0
+        self.assertEqual(m.App._screen_stream_params(app), (0 if m.HAVE_PIL else 1, 8))
+
     def test_screen_cap_warning(self):
         warn, text = m.screen_cap_warning({"max_fps": 10})
         self.assertTrue(warn)
@@ -1853,6 +1863,63 @@ class DeviceToolbarTests(unittest.TestCase):
         self.assertFalse(app.screen_fast)
         save.assert_not_called()
         self.assertIn("Remote Screen", statuses[-1][0])
+
+    def test_set_screen_fps_saves_and_restarts_stream(self):
+        app = DummyApp()
+        app.rs = None
+        app.screen_fps = 30
+        app._screen_gen = 4
+        notices, closed, statuses = [], [], []
+        app._set_screen_notice = lambda title, detail="", error=False: notices.append((title, detail, error))
+        app._close_screen_stream = lambda: closed.append(True)
+        app.set_status = lambda text, error=False: statuses.append((text, error))
+        with mock.patch.object(m, "load_config", return_value={}), \
+             mock.patch.object(m, "save_config") as save:
+            m.App.set_screen_fps(app, 12)
+            # same value: config saved again, stream not restarted
+            m.App.set_screen_fps(app, 12)
+            self.assertEqual(app._screen_gen, 5)
+            self.assertEqual(len(closed), 1)
+            # out-of-range clamps to 0..60
+            m.App.set_screen_fps(app, 999)
+            m.App.set_screen_fps(app, -3)
+            m.App.set_screen_fps(app, "bad")
+        self.assertEqual(app.screen_fps, 0)
+        self.assertEqual(app._screen_gen, 7)
+        self.assertEqual(len(closed), 3)
+        self.assertEqual(len(notices), 3)
+        saved = save.call_args[0][0]
+        self.assertEqual(saved["screen_fps"], 0)
+        self.assertIn("12 fps", statuses[0][0])
+        self.assertIn("default", statuses[-1][0])
+
+    def test_set_screen_fps_remote_screen_active(self):
+        app = DummyApp()
+        app.rs = object()
+        app.screen_fps = 30
+        app._screen_gen = 0
+        closed, statuses = [], []
+        app._close_screen_stream = lambda: closed.append(True)
+        app.set_status = lambda text, error=False: statuses.append((text, error))
+        with mock.patch.object(m, "load_config", return_value={}), \
+             mock.patch.object(m, "save_config") as save:
+            m.App.set_screen_fps(app, 12)
+        self.assertEqual(app.screen_fps, 12)
+        self.assertEqual(app._screen_gen, 0)
+        self.assertEqual(closed, [])
+        save.assert_called_once()
+        self.assertIn("Remote Screen", statuses[-1][0])
+
+    def test_pick_audio_source_usb(self):
+        app = DummyApp()
+        usb, tap, link = object(), object(), object()
+        app.usb_audio = usb
+        app.tap_audio = tap
+        app.link_audio = link
+        app.rs_audio = None
+        self.assertIs(m.App._pick_audio_source(app, "usb"), usb)
+        app.usb_audio = None
+        self.assertIs(m.App._pick_audio_source(app, "usb"), link)
 
     def test_big_screen_follows_fullscreen_when_expander_hidden(self):
         app = DummyApp()
