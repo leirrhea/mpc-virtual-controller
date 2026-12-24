@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 - 2026-12-24
+
+Desktop companion for Akai MPC One / One+ / MPC Live III / Akai Force / other MPC OS 3.x units
+with a compatible button profile. Adds the optional Q-Link side panel and Project A/B crossfader
+(MPC OS 3.11 Lua helper, draggable side card and on-screen A/B widget), the in-app Remote Screen
+setting, a restart prompt when a setting needs a relaunch, and the Remote Screen ASIO audio crackle
+fix. Verified on an MPC One+ (Gen1, MPC OS 3.11.0.12); ASIO output verified on a Focusrite Scarlett 2i2.
 
 - Optional **Q-Link side panel** (Settings > Q-Link panel): Off, Current bank
   (4 Q-Links), or All 16 Q-Links as two columns of eight compact knobs (banks 1-2 left,

@@ -92,5 +92,9 @@ helper..." message. If the helper stops or the SSH journal stream drops, the app
   the helper uses the journal (`print`) and the add-in MIDI port rather than files.
 - This does not show a screenshot of the MPC's own Q-Link panel; it draws a virtual panel from
   the live Q-Link state. The real panel's pixels are not rendered when it is closed.
+- For other MIDI controllers without the app, the same Project Crossfader control is
+  available as a standalone generator/controller script (MPC OS 3.11):
+  https://github.com/leirrhea/mpc-crossfader (same `mpc.force.crossfader.Move(value / 127.0)`
+  call, verified on an MPC One+).
 - To remove the helper, delete `mvcQlinks.ini` and `mvcQlinks.lua` from the MPC's
   `MPC Documents/Devices` folder and reload scripts (or restart the MPC).

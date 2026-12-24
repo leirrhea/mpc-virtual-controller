@@ -8,11 +8,15 @@ and LEDs, while the MPC keeps running standalone.
 Unofficial companion tool; not affiliated with or endorsed by Akai Professional /
 inMusic.
 
-Current release: **1.0.2** ([v1.0.2](https://github.com/leirrhea/mpc-virtual-controller/releases/tag/v1.0.2)). See [CHANGELOG.md](CHANGELOG.md) for what changed.
+Current release: **1.1.0** ([v1.1.0](https://github.com/leirrhea/mpc-virtual-controller/releases/tag/v1.1.0)). See [CHANGELOG.md](CHANGELOG.md) for what changed.
 
 ## Screenshots
 
-Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
+Real app screenshots from v1.1.0 and v1.0.0 (MPC One+ live screen embedded in the app):
+
+![MPC Virtual Controller - Q-Link side panel and Project A/B crossfader card](screenshots/controller-qlinks.png)
+
+![MPC Virtual Controller - Q-Link Edit Crossfader 1 page moved by MIDI CC](screenshots/controller-crossfader.png)
 
 ![MPC Virtual Controller - wide Expander layout](screenshots/controller-wide.png)
 
@@ -61,7 +65,9 @@ Real app screenshots from v1.0.0 (MPC One+ live screen embedded in the app):
   Q-Link Edit > Crossfader page is also draggable in the virtual screen. Both send MIDI
   CC 20 on channel 16 through the add-in's MCP `send_midi` to the helper, which calls
   `mpc.force.crossfader.Move(value / 127)`; a double-click on the crossfader resets it to
-  the middle (64). See [docs/QLINK_PANEL.md](docs/QLINK_PANEL.md).
+  the middle (64). The same Project Crossfader control is also available as a standalone
+  generator/script for any MIDI controller (no add-in needed):
+  https://github.com/leirrhea/mpc-crossfader. See [docs/QLINK_PANEL.md](docs/QLINK_PANEL.md).
 - **First-run MPC discovery:** the first-run dialog scans the local /24 network(s)
   for MPCs (SSH open, root key login works, MPC app present) and lists what it finds;
   you can still type an address by hand.
