@@ -10,6 +10,8 @@ inMusic.
 
 Current release: **1.1.0** ([v1.1.0](https://github.com/leirrhea/mpc-virtual-controller/releases/tag/v1.1.0)). See [CHANGELOG.md](CHANGELOG.md) for what changed.
 
+**New here?** See the [User Manual](docs/USER_MANUAL.md) for setup, every Settings option, audio routing (USB / Wi-Fi / Link Audio / none) and troubleshooting.
+
 ## Screenshots
 
 Real app screenshots from v1.1.0 and v1.0.0 (MPC One+ live screen embedded in the app):

@@ -1,0 +1,373 @@
+# MPC Virtual Controller — User Manual
+
+MPC Virtual Controller is a Windows desktop remote for Akai MPC One / MPC One+ (and
+MPC Live III / Force) running MPC OS 3.x. It embeds the MPC's live touchscreen, lets you
+click the hardware buttons and drag the Q-Link knobs / data dial, mirrors pads and LEDs,
+and can carry MPC audio to your PC (and desktop audio into the MPC) over USB or Wi-Fi.
+
+Unofficial companion tool; not affiliated with or endorsed by Akai Professional / inMusic.
+Current release: **1.1.0**.
+
+---
+
+## 1. Requirements
+
+- Windows 10/11 x64 with the built-in OpenSSH client (`ssh.exe`, `scp.exe` in PATH).
+- An MPC running MPC OS 3.x with SSH access (user `root`; passwordless key auth recommended)
+  and the free **mpc-addin-remote** add-in installed and running on `127.0.0.1:6720`
+  (<https://github.com/jacob-sabella/mpc-addin-remote>).
+- Optional ASIO playback/recording: a 64-bit ASIO driver installed on the PC (e.g. an audio
+  interface driver). No driver is bundled; Windows waveOut works without one.
+- Optional MPC audio over USB: the MPC's **MPC USB Audio** device must be connected and
+  visible in Windows (see §9).
+
+The MPC keeps running standalone; no MPC desktop software or controller mode is required.
+
+---
+
+## 2. Starting the app
+
+1. Run `MPC Virtual Controller.exe` (double-click; no console window).
+2. On first start a dialog scans the local network for MPCs. Pick one from the list or type
+   the MPC address (IP or hostname). The address is saved to `config.json` next to the exe
+   and reused on later starts.
+3. The app connects over SSH, loads the add-in if needed, uploads a small helper
+   (`usbmon_reader`, used for hardware LED/pad mirroring and button capture) and starts the
+   live screen stream.
+
+Command line (optional):
+
+```
+MPC Virtual Controller.exe --host <mpc-ip> [--user root] [--obs]
+                           [--screen addin|akai] [--model one|live3|force]
+                           [--direct] [--version]
+```
+
+- `--host` / env `MPC_HOST`: MPC address.
+- `--user` / env `MPC_SSH_USER`: SSH user (default `root`).
+- `--screen akai`: use MPC Remote Screen (official screen sharing) instead of the add-in stream.
+- `--model` / env `MPC_MODEL`: panel layout (`one` default, `live3`, `force`).
+- `--direct`: connect to the add-in directly over plain HTTP for this launch (trusted networks
+  only; never saved).
+- `--obs`: open the OBS output dialog/server at launch.
+
+Files written next to the exe (delete to reset): `config.json`, `qlink_bank.txt`,
+`pad_colors.json`, `button_leds.json`, `macros.json`, `favorites.json`, `captures/`.
+
+---
+
+## 3. Main window tour
+
+- **Toolbar (top):** `OBS`, `Full screen` (also F11, Esc exits), `Expand: Off/On` (wide
+  layout, MPC One only), `Big screen` (1280×800 live window; hidden while Fast screen is
+  on), `All buttons`, `Macros`, `Favorites`, `Q-Link modes`, `Settings`, `Diagnostics`,
+  `Record`.
+- **Panel (centre):** the MPC hardware layout. Click a button to press it; click-and-hold
+  (or right-click to latch) where a hold is needed. Drag Q-Link knobs up/down and the data
+  dial left/right/up/down; a click without drag is a press. Pads show live RGB colours from
+  the MPC, and pad/button LEDs mirror the hardware.
+- **Live screen:** the MPC touchscreen. Click/drag on it to touch/drag on the MPC. Right-click
+  the remote screen to open the Big screen window; right-click inside Big screen closes it.
+  `Full screen`/F11 toggles fullscreen.
+- **Side column:** `FAVORITES` (quick-action tiles, empty on first run) and `Q-LINK` (current
+  bank or all 16 Q-Links, when enabled in Settings), plus the optional Project A/B crossfader.
+- **Status bar (bottom):** connection state on the left (e.g. `Connected to 192.168.1.72 ·
+  addin 1.4.0`); on the right the audio info label (sample rate · ASIO buffer · screen fps,
+  e.g. `44100 Hz · buffer 128 · screen 12 fps`) and the audio badge (e.g.
+  `audio: playing (USB → UMC ASIO Driver)`).
+
+Tap **Shift** to arm Shift + button; with **clickable Shift buttons** enabled, each panel
+button has a small red Shift-function button underneath and clicking it sends Shift + that
+button in one click. Right-click a Shift button to add/remove it as a Favorite.
+
+---
+
+## 4. Settings
+
+Open **Settings** from the toolbar. The dialog scrolls; changes are saved to `config.json`.
+Most options apply immediately; the **Save** button applies the MPC address, the manual
+audio delay and the screen fps cap. **Close** dismisses without applying those three.
+
+### 4.1 Connection
+
+- **MPC address (IP or hostname)** — applied on the next start; the current connection stays
+  open.
+
+### 4.2 Audio — playback on this PC
+
+- **Play MPC audio on this PC** — master on/off for playing MPC audio through the selected
+  output device (`audio`). Off is the "none" choice: the badge shows `audio: off` and no
+  MPC audio is played locally.
+- **MPC audio source** — where the app takes MPC audio from (`audio_source`):
+  - **Auto (direct tap if available)** — uses the direct engine tap when it answers, else
+    Link Audio.
+  - **MPC outputs (direct tap, SSH)** — all 32 engine output channels (Out 1/2..31/32) over
+    SSH (`mvc_audiotap.so`). Pick the pair with **MPC output pair (direct engine tap)**
+    (`tap_pair`; default "Mix all" averages the 16 stereo pairs).
+  - **Link Audio (MPC Main, LAN)** — the MPC's Link Audio multicast stream on the LAN (the app
+    bundles `linkaudio-rx`; requires **MPC LINK AUDIO** on the MPC).
+  - **USB audio (MPC USB Audio capture)** — MPC Out 1/2 read from the MPC USB Audio capture
+    device over USB; no Wi-Fi audio involved (`audio_source: "usb"`).
+  - **Remote Screen audio (screen sharing)** — only shown when Remote Screen is in use; audio
+    arrives on the Remote Screen connection (TCP port 7447, needs Share Audio on the MPC).
+- **Output device** — plays the selected source on this PC (`audio_device`): `Windows default
+  output`, any `waveOut: ...` device, or an installed ASIO driver `ASIO: ...`. A missing
+  waveOut device falls back to the Windows default; ASIO errors are shown under the dropdown.
+  The app plays through the bundled `asio_out.exe` helper when an ASIO driver is selected.
+- **Audio delay to match video (ms)** — delays desktop playback and recordings so they line up
+  with the video (`audio_delay_ms`, 0–2000 ms; 0 = off). **Auto** measures the live screen
+  stream and audio output and fills in the difference immediately; a typed value applies when
+  you press **Save**. Trails follow the delayed sound when "Align trails with audio output"
+  is on.
+- The status line under Output device shows the current audio state (source, rate, output).
+
+### 4.3 MPC Virtual ASIO driver
+
+- Shows whether **MPC Virtual ASIO** is registered and lets you **Register ASIO driver**
+  (asks for administrator rights once). The driver exposes 32 inputs = Out 1/2..31/32 at
+  44.1 kHz for a DAW while the app is running.
+- **Feeding the driver:** the app publishes into a shared ring (`Local\MPCVC-Tap`) from the
+  SSH/LAN engine tap (all 32 channels) and/or from USB audio capture when
+  `usb_capture_publish` is enabled in `config.json` (MPC Out 1/2 only, on channels 1/2).
+
+### 4.4 MPC inputs (computer → MPC)
+
+Sends audio from the PC into the MPC's inputs. Three independent sources:
+
+- **Input 3/4 — Windows input device** (`input_device_on`): pick a recording device from the
+  dropdown (`input_device_index`, `input_device_name`).
+- **Input 5/6 — Desktop audio (system loopback)** (`input_desktop_on`): captures the Windows
+  default playback device. If the Output device above is ASIO, the MPC audio the app plays
+  through ASIO is mixed in as well (WASAPI loopback cannot hear ASIO output directly).
+- **Send Desktop audio over USB (MPC USB Audio → MPC inputs 1/2)** (`input_usb_device`):
+  plays the desktop loopback through the MPC USB Audio playback device into MPC inputs 1/2
+  instead of the Wi-Fi/SSH stream; the Windows default output stays the normal speakers.
+  In USB mode only Desktop audio is sent (Input 3/4 and 7/8 need Wi-Fi/SSH). Takes effect
+  immediately. Requires the MPC USB Audio device in Windows.
+- **Input 7/8 — WAV file (looping)** (`input_file_on`, `input_file`): **Browse…** picks a
+  16-bit WAV file to loop into the MPC.
+- **Levels** show the current send levels per source.
+- **Record what is sent** writes the three source streams to a WAV file you choose (click
+  again to stop).
+
+With Wi-Fi/SSH mode the MPC sees the sources as inputs 3/4, 5/6, 7/8 (set the MPC audio
+track's AUDIO IN accordingly); inputs 1/2 stay the hardware capture unless USB desktop
+audio is enabled, in which case desktop audio lands on inputs 1/2.
+
+### 4.5 Live screen
+
+- **Use MPC Remote Screen (official screen sharing)** (`screen_source`): picture, touch and
+  audio from the MPC's own Remote Screen enhancement (MPC OS 3.10.1+; enable Preferences >
+  Enhancements > Enable Enhancements, Remote Screen and, for sound, Share Audio). The MPC
+  shows a password; connection is direct TCP 7447. Takes effect after restarting the app.
+- **Fast screen (640x400, lower latency)** (`screen_fast`): half-resolution 640×400 frames
+  instead of full 1280×800; requests 30 fps unless a cap is set. Takes effect immediately.
+  (Applies to the add-in stream only; Remote Screen always sends its own rate.)
+- **Screen fps cap** (`screen_fps`): caps the frame rate requested from the add-in's
+  `/stream`; **0** = mode default (30 fps fast, 8 fps full), **1–60**. Lower values cut MPC
+  CPU load while the MPC UI animates (12 works well). Applied when you press **Save**; only
+  a changed value restarts the stream. The actual rate is shown in the status bar footer.
+
+### 4.6 Q-Link panel
+
+- **Off / Current bank (4 Q-Links) / All 16 Q-Links (2 columns of 8)** (`qlink_panel`): shows
+  Q-Link names and values in the side column even when the MPC's own Q-Link panel is closed.
+  The knobs can be dragged to turn the Q-Link in the MPC (CC 40..55 via the helper script).
+- **Show Project A/B crossfader in side column** (`xfader_panel`): adds the draggable A/B
+  crossfader card (CC 20 on channel 16; double-click resets to the middle, 64).
+- **Install Q-Link helper on MPC**: installs `mvcQlinks.lua` / `mvcQlinks.ini` into the MPC's
+  Devices folder. Requires Preferences > Enhancements > Unverified Controller Scripts (toggle
+  off/on or restart the MPC once after installing).
+
+### 4.7 Panel buttons & Favorites
+
+- **Show clickable Shift buttons under each panel button** (`shift_buttons`): one-click
+  Shift + button buttons under the panel.
+- **Show Favorites in the side column** (`favorites_panel`): enables the Favorites card;
+  **Edit Favorites…** opens the editor (presets, add/remove/reorder actions, "add the
+  recommended set"). New users start with none. Click a tile to run it, right-click to
+  remove it.
+
+### 4.8 Panel skin
+
+Choose the panel look (`skin`): MPC Red (One+), MPC One Gen2 Blue, MPC Gold, MPC Black (One),
+MPC Renaissance, Colorblind-friendly (High Contrast), Cream Retro (Live III). Skins apply
+immediately and are saved to `config.json`.
+
+### 4.9 Click trail
+
+For demos/OBS: **Enable trail** (`trail`) draws click marks in the app and the OBS view.
+Layers (each with a **Colour…** swatch button):
+
+- **Computer touch trail (MPC touchscreen)** (`trail_screen`, cyan by default)
+- **Human touch trail (buttons, pads, knobs, dial)** (`trail_controls`, amber)
+- **MPC direct touch trail (real hardware controls)** (`trail_hardware`, green; read from the
+  control surface's USB stream, with the add-in button listener as fallback)
+
+**Align trails with audio output** (`trail_sync`, on by default) delays each mark by the
+current audio buffering so it lands with the sound. `Colorblind palette` / `Default colours`
+set all three at once. Colours save to `config.json`.
+
+---
+
+## 5. Toolbar windows
+
+- **All buttons** — searchable list of every button in the hardware profile. Left-click
+  sends a press; right-click holds/latches until released.
+- **Macros** — record, edit and play sequences of app actions (buttons, pads, holds, Q-Link
+  turns, data dial, screen touches) with pauses. **Record** captures actions; **Stop
+  recording** saves to `macros.json`; macros can be renamed/copied/deleted, steps edited
+  (delay, button name, hold/steps/delta/coordinates) or extended with **Add wait**; **Play**
+  runs once or loops until **Stop**.
+- **Favorites** — manage presets and quick-action tiles (see §4.7).
+- **Q-Link modes** — one-click buttons for the panel's Q-Link mode buttons (Screen, Program,
+  Project, Pad Scene, Pad Param) and Q-LINK bank; the 4 LEDs above the panel's Q-LINK button
+  show the current bank.
+- **Big screen** — standalone 1280×800 live screen window (right-click the remote screen to
+  open; right-click inside to close). Hidden while Fast screen is enabled.
+- **Record** — records an MP4 of the app window with the current audio (requires `ffmpeg` on
+  PATH). The audio delay setting is applied so sound stays in sync.
+- **OBS** — starts a local browser-source page (`http://localhost:6721/obs` full controller
+  view; `?view=screen` clean 1280×800 MPC screen only). The page's **Sound** section can carry
+  MPC audio to the browser; tick "Control audio via OBS" on the Browser source for that. If
+  port 6721 is busy the next free port is shown.
+- **Diagnostics** — health report (connection, add-in, stream cap warning, audio), button
+  capture and profile upload helpers.
+
+---
+
+## 6. Choosing how audio travels (summary)
+
+| Goal | Setting |
+|---|---|
+| MPC audio to PC over USB (no Wi-Fi audio) | Settings → Audio → **MPC audio source** = *USB audio (MPC USB Audio capture)*. Playback to ASIO/waveOut device via **Output device**. Keep `"usb_capture_publish": true` in config.json if a DAW uses MPC Virtual ASIO. |
+| MPC audio to PC over SSH/Wi-Fi | **MPC audio source** = *MPC outputs (direct tap, SSH)* (choose pair) or *Auto*. |
+| MPC audio to PC over Link Audio (LAN) | **MPC audio source** = *Link Audio (MPC Main, LAN)*; enable MPC LINK AUDIO on the MPC. |
+| MPC audio from Remote Screen | **MPC audio source** = *Remote Screen audio (screen sharing)*; enable Remote Screen + Share Audio on the MPC, Settings → Live screen → *Use MPC Remote Screen*. |
+| No MPC audio on the PC | Untick **Play MPC audio on this PC** (none). |
+| Desktop audio into the MPC over USB | Settings → MPC inputs → tick **Input 5/6 — Desktop audio** and **Send Desktop audio over USB (MPC USB Audio → MPC inputs 1/2)**. |
+| Desktop audio into the MPC over Wi-Fi/SSH | Untick the USB option; tick **Input 5/6 — Desktop audio**; the MPC sees it on inputs 5/6 (select Input 5/6 as AUDIO IN). |
+| Cap the screen stream rate | Settings → Live screen → **Screen fps cap** = 12, press **Save**. |
+
+The status bar footer always shows the active rate/buffer/fps and the audio badge shows the
+live state, e.g. `audio: playing (USB → UMC ASIO Driver)`, `audio: playing`, `audio: off`,
+`audio: no Link Audio peers`, `audio: USB capture unavailable`.
+
+---
+
+## 7. Recommended USB audio chain (lowest glitches)
+
+Example configuration (`config.json` next to the exe):
+
+```json
+{
+ "audio": true,
+ "audio_source": "usb",
+ "audio_device": "asio:UMC ASIO Driver",
+ "audio_delay_ms": 149,
+ "input_desktop_on": true,
+ "input_usb_device": "MPC USB Audio",
+ "usb_capture_publish": true,
+ "screen_fast": true,
+ "screen_fps": 12
+}
+```
+
+Signal flow:
+
+1. Windows default playback (e.g. Edge/desktop audio) → app's WASAPI loopback.
+2. App `MpcInputSender` → waveOut **MPC USB Audio** playback endpoint → MPC inputs 1/2
+   (set the MPC audio track's monitor/input accordingly; the transport can stay stopped).
+3. MPC main out → **MPC USB Audio** capture endpoint (channels 1/2 = MPC Out 1/2).
+4. App `UsbCaptureBridge` → desktop player → **Output device** (`asio:...` via `asio_out.exe`
+   or a waveOut device) and, with `usb_capture_publish`, to `Local\MPCVC-Tap` for the MPC
+   Virtual ASIO driver.
+
+Notes:
+
+- `audio_delay_ms` compensates the video/audio latency (149 ms in the example; set 0 if you
+  only care about audio latency, or use **Auto**).
+- `screen_fps: 12` cuts MPC CPU load (screen PNG capture/encode is the heaviest MPC task).
+- If Windows does not show **MPC USB Audio** after an MPC reboot, reconnect/re-add the USB
+  device; the app retries opening the endpoints automatically.
+- On an MPC with the USB audio add-in, the gadget can use larger USB buffers if needed
+  (`usbaudio.conf` on the MPC); the app needs no change for that.
+
+---
+
+## 8. Configuration file reference (`config.json`)
+
+| Key | Meaning |
+|---|---|
+| `host` | MPC address (IP/hostname) |
+| `model` | `one` (default), `live3`, `force` |
+| `layout` | `square` (default) or `wide` (Expander) |
+| `skin` | panel skin key (`red`, `blue`, `gold`, `black`, `renaissance`, `colorblind`, `cream`) |
+| `audio` | play MPC audio on this PC (true/false) |
+| `audio_source` | `auto`, `tap` (SSH direct tap), `link` (Link Audio LAN), `rscreen`, `usb` |
+| `audio_device` | `""` = Windows default, `"asio:<driver>"`, or a waveOut device name |
+| `audio_delay_ms` | A/V delay in ms (0–2000) |
+| `tap_pair` | direct tap output pair (`all` or a pair id) |
+| `asio_share` | publish the SSH/LAN engine tap to `Local\MPCVC-Tap` (default true) |
+| `usb_capture_publish` | publish USB capture (MPC Out 1/2) to `Local\MPCVC-Tap` |
+| `input_desktop_on` | send desktop loopback to the MPC |
+| `input_device_on` / `input_device_index` / `input_device_name` | send a Windows input device |
+| `input_file_on` / `input_file` | send a looping WAV file |
+| `input_usb_device` | waveOut device for desktop → MPC over USB (e.g. `"MPC USB Audio"`; empty = Wi-Fi/SSH) |
+| `input_playback_bridge` | also mix the app's own MPC playback into the desktop input (default false; can feed the MPC's output back into its inputs) |
+| `screen_source` | `addin` (default) or `akai` (Remote Screen) |
+| `screen_fast` | half-resolution 640×400 stream (true/false) |
+| `screen_fps` | fps cap for the add-in stream: 0 = default (30 fast / 8 full), 1–60 |
+| `qlink_panel` | `off`, `bank`, `all` |
+| `xfader_panel` | show the Project A/B crossfader card |
+| `shift_buttons` | show clickable Shift buttons |
+| `favorites_panel` / `favorites_collapsed` | Favorites card |
+| `trail`, `trail_screen`, `trail_controls`, `trail_hardware`, `trail_sync` | click trail switches |
+| `trail_color_screen`, `trail_color_controls`, `trail_color_hardware` | trail colours |
+| `rscreen_passwords` | saved Remote Screen password(s) per MPC (plain text; only if you chose to remember) |
+
+---
+
+## 9. Troubleshooting
+
+- **Audio badge shows `audio: off`** — "Play MPC audio on this PC" is unticked (or `audio` is
+  false). Tick it in Settings → Audio.
+- **`audio: waiting for USB capture` / `audio: USB capture unavailable`** — the MPC USB Audio
+  capture device is missing in Windows. Reconnect/re-add the MPC USB Audio device (after an
+  MPC reboot Windows may need it re-added); the app retries every second.
+- **`audio: no Link Audio peers`** — MPC LINK AUDIO is not running or LAN multicast is blocked;
+  allow `linkaudio-rx` through Windows Firewall on Private networks, or use the direct tap /
+  USB audio.
+- **`audio: waiting for tap`** — the MPC-side `mvc_audiotap.so` helper is not answering; the
+  add-in loader normally uploads it. Try Auto or USB audio.
+- **USB audio not reaching the MPC** — check the MPC's input routing/monitor (Audio track
+  AUDIO IN should use inputs 1/2 in USB mode) and that "Send Desktop audio over USB" is ticked;
+  the MPC's inputs 1/2 are otherwise the hardware capture.
+- **No MPC audio in a DAW** — register **MPC Virtual ASIO** (Settings → MPC Virtual ASIO
+  driver), pick "MPC Virtual ASIO" as the ASIO driver in the DAW, keep the app running, and
+  enable `usb_capture_publish` (for USB, MPC Out 1/2) or `asio_share` (SSH/LAN tap, all
+  channels).
+- **Screen stream warning / lower fps than requested** — the MPC add-in clamps requests to its
+  `max_fps` setting (default 10; set `max_fps=30` in `mpc_remote_addin.conf` on the MPC and
+  restart the MPC to unlock higher rates). `screen_fps` can only lower the requested rate.
+- **Choppy audio under heavy CPU load** — close CPU-heavy programs (screen capture, video
+  renders); keep the MPC and PC on USB rather than Wi-Fi, and use `screen_fps: 12`.
+- **App address change does not apply** — the MPC address is applied on the next start; the
+  app offers to restart.
+- **Fast screen options greyed out / ignored** — Remote Screen is active; those options apply
+  to the add-in screen stream only.
+- **Screen stream stuck after sleep/reconnect** — the app reconnects automatically; if not,
+  restart it.
+
+---
+
+## 10. Privacy and security
+
+- The app connects to the MPC over SSH (default user `root`) and, in `--direct` mode, plain
+  HTTP for that launch only. Use trusted networks.
+- Remote Screen uses an unencrypted TCP connection to port 7447; the password is only stored
+  in `config.json` if you choose to remember it.
+- The app does not upload your data; Diagnostics only shows local checks unless you
+  explicitly copy/upload a profile file.
+- Not affiliated with Akai Professional / inMusic. Third-party components and licences are
+  listed in `THIRD_PARTY.txt` and the README.
