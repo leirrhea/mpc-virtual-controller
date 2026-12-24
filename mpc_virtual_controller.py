@@ -37,7 +37,7 @@ import urllib.parse
 import urllib.request
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
-from tkinter import colorchooser, font as tkfont, messagebox
+from tkinter import colorchooser, filedialog, font as tkfont, messagebox
 
 try:
     from PIL import Image, ImageDraw, ImageFont, ImageTk
@@ -52,6 +52,11 @@ try:                         # MPC screen sharing (Remote Screen) and MP4 record
     import recorder
 except Exception:
     rscreen = recorder = None
+
+try:                         # virtual MPC inputs (computer -> MPC input 3/4, 5/6, 7/8)
+    import mvc_inputs
+except Exception:
+    mvc_inputs = None
 
 if getattr(sys, "frozen", False):
     HERE = os.path.dirname(os.path.abspath(sys.executable))       # folder of the .exe
@@ -3698,6 +3703,19 @@ class App:
         self._screen_resp = None
         self._screen_notice = ("Connecting to MPC screen...", "", False)
         self.audio_player = DesktopAudioPlayer(self.audio, self.audio_device, delay_ms=self.audio_delay_ms)
+        self.input_sender = None
+        if mvc_inputs is not None:
+            try:
+                self.input_sender = mvc_inputs.MpcInputSender(self.conn.host, getattr(self.conn, "user", "root"))
+                self.input_sender.configure(
+                    device_on=bool(_cfg.get("input_device_on", False)),
+                    device_index=int(_cfg.get("input_device_index", 0) or 0),
+                    device_name=str(_cfg.get("input_device_name", "") or ""),
+                    desktop_on=bool(_cfg.get("input_desktop_on", False)),
+                    file_on=bool(_cfg.get("input_file_on", False)),
+                    file_path=str(_cfg.get("input_file", "") or ""))
+            except Exception:
+                self.input_sender = None
         self._audio_badge_next = 0.0
         self._obs_capture_lock = threading.Lock()
         self._top_hwnd = None
@@ -3745,6 +3763,28 @@ class App:
                          daemon=True).start()
         if getattr(self, "device_layout", None):
             self.root.after(1500, self._check_profile)
+
+    def _input_level_text(self):
+        ins = getattr(self, "input_sender", None)
+        if ins is None:
+            return ""
+        try:
+            st = ins.status()
+        except Exception:
+            return ""
+        lv = st.get("levels", {})
+        def bar(v):
+            n = int(max(0.0, min(1.0, float(v) * 1.6)) * 10)
+            return "\u2588" * n + "\u00b7" * (10 - n)
+        s = "In 3/4 %s %3.0f%%   In 5/6 %s %3.0f%%   In 7/8 %s %3.0f%%" % (
+            bar(lv.get("device", 0)), lv.get("device", 0) * 100,
+            bar(lv.get("desktop", 0)), lv.get("desktop", 0) * 100,
+            bar(lv.get("file", 0)), lv.get("file", 0) * 100)
+        if st.get("recording"):
+            s += "   REC " + os.path.basename(st.get("record_path") or "")
+        if st.get("error"):
+            s += "   " + str(st["error"])[:60]
+        return s
 
     # ------------------------------------------------------------- audio source
     def _pick_audio_source(self, pref):
@@ -8771,6 +8811,114 @@ class App:
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                  font=("Segoe UI", 8)).pack(anchor="w")
 
+        # ---- MPC inputs card (computer -> MPC input 3/4, 5/6, 7/8)
+        card, body = _ui_card(cards_parent, "MPC inputs  (computer \u2192 MPC)", {"fill": "x", "padx": 18, "pady": (0, 10)})
+        ins = getattr(self, "input_sender", None)
+        if ins is None or mvc_inputs is None:
+            tk.Label(body, text="Virtual MPC inputs are unavailable (needs Windows).", bg=CARD_BG, fg=DIM,
+                     font=("Segoe UI", 9)).pack(anchor="w")
+        else:
+            def _save_in(**kw):
+                c = load_config()
+                c.update(kw)
+                save_config(c)
+
+            in_dev_var = tk.BooleanVar(value=bool(cfg.get("input_device_on", False)))
+            in_desk_var = tk.BooleanVar(value=bool(cfg.get("input_desktop_on", False)))
+            in_file_var = tk.BooleanVar(value=bool(cfg.get("input_file_on", False)))
+            in_file_cur = str(cfg.get("input_file", "") or "")
+            in_level_var = tk.StringVar(value=self._input_level_text())
+
+            def in_dev_toggle():
+                on = bool(in_dev_var.get())
+                ins.configure(device_on=on)
+                _save_in(input_device_on=on)
+
+            RoundCheck(body, "Input 3/4 \u2014 Windows input device", in_dev_var, in_dev_toggle, bg=CARD_BG).pack(anchor="w")
+            in_devices = mvc_inputs.list_wavein_devices()
+            cur_idx = int(cfg.get("input_device_index", 0) or 0)
+            dev_labels = in_devices or ["(no recording devices found)"]
+            cur_label = dev_labels[cur_idx] if 0 <= cur_idx < len(dev_labels) else dev_labels[0]
+            dev_var = tk.StringVar(value=cur_label)
+
+            def dev_changed(label):
+                try:
+                    idx = dev_labels.index(label)
+                except ValueError:
+                    idx = 0
+                ins.configure(device_index=idx, device_name=label)
+                _save_in(input_device_index=idx, input_device_name=label)
+
+            _audio_option(body, dev_var, dev_labels, dev_changed).pack(fill=tk.X, pady=(4, 2))
+
+            def in_desk_toggle():
+                on = bool(in_desk_var.get())
+                ins.configure(desktop_on=on)
+                _save_in(input_desktop_on=on)
+
+            RoundCheck(body, "Input 5/6 \u2014 Desktop audio (system loopback)", in_desk_var, in_desk_toggle,
+                       bg=CARD_BG).pack(anchor="w", pady=(8, 0))
+
+            def in_file_toggle():
+                on = bool(in_file_var.get())
+                ins.configure(file_on=on)
+                _save_in(input_file_on=on)
+
+            RoundCheck(body, "Input 7/8 \u2014 WAV file (looping)", in_file_var, in_file_toggle,
+                       bg=CARD_BG).pack(anchor="w", pady=(8, 0))
+            file_row = tk.Frame(body, bg=CARD_BG)
+            file_row.pack(fill=tk.X, pady=(4, 2))
+            file_var = tk.StringVar(value=os.path.basename(in_file_cur) if in_file_cur else "")
+            file_lbl = tk.Label(file_row, text=file_var.get() or "(no file selected)", bg=FIELD_BG, fg=FG,
+                                anchor="w", font=("Segoe UI", 9), padx=8, pady=5,
+                                highlightthickness=1, highlightbackground=FIELD_EDGE)
+
+            def in_browse():
+                nonlocal in_file_cur
+                try:
+                    path = filedialog.askopenfilename(parent=body.winfo_toplevel(),
+                                                      title="Choose a 16-bit WAV file for MPC input 7/8",
+                                                      filetypes=[("WAV audio", "*.wav"), ("All files", "*.*")])
+                except Exception:
+                    path = ""
+                if not path:
+                    return
+                in_file_cur = path
+                file_var.set(os.path.basename(path))
+                file_lbl.configure(text=file_var.get())
+                ins.configure(file_path=path, file_on=True)
+                in_file_var.set(True)
+                _save_in(input_file=path, input_file_on=True)
+
+            file_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            RoundButton(file_row, "Browse\u2026", in_browse, bg=CARD_BG, width=90, height=28).pack(side=tk.LEFT, padx=(6, 0))
+
+            tk.Label(body, textvariable=in_level_var, bg=CARD_BG, fg=ACCENT, anchor="w",
+                     font=("Consolas", 8)).pack(anchor="w", pady=(6, 2))
+
+            rec_row = tk.Frame(body, bg=CARD_BG)
+            rec_row.pack(fill=tk.X, pady=(2, 0))
+            in_rec_state = {"path": ""}
+
+            def in_rec_toggle():
+                if ins.recording:
+                    ins.stop_record()
+                    if self.record_btn is not None:
+                        pass
+                    return
+                path = filedialog.asksaveasfilename(parent=body.winfo_toplevel(),
+                                                    title="Record what is sent to the MPC inputs",
+                                                    defaultextension=".wav",
+                                                    filetypes=[("WAV audio", "*.wav")])
+                if path:
+                    ins.start_record(path)
+
+            RoundButton(rec_row, "\u25cf Record what is sent", in_rec_toggle, accent=True, bg=CARD_BG,
+                        width=180, height=28).pack(side=tk.LEFT)
+            tk.Label(rec_row, text="  3/4, 5/6, 7/8 = the 3 enabled sources; MPC sees them as inputs 3/4, 5/6, 7/8 "
+                                   "(1/2 stay the hardware capture).",
+                     bg=CARD_BG, fg=MUTED, font=("Segoe UI", 8), anchor="w").pack(side=tk.LEFT, padx=(8, 0))
+
         # ---- Live screen card
         card, body = _ui_card(cards_parent, "Live screen", {"fill": "x", "padx": 18, "pady": (0, 10)})
         using_rs = getattr(self, "rs", None) is not None
@@ -9068,6 +9216,10 @@ class App:
                 if not w.winfo_exists():
                     return
                 audio_status_var.set(self._audio_status_text())
+                try:
+                    in_level_var.set(self._input_level_text())
+                except Exception:
+                    pass
                 w.after(800, refresh_audio_status)
             except Exception:
                 pass
@@ -9435,6 +9587,11 @@ class App:
                 self._obs_server.shutdown()
                 self._obs_server.server_close()
                 self._obs_server = None
+        except Exception:
+            pass
+        try:
+            if getattr(self, "input_sender", None) is not None:
+                self.input_sender.stop()
         except Exception:
             pass
         try:
