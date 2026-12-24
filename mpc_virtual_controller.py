@@ -78,6 +78,7 @@ QLINK_HELPER_DIR = "/storage/MPC Documents/Devices"
 XFADER_CHANNEL = 16     # MIDI channel 16 (1-based for the add-in's MCP send_midi tool)
 XFADER_CC = 20          # CC 20 on channel 16
 QLINK_CC_BASE = 40      # CC 40..55 on channel 16: side-panel Q-Link twist (value 64+d)
+QLINK_TOUCH_CC_BASE = 56  # CC 56..71 on channel 16: side-panel Q-Link Touch gesture (value 127)
 META_PATH = _res("profile_meta.json")
 ICON_PATH = _res("mpc_icon.ico")
 USBMON_BIN_PATH = _res("usbmon_reader")
@@ -699,10 +700,10 @@ def build_mvc_qlinks_ini(port_name=None):
     """The controller-script profile for mvcQlinks.lua.
 
     It listens on the add-in's MIDI port (MPC Remote Out) so the app can send CC 20 on
-    channel 16 (Project Crossfader) and CC 40..55 (side-panel Q-Link twist commands)
-    via the add-in MCP send_midi tool. The helper moves the MPC 3 Project Crossfader
-    with mpc.force.crossfader.Move(), twists Q-Links with qlinks[i].Touch()/Twist() and
-    keeps exporting Q-Link state.
+    channel 16 (Project Crossfader), CC 40..55 (side-panel Q-Link twist, value 64+d) and
+    CC 56..71 (side-panel Q-Link Touch gesture, value 127) via the add-in MCP send_midi
+    tool. The helper moves the MPC 3 Project Crossfader with mpc.force.crossfader.Move(),
+    twists Q-Links with qlinks[i].Touch()/Twist() and keeps exporting Q-Link state.
     (port_name is accepted for backwards compatibility and ignored.)
     """
     return ("[info]\n"
@@ -712,6 +713,29 @@ def build_mvc_qlinks_ini(port_name=None):
             "output=MPC Remote In\n"
             "script=mvcQlinks.lua\n"
             "scriptVersion=1.0\n")
+
+
+def parse_qlink_panel_one_line(line):
+    """Parse one 'MVC_QLINK_ONE {...}' journal line into {index,target,value,position} or None."""
+    if not isinstance(line, str):
+        return None
+    prefix = "MVC_QLINK_ONE "
+    pos = line.find(prefix)
+    if pos < 0:
+        return None
+    try:
+        data = json.loads(line[pos + len(prefix):])
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    try:
+        idx = int(data.get("index"))
+        posn = int(data.get("position", 0) or 0)
+    except (TypeError, ValueError):
+        return None
+    return {"index": idx, "target": str(data.get("target", "") or ""),
+            "value": str(data.get("value", "") or ""), "position": posn}
 
 
 def parse_qlink_panel_line(line):
@@ -5330,6 +5354,7 @@ class App:
         self._drag = "qlink_panel"
         self._qlink_drag = {"index": idx, "last_y": float(y), "accum": 0.0}
         self._xfader_last_click = 0.0
+        self.qlink_op(("panel_touch", idx))
         tgt = str(hit.get("target") or "\u2014")
         self.set_status("Q-Link %d (%s): hold and drag up/down" % (idx + 1, tgt))
         try:
@@ -5344,21 +5369,9 @@ class App:
         idx, delta = int(idx), int(delta)
         if idx < 0 or idx >= 16:
             return
-        for row in getattr(self, "qlink_values", []) or []:
-            if not isinstance(row, dict):
-                continue
-            try:
-                if int(row.get("index", -1)) != idx:
-                    continue
-                pos = int(row.get("position", 0) or 0)
-            except (TypeError, ValueError):
-                continue
-            row["position"] = max(0, min(127, pos + delta))
-            break
-        try:
-            self._draw_qlink_panel()
-        except Exception:
-            pass
+        # The helper reports the real target value/position after each Twist
+        # (MVC_QLINK_ONE); don't fake the ring position here since Twist's
+        # position scale depends on the target parameter.
         self.qlink_op(("panel_twist", idx, delta))
         self.set_status("Q-Link %d: %s%d  (hold and drag up/down)" % (
             idx + 1, "+" if delta > 0 else "", delta))
@@ -5786,6 +5799,33 @@ class App:
         self.qlink_values = vals
         self._draw_qlink_panel()
 
+    def _apply_qlink_one(self, one):
+        """Patch one Q-Link from an MVC_QLINK_ONE line and repaint the side panel."""
+        if not isinstance(one, dict):
+            return
+        try:
+            idx = int(one.get("index"))
+        except (TypeError, ValueError):
+            return
+        vals = getattr(self, "qlink_values", None) or []
+        found = False
+        for row in vals:
+            if not isinstance(row, dict):
+                continue
+            try:
+                if int(row.get("index", -1)) != idx:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            row.update(one)
+            found = True
+            break
+        if not found:
+            if not vals:
+                return
+            vals.append(dict(one))
+        self._draw_qlink_panel()
+
     def _qlink_panel_loop(self):
         while not self._closing:
             if getattr(self, "qlink_panel", "off") == "off":
@@ -5803,6 +5843,10 @@ class App:
                 for line in proc.stdout:
                     if self._closing or getattr(self, "qlink_panel", "off") == "off":
                         break
+                    one = parse_qlink_panel_one_line(line)
+                    if one is not None:
+                        self.post(lambda one=one: self._apply_qlink_one(one))
+                        continue
                     vals = parse_qlink_panel_line(line)
                     if vals is not None:
                         self.post(lambda vals=vals: self._apply_qlink_values(vals))
@@ -6547,7 +6591,10 @@ class App:
         drag = self._drag
         self._drag = None
         if drag == "qlink_panel":
+            d = getattr(self, "_qlink_drag", None)
             self._qlink_drag = None
+            if d is not None:
+                self.qlink_op(("panel_touch", int(d["index"])))
         elif drag == "screen":
             self._touch_up()
         elif drag == "strip":
@@ -6814,8 +6861,19 @@ class App:
                     self._ql_sent_touch.discard(idx)
                 elif kind == "panel_twist":
                     self._qlink_panel_send(op[1], op[2])
+                elif kind == "panel_touch":
+                    self._qlink_panel_send_touch(op[1])
             except Exception as e:
                 self.post(lambda e=e: self.set_status("Q-Link failed: %s" % e, error=True))
+
+    def _qlink_panel_send_touch(self, idx):
+        """Signal the start/end of a side-panel Q-Link drag: CC 56+idx with value 127."""
+        idx = int(idx)
+        if idx < 0 or idx >= 16:
+            return
+        self.conn.mcp_call("send_midi", {"type": "cc", "channel": XFADER_CHANNEL,
+                                         "controller": QLINK_TOUCH_CC_BASE + idx,
+                                         "value": 127}, timeout=4.0)
 
     def _qlink_panel_send(self, idx, total):
         """Send a side-panel Q-Link twist to mvcQlinks.lua as CC 40+idx (64=0, 64+d)."""

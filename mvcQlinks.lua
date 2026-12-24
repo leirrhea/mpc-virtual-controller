@@ -12,8 +12,10 @@
 -- The Lua API takes the position normalised (0.0-1.0), not 0-127.
 --
 -- Side-panel Q-Link twisting: CC 40..55 on channel 16 address Q-Links 0..15 (all 16
--- slots, regardless of the selected bank). Value 64 = no move; 64 + delta twists the
--- Q-Link by delta (-63..+63) with qlinks[index].Touch() + qlinks[index].Twist(delta).
+-- slots, regardless of the selected bank) for Twist; CC 56..71 address the same slots
+-- for a Touch gesture (start/end). Value 64 = no move; 64 + delta twists the Q-Link by
+-- delta (-63..+63) with qlinks[index].Twist(delta). Each twist prints MVC_QLINK_ONE
+-- with the slot's fresh target/value/position so the app's ring follows the real value.
 
 local deviceName = "mvcQlinks"
 local intervalMs = 250
@@ -29,6 +31,7 @@ local lastXfader = nil
 -- Value 64 is zero; 64 + delta twists by delta (-63..63).
 local QLINK_CC_BASE = 40
 local QLINK_CC_COUNT = 16
+local QLINK_TOUCH_CC_BASE = 56
 local QLINK_CC_CH = 15
 
 local lastBody = nil
@@ -101,7 +104,19 @@ local function moveXfader(value)
     end
 end
 
-local function twistQlink(idx, delta)
+local function emitOne(idx)
+    local ok, line = pcall(function()
+        local q = mpc.controlSurface.qlinks[idx]
+        return string.format(
+            'MVC_QLINK_ONE {"index":%d,"target":"%s","value":"%s","position":%d}',
+            idx, esc(q.TargetName.value), esc(q.ValueString.value), q.GetPosition())
+    end)
+    if ok then
+        print(line)
+    end
+end
+
+local function touchQlink(idx)
     local ok, err = pcall(function()
         local qs = mpc.controlSurface.qlinks
         local n = qs.GetNumQLinks()
@@ -112,6 +127,22 @@ local function twistQlink(idx, delta)
         if type(q.Touch) == "function" then
             q.Touch()
         end
+    end)
+    if ok then
+        print("MVC_QLINK_TOUCH " .. tostring(idx))
+    else
+        print("MVC_QLINK_TOUCH_ERROR " .. tostring(err))
+    end
+end
+
+local function twistQlink(idx, delta)
+    local ok, err = pcall(function()
+        local qs = mpc.controlSurface.qlinks
+        local n = qs.GetNumQLinks()
+        if idx < 0 or idx >= n then
+            error("Q-Link index " .. tostring(idx) .. " out of range (num=" .. tostring(n) .. ")")
+        end
+        local q = qs[idx]
         if type(q.Twist) ~= "function" then
             error("qlinks[" .. tostring(idx) .. "].Twist is not available")
         end
@@ -119,6 +150,7 @@ local function twistQlink(idx, delta)
     end)
     if ok then
         print("MVC_QLINK_TWIST " .. tostring(idx) .. " " .. tostring(delta))
+        emitOne(idx)
     else
         print("MVC_QLINK_TWIST_ERROR " .. tostring(err))
     end
@@ -133,6 +165,9 @@ function mvcQlinks.HandleMIDICC(channel, cc, value)
         if delta ~= 0 then
             twistQlink(cc - QLINK_CC_BASE, delta)
         end
+    elseif channel == QLINK_CC_CH and cc >= QLINK_TOUCH_CC_BASE
+            and cc < QLINK_TOUCH_CC_BASE + QLINK_CC_COUNT then
+        touchQlink(cc - QLINK_TOUCH_CC_BASE)
     end
 end
 
@@ -161,19 +196,22 @@ function mvcQlinks.OnLoad()
     end
     local qmapped, qerr = 0, nil
     for i = 0, QLINK_CC_COUNT - 1 do
-        local ok2, err2 = pcall(function()
-            mvcQlinks.mappings.script.AddCCToScript(QLINK_CC_CH, QLINK_CC_BASE + i)
-        end)
-        if ok2 then
-            qmapped = qmapped + 1
-        else
-            qerr = err2
+        for _, base in ipairs({QLINK_CC_BASE, QLINK_TOUCH_CC_BASE}) do
+            local ok2, err2 = pcall(function()
+                mvcQlinks.mappings.script.AddCCToScript(QLINK_CC_CH, base + i)
+            end)
+            if ok2 then
+                qmapped = qmapped + 1
+            else
+                qerr = err2
+            end
         end
     end
-    if qmapped == QLINK_CC_COUNT then
-        print("MVC_QLINK_TWIST_READY base=" .. QLINK_CC_BASE .. " count=" .. QLINK_CC_COUNT)
+    if qmapped == QLINK_CC_COUNT * 2 then
+        print("MVC_QLINK_TWIST_READY base=" .. QLINK_CC_BASE ..
+              " touch=" .. QLINK_TOUCH_CC_BASE .. " count=" .. QLINK_CC_COUNT)
     else
-        print("MVC_QLINK_TWIST_MAP_ERROR mapped=" .. qmapped .. "/" .. QLINK_CC_COUNT ..
+        print("MVC_QLINK_TWIST_MAP_ERROR mapped=" .. qmapped .. "/" .. (QLINK_CC_COUNT * 2) ..
               " err=" .. tostring(qerr))
     end
 end
@@ -184,9 +222,11 @@ function mvcQlinks.OnUnload()
         mvcQlinks.mappings.script.RemoveCCToScript(XFADER_CH, XFADER_CC)
     end)
     for i = 0, QLINK_CC_COUNT - 1 do
-        pcall(function()
-            mvcQlinks.mappings.script.RemoveCCToScript(QLINK_CC_CH, QLINK_CC_BASE + i)
-        end)
+        for _, base in ipairs({QLINK_CC_BASE, QLINK_TOUCH_CC_BASE}) do
+            pcall(function()
+                mvcQlinks.mappings.script.RemoveCCToScript(QLINK_CC_CH, base + i)
+            end)
+        end
     end
     print("MVC_QLINK_UNLOADED")
 end

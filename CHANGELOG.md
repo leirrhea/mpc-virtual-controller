@@ -5,10 +5,13 @@
 - **Interactive Q-Link side panel:** drag a Q-Link knob/row in the side panel (Current bank
   or All 16) up/down to twist that Q-Link. All 16 slots can be turned without switching the
   MPC's selected bank: the app sends CC 40..55 on channel 16 (value 64 + delta) through the
-  add-in's MCP `send_midi` to `mvcQlinks.lua`, which calls `mpc.controlSurface.qlinks[i].Touch()`
-  + `.Twist(delta)`. The ring updates optimistically and the helper's exported state confirms it.
-  The helper must be reinstalled/reloaded once (Settings > Q-Link panel > Install Q-Link helper
-  on MPC; the new helper prints `MVC_QLINK_TWIST_READY base=40 count=16`).
+  add-in's MCP `send_midi` to `mvcQlinks.lua`, which calls
+  `mpc.controlSurface.qlinks[i].Touch()` (CC 56..71 bracket the drag) + `.Twist(delta)`.
+  Each twist prints `MVC_QLINK_ONE` with that Q-Link's real target/value/position, so the
+  ring follows the actual parameter value (Twist's position scale varies by target) instead
+  of a guessed step. The helper must be reinstalled/reloaded once (Settings > Q-Link panel >
+  Install Q-Link helper on MPC; the new helper prints `MVC_QLINK_TWIST_READY base=40 touch=56
+  count=16`).
 - **Big screen:** right-click inside the Big screen window now closes it (the same gesture
   that opens it by right-clicking the remote screen).
 

@@ -1625,11 +1625,14 @@ class QLinkPanelTests(unittest.TestCase):
         m.App._canvas_press(app, ev)
         self.assertEqual(app._drag, "qlink_panel")
         self.assertEqual(app._qlink_drag["index"], 5)
+        self.assertEqual(app._ops[-1], ("panel_touch", 5))
         before = app.qlink_values[5]["position"]
         m.App._canvas_drag(app, types.SimpleNamespace(x=cx, y=cy - 12.0))
         self.assertEqual(app._ops[-1], ("panel_twist", 5, 2))
-        self.assertEqual(app.qlink_values[5]["position"], before + 2)
+        # ring position follows the helper's MVC_QLINK_ONE line, not a guessed bump
+        self.assertEqual(app.qlink_values[5]["position"], before)
         m.App._canvas_release(app, types.SimpleNamespace(x=cx, y=cy - 12.0))
+        self.assertEqual(app._ops[-1], ("panel_touch", 5))
         self.assertIsNone(app._drag)
         self.assertIsNone(app._qlink_drag)
         # all-16 view exposes every Q-Link slot
@@ -1661,6 +1664,27 @@ class QLinkPanelTests(unittest.TestCase):
         app.conn.calls.clear()
         m.App._qlink_panel_send(app, 16, 5)      # out of range: ignored
         self.assertEqual(app.conn.calls, [])
+        m.App._qlink_panel_send_touch(app, 3)
+        self.assertEqual(len(app.conn.calls), 1)
+        tool, args = app.conn.calls[0]
+        self.assertEqual((tool, args["type"], args["channel"], args["controller"], args["value"]),
+                         ("send_midi", "cc", 16, 59, 127))
+        app.conn.calls.clear()
+        m.App._qlink_panel_send_touch(app, 99)
+        self.assertEqual(app.conn.calls, [])
+
+    def test_qlink_one_line_updates_slot(self):
+        line = 'MVC_QLINK_ONE {"index":5,"target":"SWING","value":"51%","position":1}'
+        one = m.parse_qlink_panel_one_line(line)
+        self.assertEqual(one, {"index": 5, "target": "SWING", "value": "51%", "position": 1})
+        self.assertEqual(m.parse_qlink_panel_one_line(
+            "Dec 24 host mvc: " + line), one)
+        self.assertIsNone(m.parse_qlink_panel_one_line("MVC_QLINK_ONE not-json"))
+        app = self._app("bank")
+        app._apply_qlink_one = lambda o: m.App._apply_qlink_one(app, o)
+        m.App._apply_qlink_one(app, one)
+        self.assertEqual(app.qlink_values[5]["value"], "51%")
+        self.assertEqual(app.qlink_values[5]["position"], 1)
 
     def test_xfader_double_click_resets_to_center(self):
         app = self._app("off", xfader=True)
@@ -1777,6 +1801,9 @@ class QLinkPanelTests(unittest.TestCase):
         self.assertIn("MVC_QLINK_TWIST ", lua)
         self.assertIn("q.Touch()", lua)
         self.assertIn("q.Twist(delta)", lua)
+        self.assertIn("MVC_QLINK_ONE", lua)
+        self.assertIn("MVC_QLINK_TOUCH", lua)
+        self.assertIn("QLINK_TOUCH_CC_BASE = 56", lua)
 
 
 class DirectConnectionTests(unittest.TestCase):

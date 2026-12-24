@@ -15,10 +15,12 @@ screen; the app narrows the panel area slightly while the column is shown).
   The side-panel knobs are also **interactive**: drag any Q-Link ring/row up or down to twist
   that Q-Link (up increases, down decreases), in both Current bank and All 16 views. All 16
   slots can be turned independently without changing the MPC's selected Q-Link bank. The app
-  sends CC 40..55 on channel 16 (value 64 = no change, 64 + delta = twist delta) through the
-  add-in's MCP `send_midi` to `mvcQlinks.lua`, which calls `mpc.controlSurface.qlinks[i].Touch()`
-  + `.Twist(delta)`. Reinstall the helper (Settings > Q-Link panel > Install Q-Link helper on
-  MPC) and reload scripts after updating so the helper registers the new CCs.
+  sends CC 40..55 on channel 16 through the add-in's MCP `send_midi` to `mvcQlinks.lua`
+  (64 + delta twists by delta), and CC 56..71 bracket the drag with `Touch()` start/end
+  gestures. Each twist prints `MVC_QLINK_ONE` with the slot's real target/value/position, so
+  the ring follows the actual parameter value (Twist's position scale depends on the target). Reinstall the helper
+  (Settings > Q-Link panel > Install Q-Link helper on MPC) and reload scripts after updating
+  so the helper registers the new CCs.
 - **Project A/B crossfader in the side column** (optional, `xfader_panel` in `config.json`,
   default off): a draggable card in the side column styled after the MPC's Project
   Crossfader screen (Crossfader 1):
@@ -58,11 +60,13 @@ The helper `mvcQlinks.lua`:
   <value>` when it changes. The app sends that CC through the add-in's MCP `send_midi` tool
   (same SSH tunnel, no extra command per move); the add-in plays it into MPC on
   `MPC Remote Out`.
-- Maps **CC 40..55 on channel 16** to Q-Links 0..15 for the side-panel knobs: in `HandleMIDICC`,
-  value `64 + delta` (delta -63..+63) calls `mpc.controlSurface.qlinks[index].Touch()` then
-  `.Twist(delta)`, printing `MVC_QLINK_TWIST <index> <delta>` (or `MVC_QLINK_TWIST_ERROR ...`).
-  On load it prints `MVC_QLINK_TWIST_READY base=40 count=16`. This works even when the MPC's
-  physical bank is on a different group.
+- Maps **CC 40..55** (twist) and **CC 56..71** (touch) on channel 16 to Q-Links 0..15 for the
+  side-panel knobs: in `HandleMIDICC`, CC 40..55 with value `64 + delta` (delta -63..+63)
+  calls `mpc.controlSurface.qlinks[index].Twist(delta)`, printing `MVC_QLINK_TWIST <index>
+  <delta>` and `MVC_QLINK_ONE {...}` with the slot's fresh target/value/position (or
+  `MVC_QLINK_TWIST_ERROR ...`); CC 56..71 calls `qlinks[index].Touch()` (gesture start/end,
+  printed as `MVC_QLINK_TOUCH <index>`). On load it prints `MVC_QLINK_TWIST_READY base=40
+  touch=56 count=16`. This works even when the MPC's physical bank is on a different group.
 
 Requirements and one-time setup:
 
