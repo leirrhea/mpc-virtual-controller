@@ -2614,8 +2614,35 @@ class UsbCaptureBridge:
         self.rate = 0
         self.device = ""
         self.publisher = TapSharedPublisher()
+        self.share = True                       # publish the 32-ch ring for MPC Virtual ASIO
         self._stop = threading.Event()
         self._thread = None
+        self._lock = threading.Lock()
+        self._subs = set()                      # queues of LA PCM records for DesktopAudioPlayer
+
+    def subscribe(self):
+        q = queue.Queue(maxsize=256)
+        with self._lock:
+            self._subs.add(q)
+        self.start()
+        return q
+
+    def unsubscribe(self, q):
+        with self._lock:
+            self._subs.discard(q)
+
+    def probe(self, timeout=1.5):
+        """Start the bridge and report True once USB capture frames flow."""
+        self.start()
+        deadline = time.monotonic() + max(0.2, float(timeout))
+        b0 = self.blocks
+        while time.monotonic() < deadline:
+            if self.blocks > b0 or (self.running and self.rate):
+                return True
+            if self.error:
+                return False
+            time.sleep(0.05)
+        return False
 
     def start(self):
         if self._thread is not None and self._thread.is_alive():
@@ -2634,7 +2661,10 @@ class UsbCaptureBridge:
     def status(self):
         return {"running": self.running, "error": self.error, "blocks": self.blocks,
                 "peak": round(self.peak, 4), "channels": self.channels, "rate": self.rate,
-                "device": self.device}
+                "device": self.device, "via": "usb",
+                "source": "MPC USB Audio capture (MPC Out 1/2 over USB)",
+                "nch": 2, "peers": 1 if self.running else 0,
+                "remote_error": self.error}
 
     @staticmethod
     def _find_endpoint():
@@ -2799,11 +2829,25 @@ class UsbCaptureBridge:
                         if av > pk:
                             pk = av
                     self.peak = pk / 32768.0
-                    try:
-                        self.publisher.publish(32, 128, rate, out.tobytes())
-                        self.blocks += 1
-                    except Exception as e:
-                        self.error = str(e)
+                    if self.share:
+                        try:
+                            self.publisher.publish(32, 128, rate, out.tobytes())
+                        except Exception as e:
+                            self.error = str(e)
+                    self.blocks += 1
+                    with self._lock:
+                        subs = list(self._subs)
+                    if subs:
+                        rec = struct.pack("<2sBBHHII", b"LA", 2, 0, 128, 0, int(rate or 44100), 0) + blk.tobytes()
+                        for q in subs:
+                            try:
+                                q.put_nowait(rec)
+                            except queue.Full:
+                                try:
+                                    q.get_nowait()
+                                    q.put_nowait(rec)
+                                except Exception:
+                                    pass
                 time.sleep(0.002 if got else 0.004)
         finally:
             try:
@@ -4284,6 +4328,7 @@ class App:
         self.tap_audio = MpcTapAudio(remote_host=self.conn.host,
                                      remote_user=getattr(self.conn, "user", "root"),
                                      pair=str(_cfg.get("tap_pair", "all") or "all"))
+        self.usb_audio = UsbCaptureBridge() if os.name == "nt" else None
         self.audio_source_pref = str(_cfg.get("audio_source", "auto") or "auto")
         self.tap_pair = str(_cfg.get("tap_pair", "all") or "all")
         if os.name == "nt" and bool(_cfg.get("asio_share", True)):
@@ -4362,10 +4407,11 @@ class App:
         self.root.after(2000, self._keepalive)
         threading.Thread(target=self._addin_watchdog_loop, daemon=True).start()
         self.usb_capture_bridge = None
-        if os.name == "nt" and bool(_cfg.get("usb_capture_publish", False)):
+        if self.usb_audio is not None and bool(_cfg.get("usb_capture_publish", False)):
             try:
-                self.usb_capture_bridge = UsbCaptureBridge()
-                self.usb_capture_bridge.start()
+                self.usb_audio.share = True
+                self.usb_audio.start()
+                self.usb_capture_bridge = self.usb_audio
             except Exception:
                 self.usb_capture_bridge = None
         if mvc_inputs is not None:
@@ -4460,9 +4506,12 @@ class App:
         link = getattr(self, "link_audio", None)
         tap = getattr(self, "tap_audio", None)
         rs_audio = getattr(self, "rs_audio", None)
+        usb = getattr(self, "usb_audio", None)
         if tap is None:
             return getattr(self, "audio", rs_audio or link)
         pref = (pref or "auto").lower()
+        if pref == "usb":
+            return usb if usb is not None else (rs_audio or link or tap)
         if pref == "tap":
             return tap
         if pref == "link":
@@ -10206,6 +10255,14 @@ class App:
             return "Audio device error: %s" % st["error"]
         via = rs.get("via", "local")
         via_note = " via the MPC-side receiver (SSH)" if via == "remote" else ""
+        if via == "usb":
+            if st.get("playing"):
+                rate = st.get("rate") or rs.get("rate") or 0
+                out_name = audio_device_label(getattr(self, "audio_device", ""))
+                return "Playing MPC USB audio capture (MPC Out 1/2 over USB, %d Hz) on %s." % (rate, out_name)
+            if rs.get("error"):
+                return "MPC USB Audio capture: %s" % str(rs["error"]).rstrip(".") + "."
+            return "Waiting for the MPC USB Audio capture..."
         if via == "tap":
             if st.get("playing"):
                 src = rs.get("source") or "MPC outputs"
@@ -10266,6 +10323,12 @@ class App:
             return "audio: device error", ERR
         if st.get("playing"):
             return ("audio: playing (MPC relay)" if rs.get("via") == "remote" else "audio: playing"), GREEN
+        if rs.get("via") == "usb":
+            if st.get("playing"):
+                return "audio: playing (USB)", GREEN
+            if rs.get("error"):
+                return "audio: USB capture unavailable", ACCENT
+            return "audio: waiting for USB capture", ACCENT
         if rs.get("via") == "tap":
             if st.get("playing"):
                 return "audio: playing (tap)", GREEN

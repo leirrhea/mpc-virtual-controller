@@ -2,19 +2,22 @@
 
 ## Unreleased
 
-- **USB audio path (no Wi-Fi audio):** two new config keys make the MPC USB Audio gadget
-  carry the audio while Windows' default output stays on the normal speakers:
+- **USB audio path (no Wi-Fi audio):** config keys make the MPC USB Audio gadget carry
+  the audio in both directions while Windows' default output stays on the normal speakers:
   `input_usb_device: "MPC USB Audio"` makes `MpcInputSender` play the desktop loopback
   through a waveOut sink (`WaveOutSink` in `mvc_inputs.py`) to the MPC USB Audio playback
   endpoint (MPC inputs 1/2) instead of the SSH MVI1 stream; no 9106 connection is opened.
-  `usb_capture_publish: true` starts `UsbCaptureBridge` in the app: WASAPI shared capture
-  of the MPC USB Audio capture endpoint (4 ch float 44.1 kHz; ch 0/1 = MPC Out 1/2 per
-  `to_host=out1,out2,in1,in2`) is packed into 128-frame blocks and published to
-  `Local\MPCVC-Tap`, so the MPC Virtual ASIO driver and MixPlexus receive MPC audio over
-  USB instead of the Wi-Fi engine tap. Verified live: `usbaudio.log` from computer live,
-  MixPlexus strips 1/2 meters, UMC ASIO master open, **zero nc 9105/9106 connections on
-  the MPC**, virtual ASIO callbacks matched to the UMC master (~346/s, readFails 0/s).
-  MixPlexus devices.json was set to UMC ASIO master + MPC Virtual ASIO (32 inputs).
+  `UsbCaptureBridge` (the new audio source) reads the MPC USB Audio capture endpoint
+  (WASAPI shared capture, 4 ch float 44.1 kHz; ch 0/1 = MPC Out 1/2 per
+  `to_host=out1,out2,in1,in2`), packs 128-frame stereo blocks and (a) feeds
+  `DesktopAudioPlayer` as LA records when `audio_source: "usb"` (so the app plays the
+  MPC's USB capture to the selected output, e.g. `asio:UMC ASIO Driver`, without
+  MixPlexus or the Wi-Fi tap) and (b) with `usb_capture_publish: true` publishes to
+  `Local\MPCVC-Tap` so the MPC Virtual ASIO driver still gets MPC audio over USB. The
+  audio-status tooltip/badge know the `usb` source. Verified live: `usbaudio.log`
+  `from computer`/`to computer` both ~44.1 kframes/s, 2 kHz in→out gain 0.994 (unity),
+  MPC screen responsive, asio_out helper playing, ring 44.1 kframes/s, **zero
+  nc 9105/9106 connections on the MPC**.
 - **MPC Virtual ASIO stability + app CPU:** `MpcTapAudio.enable_asio_share()` no longer
   adds a dummy subscriber queue: that made `_emit` build the 32-channel "mix all" LA record
   (16*128 Python adds per block, ~700k/s) and drop it, which starved both the 32-ch tap
