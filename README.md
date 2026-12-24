@@ -56,7 +56,7 @@ Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader 
   glossy lit caps with a glow; values: 0 off, 1 first colour dim, 2 second colour
   dim, 3 first colour full (white), 4 second colour full (red); pad-bank A/B/C/D
   show red with the active bank brighter.
-- **Virtual MPC inputs (computer ? MPC):** Settings > Audio > "MPC inputs" sends three
+- **Virtual MPC inputs (computer → MPC):** Settings > Audio > "MPC inputs" sends three
   independently enable-able sources into MPC Input 3/4 (Windows input device), Input 5/6
   (Desktop audio, WASAPI loopback of the Windows default playback device) and Input 7/8
   (WAV file, looping) over the MPC-side `mvc_audiotap.so` (6-channel stream on port 9106,
