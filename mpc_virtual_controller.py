@@ -231,6 +231,7 @@ SKINS = {
         "inner": (210, 62, 70), "shadow": (82, 13, 17),
         "ring": (125, 19, 26), "ring_outline": (75, 10, 14),
         "label": (255, 243, 233),
+        "shift": ((248, 235, 233), (224, 196, 193), (140, 20, 26), (104, 14, 18)),
     },
     "blue": {
         "name": "MPC One Gen2 Blue",
@@ -238,6 +239,7 @@ SKINS = {
         "inner": (100, 156, 235), "shadow": (16, 42, 96),
         "ring": (26, 66, 146), "ring_outline": (12, 32, 78),
         "label": (255, 243, 233),
+        "shift": ((236, 243, 253), (200, 217, 240), (22, 58, 138), (14, 40, 102)),
     },
     "gold": {
         "name": "MPC Gold",
@@ -245,6 +247,7 @@ SKINS = {
         "inner": (245, 222, 152), "shadow": (104, 76, 26),
         "ring": (168, 126, 48), "ring_outline": (86, 60, 18),
         "label": (255, 243, 233),
+        "shift": ((251, 244, 221), (225, 205, 158), (122, 82, 14), (86, 56, 10)),
     },
     "black": {
         "name": "MPC Black (One)",
@@ -252,6 +255,7 @@ SKINS = {
         "inner": (96, 100, 108), "shadow": (14, 14, 16),
         "ring": (50, 52, 56), "ring_outline": (14, 15, 17),
         "label": (243, 243, 240),
+        "shift": ((242, 240, 236), (206, 203, 198), (156, 34, 34), (104, 18, 18)),
     },
     "renaissance": {
         "name": "MPC Renaissance",
@@ -260,6 +264,7 @@ SKINS = {
         "ring": (168, 166, 158), "ring_outline": (92, 91, 86),
         "label": (52, 54, 58),
         "housing": ((96, 114, 130), (72, 88, 102), (44, 56, 66)),
+        "shift": ((250, 250, 246), (219, 218, 211), (150, 44, 44), (98, 20, 20)),
     },
     "colorblind": {
         "name": "Colorblind-friendly (High Contrast)",
@@ -268,6 +273,8 @@ SKINS = {
         "ring": (28, 42, 70), "ring_outline": (180, 195, 220),
         "label": (255, 236, 150),
         "housing": ((36, 42, 54), (10, 13, 20), (140, 155, 180)),
+        # high contrast without red/green hue reliance (amber/black like the trail colours)
+        "shift": ((255, 250, 222), (235, 220, 165), (92, 66, 0), (38, 28, 0)),
     },
     "cream": {
         "name": "Cream Retro (Live III)",
@@ -277,6 +284,7 @@ SKINS = {
         "label": (58, 54, 48),
         "sub": (120, 112, 98),          # Shift functions printed below the caps
         "grille": ((92, 88, 82), (70, 67, 62), (50, 48, 44)),
+        "shift": ((247, 243, 236), (219, 212, 202), (178, 44, 44), (122, 20, 20)),
     },
 }
 SKIN_ORDER = ("red", "blue", "gold", "black", "renaissance", "colorblind", "cream")
@@ -6257,28 +6265,41 @@ class App:
             out.append((b, rect))
         return out
 
+    def _shift_button_style(self):
+        """(top, bottom, rim, text) RGB colours for Shift buttons from the active skin."""
+        sk = getattr(self, "skin", None)
+        st = sk.get("shift") if isinstance(sk, dict) else None
+        if not st:
+            st = SKINS["cream"]["shift"]
+        return tuple(tuple(int(c) for c in col) for col in st)
+
+    @staticmethod
+    def _hex_rgb(rgb):
+        return "#%02x%02x%02x" % tuple(max(0, min(255, int(c))) for c in rgb)
+
     def _shift_button_photo(self, sub, w_px, h_px, sc):
         """PIL image of a compact Shift button: light cap, red rim, dark red single-line label."""
         cache = getattr(self, "_shift_img_cache", None)
         if cache is None:
             cache = self._shift_img_cache = {}
-        key = (str(sub), int(w_px), int(h_px), int(round(float(sc) * 1000)))
+        key = (str(sub), int(w_px), int(h_px), int(round(float(sc) * 1000)),
+               str(getattr(self, "skin_key", "")))
         if key in cache:
             return cache[key]
         if not HAVE_PIL:
             return None
+        top, bot, rim, txt = self._shift_button_style()
         R = 3
         W3, H3 = max(6, int(w_px)) * R, max(6, int(h_px)) * R
         img = Image.new("RGBA", (W3, H3), (0, 0, 0, 0))
         rad = min(7.0, max(3.0, min(w_px, h_px) * 0.30)) * R
-        _draw_round_gradient(img, (0, 0, W3 - 1, H3 - 1), rad,
-                             (247, 243, 236), (219, 212, 202), (178, 44, 44),
+        _draw_round_gradient(img, (0, 0, W3 - 1, H3 - 1), rad, top, bot, rim,
                              max(2.0, 1.5 * R), shadow=False)
         try:
             f = _panel_font(9.6 * R * float(sc), True)       # same font/size as panel labels
             d = ImageDraw.Draw(img)
             d.text((W3 / 2.0, H3 / 2.0 - 0.3 * R * float(sc)), str(sub), font=f,
-                   fill=(122, 20, 20, 255), anchor="mm")
+                   fill=txt + (255,), anchor="mm")
         except Exception:
             pass
         out = img.resize((max(6, int(w_px)), max(6, int(h_px))), _LANCZOS)
@@ -6322,13 +6343,15 @@ class App:
                         canvas.create_image((X0 + X1) / 2.0, (Y0 + Y1) / 2.0, image=photo,
                                             tags=("shift_btns",))
                     else:
-                        canvas.create_rectangle(X0, Y0, X1, Y1, fill="#efe9df", outline="#b22c2c",
+                        top, bot, rim, txt = self._shift_button_style()
+                        canvas.create_rectangle(X0, Y0, X1, Y1, fill=self._hex_rgb(bot),
+                                                outline=self._hex_rgb(rim),
                                                 width=max(1, int(round(1.6 * sc))), tags=("shift_btns",))
-                        canvas.create_line(X0 + 2, Y0 + 2, X1 - 2, Y0 + 2, fill="#fbf7f0",
+                        canvas.create_line(X0 + 2, Y0 + 2, X1 - 2, Y0 + 2, fill=self._hex_rgb(top),
                                            width=1, tags=("shift_btns",))
                         fs = -max(6, int(round(9.6 * sc)))
                         canvas.create_text((X0 + X1) / 2.0, (Y0 + Y1) / 2.0, text=sub,
-                                           fill="#7a1414", font=("Segoe UI", fs, "bold"),
+                                           fill=self._hex_rgb(txt), font=("Segoe UI", fs, "bold"),
                                            anchor="center", tags=("shift_btns",))
                 else:
                     canvas.create_rectangle(X0, Y0, X1, Y1, outline="#ff5252", width=1,

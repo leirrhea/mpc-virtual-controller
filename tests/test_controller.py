@@ -1600,6 +1600,10 @@ class ShiftButtonsAndFavoritesTests(unittest.TestCase):
         app._set_favorite_preset = lambda idx: m.App._set_favorite_preset(app, idx)
         app.favorite_presets = [{"name": "Preset 1", "favorites": []}]
         app.favorite_preset = 0
+        app.skin_key = "cream"
+        app.skin = m.SKINS["cream"]
+        app._shift_button_style = lambda: m.App._shift_button_style(app)
+        app._hex_rgb = m.App._hex_rgb
         app.set_status = lambda *a, **k: None
         return app
 
@@ -1998,6 +2002,57 @@ class ShiftButtonsAndFavoritesTests(unittest.TestCase):
                 self.assertGreaterEqual(rw, meas(sub) + 8.0, "%s: box narrower than its label" % b["name"])
                 self.assertEqual(rh, 16.0)
                 self.assertLess(rh, b["h"])
+
+    def test_shift_button_styles_per_skin(self):
+        def lum(rgb):
+            def f(c):
+                c = c / 255.0
+                return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+            r, g, b = rgb
+            return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+
+        def contrast(a, b):
+            la, lb = lum(a), lum(b)
+            hi, lo = max(la, lb), min(la, lb)
+            return (hi + 0.05) / (lo + 0.05)
+
+        for key in m.SKIN_ORDER:
+            sk = m.SKINS[key]
+            self.assertIn("shift", sk, "skin %s has no shift style" % key)
+            top, bot, rim, txt = sk["shift"]
+            # text must be clearly readable on the light cap in every skin
+            self.assertGreaterEqual(contrast(txt, top), 4.5, "%s: text vs top" % key)
+            self.assertGreaterEqual(contrast(txt, bot), 4.5, "%s: text vs bottom" % key)
+            # rim contrasts with the cap so the button outline stays visible
+            self.assertGreaterEqual(contrast(rim, top), 2.5, "%s: rim vs top" % key)
+            self.assertGreaterEqual(contrast(rim, bot), 2.0, "%s: rim vs bottom" % key)
+            # cap is light and the text dark on every skin (same visual language as normal caps)
+            self.assertGreater(lum(top), 0.45, "%s: cap too dark" % key)
+            self.assertLess(lum(txt), 0.12, "%s: text too light" % key)
+        # coloblind skin avoids red/green hue reliance (amber/black text)
+        r, g, b = m.SKINS["colorblind"]["shift"][3]
+        self.assertGreaterEqual(r, b + 20)
+        # the style helper reads the active skin
+        app = self._model_app()
+        app.skin_key = "blue"
+        app.skin = m.SKINS["blue"]
+        self.assertEqual(m.App._shift_button_style(app), m.SKINS["blue"]["shift"])
+        app.skin_key = "black"
+        app.skin = m.SKINS["black"]
+        self.assertEqual(m.App._shift_button_style(app), m.SKINS["black"]["shift"])
+        # fallback draw uses the skin colours (FakeCanvas, no PIL photos in tests)
+        app.canvas = self.FakeCanvas()
+        app._scale = 1.0
+        app._px = lambda x, y: (x, y)
+        app._canvas_fit_text = lambda text, font, max_width: text
+        app.shift_buttons = True
+        app._shift_button_photo = lambda *a, **k: None
+        m.App._draw_shift_buttons(app)
+        rects = [kw for kind, a, kw in app.canvas.items if kind == "rect"]
+        self.assertTrue(rects)
+        self.assertEqual(rects[0]["outline"], m.App._hex_rgb(m.SKINS["black"]["shift"][2]))
+        texts = [kw for kind, a, kw in app.canvas.items if kind == "text"]
+        self.assertEqual(texts[0]["fill"], m.App._hex_rgb(m.SKINS["black"]["shift"][3]))
 
     def test_shift_button_draw_and_press(self):
         app = self._model_app()

@@ -7,9 +7,12 @@
   exact panel label font/size (Segoe UI Bold 9.6 px, rendered with the panel's own font so
   long labels such as AUTOMATION / Q-LINK EDIT stay on one line and are never wrapped,
   clipped or shrunk), button width fitted to the label + padding, height 16 px (smaller
-  than every normal cap), light cap with red rim and dark red text. Positions/widths are
-  checked so no Shift button overlaps another cap, Shift button, pad, housing or the
-  faceplate edge (LATCH under NOTE REPEAT stays inside the faceplate). While enabled the
+  than every normal cap). Colours follow the active skin (each of the 7 skins has its own
+  Shift-button tint: light-tinted cap, matching dark rim + text; colorblind uses amber/black
+  with no red/green hue reliance, cream keeps the light cream cap with red rim/dark red
+  text, red/blue/gold are tinted to their faceplates, dark skins keep the readable light
+  cap). Positions/widths are checked so no Shift button overlaps another cap, Shift button,
+  pad, housing or the faceplate edge (LATCH under NOTE REPEAT stays inside the faceplate). While enabled the
   small printed Shift pills are hidden from the panel image; disabling (Settings > "Panel
   buttons & Favorites", config `shift_buttons`, default on) restores them. Right-click a
   Shift button adds/removes it in Favorites.
