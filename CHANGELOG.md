@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Screen preview load cap (`screen_fps`):** new optional config key caps the fps the app
+  asks the MPC add-in's `/stream` for (0 = mode default, 30 fps fast / 8 fps full).
+  Each streamed frame costs the MPC ~12 ms capture + ~18 ms PNG encode, so 30 fps is
+  heavy while the MPC UI animates. With `screen_fps: 12` measured: MPC CPU busy over a
+  4 s sample dropped from ~38% to ~25%, app CPU steady ~6% of a core (was ~14%), preview
+  verified live, chain check unchanged (9/9 corr 1.000).
 - **Desktop loopback: event-driven capture + smaller startup backlog:**
   `DesktopLoopbackSource` opens the default render loopback with
   `AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK` and blocks in

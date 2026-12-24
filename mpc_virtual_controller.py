@@ -4382,6 +4382,13 @@ class App:
         self.audio_device = str(_cfg.get("audio_device", "") or "")
         self.audio_delay_ms = clamp_audio_delay_ms(_cfg.get("audio_delay_ms", 0))
         self.screen_fast = bool(_cfg.get("screen_fast", False))
+        # Optional cap on the screen stream rate sent to the MPC add-in (0 = mode default:
+        # 30 fps fast / 8 fps full). Each streamed frame costs the MPC ~12 ms capture +
+        # ~18 ms PNG encode, so 30 fps is heavy on the MPC CPU while its UI animates.
+        try:
+            self.screen_fps = max(0, int(_cfg.get("screen_fps", 0) or 0))
+        except (TypeError, ValueError):
+            self.screen_fps = 0
         self._screen_gen = 0
         self._screen_resp = None
         self._screen_notice = ("Connecting to MPC screen...", "", False)
@@ -6527,6 +6534,9 @@ class App:
         fast = bool(getattr(self, "screen_fast", False))
         half = 1 if (fast or not HAVE_PIL) else 0
         fps = SCREEN_FAST_FPS if fast else SCREEN_FULL_FPS
+        cap = int(getattr(self, "screen_fps", 0) or 0)
+        if cap > 0:
+            fps = max(1, min(60, cap))
         return half, fps
 
     def _close_screen_stream(self):
