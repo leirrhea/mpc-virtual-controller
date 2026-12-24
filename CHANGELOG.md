@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Virtual MPC inputs - desktop audio crackle fix + ASIO playback bridge:** the WASAPI
+  loopback input source had three bugs that chopped/crackled the sound: `read()` returned
+  silence whenever the packet queue was momentarily empty even when buffered samples were
+  left (the stream was cut into gaps between device periods - same fix for the waveIn
+  device source); the loopback thread spun on `GetNextPacketSize` between device periods
+  (CPU starvation); and 48 kHz -> 44.1 kHz used per-packet nearest-neighbour resampling
+  (pitch jitter / clicks) - now a continuous-phase linear resampler, `AUDCLNT_BUFFERFLAGS
+  _SILENT` packets produce clean zeros, and the sender catches up instead of resetting its
+  clock. **ASIO output:** WASAPI loopback cannot hear audio played through an ASIO driver
+  (e.g. "ASIO: Focusrite USB ASIO"), so "Desktop audio (system loopback)" heard silence
+  while the app was playing the MPC audio to ASIO. A new `AppPlaybackFeed` now subscribes
+  to the app's active audio receiver and mixes the app's own played stream into the desktop
+  input while the Output device is ASIO (and "Play MPC audio on this PC" is on), so Input
+  5/6 carries it. Other applications' ASIO output still bypasses WASAPI loopback (route
+  those through the Windows default/Focusrite USB WASAPI device to capture them).
 - **Clickable Shift buttons (optional, compact single line):** each panel button's red
   Shift function is drawn as its own rounded button directly under the cap: one line at the
   exact panel label font/size (Segoe UI Bold 9.6 px, rendered with the panel's own font so

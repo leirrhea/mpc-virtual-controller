@@ -879,6 +879,216 @@ class DiscoveryAndAddinTests(unittest.TestCase):
             srv.server_close()
 
 
+class InputPipelineTests(unittest.TestCase):
+    """mvc_inputs: buffered reads + continuous resampling for the desktop/file inputs."""
+
+    @classmethod
+    def setUpClass(cls):
+        import mvc_inputs as mi
+        cls.mi = mi
+
+    def test_desktop_read_serves_buffered_remainder_without_new_packet(self):
+        src = self.mi.DesktopLoopbackSource()
+        # one 10 ms packet (1764 bytes = 441 stereo frames) -> 3 full 512-byte blocks + 228 rest
+        src._q.put_nowait(bytes(1764))
+        self.assertEqual(len(src.read(512)), 512)
+        self.assertEqual(len(src.read(512)), 512)   # served from the buffer, queue empty
+        self.assertEqual(len(src.read(512)), 512)
+        self.assertIsNone(src.read(512))            # only 228 bytes left, no new packet yet
+        src._q.put_nowait(bytes(284))               # next packet arrives
+        self.assertEqual(len(src.read(512)), 512)   # 228 + 284 = 512 exactly
+
+    def test_wavein_read_serves_buffered_remainder(self):
+        src = self.mi.WaveInSource()
+        src._queue.put_nowait(bytes(1700))
+        self.assertEqual(len(src.read(512)), 512)
+        self.assertEqual(len(src.read(512)), 512)
+        self.assertEqual(len(src.read(512)), 512)
+        self.assertIsNone(src.read(512))            # 164 left
+        src._queue.put_nowait(bytes(700))
+        self.assertEqual(len(src.read(512)), 512)
+        self.assertIsNone(src.read(512))            # 352 left
+        src._queue.put_nowait(bytes(200))
+        self.assertEqual(len(src.read(512)), 512)   # 352 + 200 = 552 -> 512, 40 left
+
+    def test_resample_48k_to_44100_is_continuous_and_exact_length(self):
+        import array, math
+        src = self.mi.DesktopLoopbackSource()
+        A = 12000
+        total_out = 0
+        prev_last = None
+        max_jump = 0
+        for blk in range(10):
+            frames = []
+            for i in range(480):
+                t = (blk * 480 + i) / 48000.0
+                v = int(A * math.sin(2 * math.pi * 440.0 * t))
+                frames += [v, v]
+            pcm = array.array("h", frames).tobytes()
+            out = src._resample(pcm, 48000)
+            a = array.array("h")
+            a.frombytes(out)
+            total_out += len(a) // 2
+            if prev_last is not None:
+                max_jump = max(max_jump, abs(a[0] - prev_last))
+            for k in range(2, len(a), 2):
+                max_jump = max(max_jump, abs(a[k] - a[k - 2]))
+            prev_last = a[-2]
+        # 4800 frames @48k = 0.1 s -> 4410 frames @44.1k (continuous phase, no dropped fractions)
+        self.assertIn(total_out, (4410, 4409, 4411))
+        # a 440 Hz sine at 44.1k moves <= A*2*pi*440/44100 ~ 752 between samples; linear
+        # interpolation stays well below the nearest-neighbour jitter (which spiked >1500)
+        self.assertLess(max_jump, 1100, "resampled waveform has discontinuities (max jump %d)" % max_jump)
+
+    def test_desktop_read_mixes_app_playback_extra(self):
+        import array
+        src = self.mi.DesktopLoopbackSource()
+        src._q.put_nowait(array.array("h", [1000, 2000] * 256).tobytes())   # 512-byte loopback block
+        src.add_pcm(array.array("h", [100, -200] * 256).tobytes())          # app playback block
+        out = src.read(512)
+        a = array.array("h"); a.frombytes(out)
+        self.assertEqual(len(a), 256)
+        self.assertEqual((a[0], a[1], a[2], a[3]), (1100, 1800, 1100, 1800))
+        # extra only (loopback silent/absent): the app playback still comes through
+        src2 = self.mi.DesktopLoopbackSource()
+        src2.add_pcm(array.array("h", [500, -500] * 256).tobytes())
+        a2 = array.array("h"); a2.frombytes(src2.read(512))
+        self.assertEqual((a2[0], a2[1]), (500, -500))
+        # clamping when both add up beyond int16
+        src3 = self.mi.DesktopLoopbackSource()
+        src3._q.put_nowait(array.array("h", [30000, -30000] * 256).tobytes())
+        src3._q.put_nowait(b"")
+        src3._q.put_nowait(array.array("h", [30000, -30000] * 256).tobytes())
+        src3.add_pcm(array.array("h", [30000, -30000] * 256).tobytes())
+        a3 = array.array("h"); a3.frombytes(src3.read(512))
+        self.assertEqual((a3[0], a3[1]), (32767, -32768))
+
+    def test_app_playback_feed_pushes_la_records_into_desktop(self):
+        import array, threading as th
+        mi = self.mi
+
+        class FakeReceiver:
+            def __init__(self):
+                self.subs = []
+                self.unsubs = []
+            def subscribe(self):
+                q = queue.Queue()
+                self.subs.append(q)
+                return q
+            def unsubscribe(self, q):
+                self.unsubs.append(q)
+
+        class FakeDesktop:
+            def __init__(self):
+                self.pcm = []
+            def add_pcm(self, pcm):
+                self.pcm.append(pcm)
+
+        rx = FakeReceiver()
+        desk = FakeDesktop()
+        feed = mi.AppPlaybackFeed(lambda: rx, desk, get_active=lambda: True)
+        feed.start()
+        try:
+            for _ in range(50):
+                if rx.subs:
+                    break
+                time.sleep(0.02)
+            self.assertTrue(rx.subs)
+            q = rx.subs[0]
+            payload = array.array("h", [123, -456] * 128).tobytes()
+            rec = struct.pack("<2sBBHHII", b"LA", 2, 0, 128, 0, 44100, 0) + payload
+            q.put(rec)
+            for _ in range(50):
+                if desk.pcm:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(desk.pcm[0], payload)
+            self.assertGreaterEqual(feed.sent, 1)
+        finally:
+            feed.stop()
+        self.assertTrue(rx.unsubs)
+
+    def test_app_playback_feed_resamples_48k_records(self):
+        import array
+        mi = self.mi
+
+        class FakeReceiver:
+            def __init__(self):
+                self.q = queue.Queue()
+            def subscribe(self):
+                return self.q
+            def unsubscribe(self, q):
+                pass
+
+        class FakeDesktop:
+            def __init__(self):
+                self.pcm = []
+            def add_pcm(self, pcm):
+                self.pcm.append(pcm)
+
+        rx = FakeReceiver(); desk = FakeDesktop()
+        feed = mi.AppPlaybackFeed(lambda: rx, desk, get_active=lambda: True)
+        feed.start()
+        try:
+            for _ in range(50):
+                if feed._q is not None:
+                    break
+                time.sleep(0.02)
+            import math
+            frames = [int(10000 * math.sin(2 * math.pi * 440.0 * i / 48000.0)) for i in range(480)]
+            payload = array.array("h", frames).tobytes()   # hmm stereo needed: duplicate
+            stereo = []
+            for v in frames:
+                stereo += [v, v]
+            payload = array.array("h", stereo).tobytes()
+            rec = struct.pack("<2sBBHHII", b"LA", 2, 0, 480, 0, 48000, 0) + payload
+            feed._q.put(rec)
+            for _ in range(60):
+                if desk.pcm:
+                    break
+                time.sleep(0.02)
+            self.assertTrue(desk.pcm)
+            out = array.array("h"); out.frombytes(desk.pcm[0])
+            self.assertEqual(len(out), 2 * 441)       # 480 @48k -> 441 @44.1k stereo
+        finally:
+            feed.stop()
+
+    def test_sender_enabled_sources(self):
+        s = self.mi.MpcInputSender("192.168.1.72", "root")
+        self.assertEqual(s.enabled_sources(), {"device": False, "desktop": False, "file": False})
+        s._enabled["desktop"] = True
+        self.assertEqual(s.enabled_sources(), {"device": False, "desktop": True, "file": False})
+
+    def test_push_silent_packet_outputs_silence(self):
+        src = self.mi.DesktopLoopbackSource()
+        src._push(None, 480, 2, 48000, 32, True, silent=True)
+        pcm = src._q.get_nowait()
+        self.assertEqual(len(pcm), 441 * 4)
+        self.assertEqual(set(pcm), {0})
+
+    def test_push_float32_stereo_converts_and_resamples(self):
+        import ctypes, math
+        src = self.mi.DesktopLoopbackSource()
+        vals = [0.5, -0.25] * 44100          # 1 s of stereo at 44.1 kHz
+        arr = (ctypes.c_float * len(vals))(*vals)
+        src._push(ctypes.addressof(arr), 44100, 2, 44100, 32, True)
+        # may arrive in several queue chunks? one push -> one chunk of 44100*4 bytes
+        pcm = src._q.get_nowait()
+        self.assertEqual(len(pcm), 44100 * 4)
+        import array
+        a = array.array("h"); a.frombytes(pcm[:8])
+        self.assertEqual(a[0], int(0.5 * 32767))
+        self.assertEqual(a[1], int(-0.25 * 32767))
+        # multi-channel mix (4 ch): only channels 0/1 are taken
+        src2 = self.mi.DesktopLoopbackSource()
+        vals4 = [0.25, -0.25, 0.9, -0.9] * 100
+        arr4 = (ctypes.c_float * len(vals4))(*vals4)
+        src2._push(ctypes.addressof(arr4), 100, 4, 44100, 32, True)
+        b = array.array("h"); b.frombytes(src2._q.get_nowait())
+        self.assertEqual(len(b), 200)
+        self.assertEqual((b[0], b[1], b[2], b[3]), (int(0.25 * 32767), int(-0.25 * 32767),) * 2)
+
+
 class LayoutAndStateTests(unittest.TestCase):
     def test_square_layout_geometry(self):
         app = make_app()

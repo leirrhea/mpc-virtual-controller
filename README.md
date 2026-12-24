@@ -56,6 +56,15 @@ Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader 
   glossy lit caps with a glow; values: 0 off, 1 first colour dim, 2 second colour
   dim, 3 first colour full (white), 4 second colour full (red); pad-bank A/B/C/D
   show red with the active bank brighter.
+- **Virtual MPC inputs (computer ? MPC):** Settings > Audio > "MPC inputs" sends three
+  independently enable-able sources into MPC Input 3/4 (Windows input device), Input 5/6
+  (Desktop audio, WASAPI loopback of the Windows default playback device) and Input 7/8
+  (WAV file, looping) over the MPC-side `mvc_audiotap.so` (6-channel stream on port 9106,
+  written into the engine's input buffer; Inputs 1/2 stay the hardware capture), with
+  live level readouts and "Record what is sent". When the app's Output device is an ASIO
+  driver (e.g. Focusrite USB ASIO), the MPC audio the app itself plays through ASIO is
+  mixed into the desktop input too (WASAPI loopback cannot hear ASIO; other apps' ASIO
+  output still bypasses loopback).
 - **Optional clickable Shift buttons:** each red Shift function is a compact single-line
   button directly under its panel button (panel label font/size, width fitted to the label,
   never wrapped or overlapping; tinted to the active skin - every skin has its own readable

@@ -4052,6 +4052,7 @@ class App:
                     file_path=str(_cfg.get("input_file", "") or ""))
             except Exception:
                 self.input_sender = None
+        self._app_audio_feed = None
         self._audio_badge_next = 0.0
         self._obs_capture_lock = threading.Lock()
         self._top_hwnd = None
@@ -4095,6 +4096,8 @@ class App:
             self.audio_player.enable()
         self.root.after(2000, self._keepalive)
         threading.Thread(target=self._addin_watchdog_loop, daemon=True).start()
+        if mvc_inputs is not None:
+            threading.Thread(target=self._input_bridge_loop, daemon=True).start()
         threading.Thread(target=ensure_audiotap, args=(self.conn.host, getattr(self.conn, "user", "root")),
                          daemon=True).start()
         if getattr(self, "device_layout", None):
@@ -4121,6 +4124,57 @@ class App:
         if st.get("error"):
             s += "   " + str(st["error"])[:60]
         return s
+
+    def _input_playback_bridge_wanted(self):
+        """True when the "Desktop audio" input should also carry the app's own playback.
+
+        WASAPI loopback captures Windows shared-mode render endpoints only. When the app plays
+        the MPC audio through an ASIO driver (e.g. "ASIO: Focusrite USB ASIO"), ASIO bypasses
+        the Windows mixer so the loopback hears silence; the app's own played stream is then
+        mixed into the desktop input via AppPlaybackFeed.
+        """
+        try:
+            ins = getattr(self, "input_sender", None)
+            if ins is None or mvc_inputs is None:
+                return False
+            dev = str(getattr(self, "audio_device", "") or "")
+            if not dev.lower().startswith("asio:"):
+                return False
+            if not bool(getattr(self, "desktop_audio_enabled", False)):
+                return False
+            return bool(ins.enabled_sources().get("desktop"))
+        except Exception:
+            return False
+
+    def _sync_input_playback_bridge(self):
+        ins = getattr(self, "input_sender", None)
+        if ins is None or mvc_inputs is None:
+            return
+        want = self._input_playback_bridge_wanted()
+        feed = getattr(self, "_app_audio_feed", None)
+        if want and feed is None:
+            try:
+                feed = mvc_inputs.AppPlaybackFeed(
+                    lambda: getattr(self, "audio", None), ins.desktop,
+                    get_active=lambda: bool(getattr(self, "desktop_audio_enabled", False)))
+                feed.start()
+                self._app_audio_feed = feed
+            except Exception:
+                self._app_audio_feed = None
+        elif not want and feed is not None:
+            try:
+                feed.stop()
+            except Exception:
+                pass
+            self._app_audio_feed = None
+
+    def _input_bridge_loop(self):
+        while not getattr(self, "_closing", False):
+            try:
+                self._sync_input_playback_bridge()
+            except Exception:
+                pass
+            time.sleep(1.0)
 
     # ------------------------------------------------------------- audio source
     def _pick_audio_source(self, pref):
@@ -9929,6 +9983,10 @@ class App:
             c["audio"] = self.desktop_audio_enabled
             save_config(c)
             self.set_status("Desktop audio: %s" % ("on" if self.desktop_audio_enabled else "off"))
+            try:
+                self._sync_input_playback_bridge()
+            except Exception:
+                pass
             audio_status_var.set(self._audio_status_text())
 
         RoundCheck(body, "Play MPC audio on this PC", audio_var, audio_changed,
@@ -10069,6 +10127,10 @@ class App:
             c["audio_device"] = dev
             save_config(c)
             self.set_status("Audio output: %s" % (label,))
+            try:
+                self._sync_input_playback_bridge()
+            except Exception:
+                pass
             audio_status_var.set(self._audio_status_text())
 
         om = tk.OptionMenu(body, device_var, *device_labels, command=device_selected)
@@ -10139,9 +10201,18 @@ class App:
                 on = bool(in_desk_var.get())
                 ins.configure(desktop_on=on)
                 _save_in(input_desktop_on=on)
+                try:
+                    self._sync_input_playback_bridge()
+                except Exception:
+                    pass
 
             RoundCheck(body, "Input 5/6 \u2014 Desktop audio (system loopback)", in_desk_var, in_desk_toggle,
                        bg=CARD_BG).pack(anchor="w", pady=(8, 0))
+            tk.Label(body, text="Captures the Windows default playback device. When the Output device above is an "
+                                "ASIO driver (e.g. Focusrite USB ASIO), the MPC audio this app plays through ASIO is "
+                                "mixed in too, because WASAPI loopback cannot hear ASIO output.",
+                     bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
+                     font=("Segoe UI", 8)).pack(anchor="w")
 
             def in_file_toggle():
                 on = bool(in_file_var.get())
@@ -10913,6 +10984,12 @@ class App:
                 self._obs_server.shutdown()
                 self._obs_server.server_close()
                 self._obs_server = None
+        except Exception:
+            pass
+        try:
+            if getattr(self, "_app_audio_feed", None) is not None:
+                self._app_audio_feed.stop()
+                self._app_audio_feed = None
         except Exception:
             pass
         try:

@@ -9,6 +9,7 @@ frames per packet):
     WAV file (looping)             -> MPC Input 7/8
 Inputs 1/2 are the MPC's hardware capture and are not touched.
 """
+import array
 import ctypes
 import os
 import queue
@@ -231,17 +232,18 @@ class WaveInSource:
             return False
 
     def read(self, nbytes):
-        try:
-            chunk = self._queue.get_nowait()
-        except queue.Empty:
-            return None
-        # keep one pending remainder
+        # Serve the pending remainder first; only pull from the callback queue when needed.
         with self._lock:
-            pend = getattr(self, "_pend", b"") + chunk
+            pend = getattr(self, "_pend", b"")
+            while len(pend) < nbytes:
+                try:
+                    pend += self._queue.get_nowait()
+                except queue.Empty:
+                    break
             if len(pend) >= nbytes:
                 out, self._pend = pend[:nbytes], pend[nbytes:]
                 return out
-            self._pend = pend[-8192:]
+            self._pend = pend[-32768:]
         return None
 
     def close(self):
@@ -298,6 +300,12 @@ class DesktopLoopbackSource:
         self._lock = threading.Lock()
         self._q = queue.Queue(maxsize=400)
         self._buf = b""
+        self._rs_buf = array.array("h")        # pending stereo int16 frames at the device rate
+        self._rs_pos = 0.0                      # fractional read position inside _rs_buf (frames)
+        self._packets = 0
+        self._silent = 0
+        self._extra = b""                       # app-playback PCM mixed in (44.1 kHz stereo int16)
+        self.extra_blocks = 0
 
     def start(self):
         self.stop()
@@ -305,6 +313,19 @@ class DesktopLoopbackSource:
             self.error = "desktop audio needs Windows"
             return False
         self.error = ""
+        self._buf = b""
+        self._rs_buf = array.array("h")
+        self._rs_pos = 0.0
+        self._packets = 0
+        self._silent = 0
+        with self._lock:
+            self._extra = b""
+            self.extra_blocks = 0
+        try:
+            while True:
+                self._q.get_nowait()
+        except queue.Empty:
+            pass
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, args=(self._stop,), daemon=True)
         self._thread.start()
@@ -386,72 +407,324 @@ class DesktopLoopbackSource:
                     hr = _com_call(cap, 3, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.UINT), ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(ctypes.c_ulonglong), ctypes.POINTER(ctypes.c_ulonglong)], ctypes.byref(data), ctypes.byref(nf), ctypes.byref(flags), ctypes.byref(devpos), ctypes.byref(qpc))
                     if hr != 0:
                         break
-                    if nf.value and data.value:
-                        self._push(data.value, nf.value, nch, rate, bps, is_float)
+                    if nf.value:
+                        is_silent = bool(flags.value & 0x2)      # AUDCLNT_BUFFERFLAGS_SILENT
+                        if is_silent or not data.value:
+                            self._push(None, nf.value, nch, rate, bps, is_float, silent=True)
+                        else:
+                            self._push(data.value, nf.value, nch, rate, bps, is_float)
                         got += nf.value
                     _com_call(cap, 4, ctypes.c_long, [wintypes.UINT], nf.value)
-                if got == 0:
-                    time.sleep(0.004)
+                # Always yield a little: polling GetNextPacketSize in a tight loop burned a core
+                # between device periods and starved the sender thread (dropped/crackly audio).
+                time.sleep(0.002 if got else 0.004)
             _com_call(client, 11, ctypes.c_long, [])     # Stop
         except Exception as e:
             self.error = str(e)
         finally:
             self.running = False
 
-    def _push(self, ptr, nframes, nch, rate, bps, is_float):
-        try:
-            bps_b = (bps // 8) if bps else (4 if is_float else 2)
-            raw = ctypes.string_at(ptr, nframes * nch * bps_b)
-            # to stereo int16 at source rate
-            out = bytearray(nframes * 4)
-            if is_float and bps_b == 4:
-                for i in range(nframes):
-                    for c in range(2):
-                        sc = c if c < nch else 0
-                        v = struct.unpack_from("<f", raw, (i * nch + sc) * 4)[0]
-                        if not (v == v):
-                            v = 0.0
-                        v = max(-1.0, min(1.0, v))
-                        struct.pack_into("<h", out, i * 4 + c * 2, int(v * 32767))
-            elif bps_b == 2:
-                for i in range(nframes):
-                    for c in range(2):
-                        sc = c if c < nch else 0
-                        struct.pack_into("<h", out, i * 4 + c * 2, struct.unpack_from("<h", raw, (i * nch + sc) * 2)[0])
-            else:
-                return
-            pcm = bytes(out)
-            if rate != RATE and len(pcm) >= 4:
-                frames = len(pcm) // 4
-                newn = max(1, int(frames * RATE / float(rate)))
-                res = bytearray(newn * 4)
-                for i in range(newn):
-                    a = i * rate / float(RATE)
-                    j = int(a)
-                    if j >= frames:
-                        j = frames - 1
-                    res[i * 4:i * 4 + 4] = pcm[j * 4:j * 4 + 4]
-                pcm = bytes(res)
+    def _put_pcm(self, pcm):
+        if pcm:
             try:
                 self._q.put_nowait(pcm)
             except queue.Full:
                 pass
+
+    def _resample(self, pcm, rate):
+        """Linear-interpolation resample of stereo int16 from `rate` to 44100 with continuous
+        phase across chunks (nearest-neighbour per packet jittered the pitch and cracked)."""
+        if rate == RATE:
+            return pcm
+        a = array.array("h")
+        a.frombytes(pcm)
+        buf = self._rs_buf
+        buf.extend(a)
+        step = float(rate) / float(RATE)          # input frames per output frame
+        pos = self._rs_pos
+        n = len(buf) // 2
+        out = array.array("h")
+        append = out.append
+        while int(pos) + 1 < n:
+            i = int(pos)
+            fr = pos - i
+            o = i * 2
+            l0, r0 = buf[o], buf[o + 1]
+            l1, r1 = buf[o + 2], buf[o + 3]
+            append(int(l0 + (l1 - l0) * fr + (0.5 if l1 >= l0 else -0.5)))
+            append(int(r0 + (r1 - r0) * fr + (0.5 if r1 >= r0 else -0.5)))
+            pos += step
+        if len(buf) > 2 * 8192:                   # keep memory bounded on long stalls
+            drop = max(0, int(pos) - 2)
+            del buf[:drop * 2]
+            pos -= drop
+        self._rs_pos = pos
+        return out.tobytes()
+
+    def _push(self, ptr, nframes, nch, rate, bps, is_float, silent=False):
+        try:
+            self._packets += 1
+            if silent or not ptr:
+                self._silent += 1
+                if rate == RATE:
+                    self._put_pcm(bytes(nframes * 4))
+                else:
+                    out_n = int(round(nframes * RATE / float(rate)))
+                    self._put_pcm(bytes(max(1, out_n) * 4))
+                return
+            bps_b = (bps // 8) if bps else (4 if is_float else 2)
+            raw = ctypes.string_at(ptr, nframes * nch * bps_b)
+            out = array.array("h")
+            append = out.append
+            if is_float and bps_b == 4:
+                a = array.array("f")
+                a.frombytes(raw)
+                if nch >= 2:
+                    vals = a
+                    i = 0
+                    ln = len(vals)
+                    while i + 1 < ln:
+                        l = vals[i]
+                        r = vals[i + 1]
+                        i += nch
+                        if l != l:
+                            l = 0.0
+                        elif l > 1.0:
+                            l = 1.0
+                        elif l < -1.0:
+                            l = -1.0
+                        if r != r:
+                            r = 0.0
+                        elif r > 1.0:
+                            r = 1.0
+                        elif r < -1.0:
+                            r = -1.0
+                        append(int(l * 32767.0))
+                        append(int(r * 32767.0))
+                else:
+                    for v in a:
+                        if v != v:
+                            v = 0.0
+                        elif v > 1.0:
+                            v = 1.0
+                        elif v < -1.0:
+                            v = -1.0
+                        s = int(v * 32767.0)
+                        append(s)
+                        append(s)
+            elif bps_b == 2:
+                a = array.array("h")
+                a.frombytes(raw)
+                if nch >= 2:
+                    for i in range(0, len(a) - 1, nch):
+                        append(a[i])
+                        append(a[i + 1])
+                else:
+                    for v in a:
+                        append(v)
+                        append(v)
+            elif bps_b == 4:                      # 32-bit int PCM
+                a = array.array("i")
+                a.frombytes(raw)
+                if nch >= 2:
+                    for i in range(0, len(a) - 1, nch):
+                        append(a[i] >> 16)
+                        append(a[i + 1] >> 16)
+                else:
+                    for v in a:
+                        s = v >> 16
+                        append(s)
+                        append(s)
+            else:
+                return
+            if len(out) & 1:
+                out.pop()
+            self._put_pcm(self._resample(out.tobytes(), rate))
         except Exception:
             pass
 
-    def read(self, nbytes):
-        try:
-            chunk = self._q.get_nowait()
-        except queue.Empty:
-            return None
+    def add_pcm(self, pcm):
+        """Mix in PCM the WASAPI loopback cannot see (the app's own ASIO playback), 44.1 kHz stereo."""
+        if not pcm:
+            return
         with self._lock:
-            pend = self._buf + chunk
-            if len(pend) >= nbytes:
-                out, self._buf = pend[:nbytes], pend[nbytes:]
-                self._buf = self._buf[-32768:]
-                return out
-            self._buf = pend[-32768:]
-        return None
+            self._extra += pcm
+            if len(self._extra) > 2 * BLOCK_BYTES:
+                self._extra = self._extra[-2 * BLOCK_BYTES:]
+            self.extra_blocks += 1
+
+    @staticmethod
+    def _mix_pcm(a, b):
+        aa = array.array("h")
+        bb = array.array("h")
+        aa.frombytes(a)
+        bb.frombytes(b)
+        out = array.array("h", [0] * len(aa))
+        for i in range(len(aa)):
+            v = aa[i] + bb[i]
+            if v > 32767:
+                v = 32767
+            elif v < -32768:
+                v = -32768
+            out[i] = v
+        return out.tobytes()
+
+    def read(self, nbytes):
+        # Serve the pending remainder first; only pull new chunks when the buffer is short.
+        # (The old version returned silence whenever the WASAPI queue happened to be empty,
+        # chopping the stream into gaps between device periods -> crackle / low level.)
+        # When the local output is an ASIO driver the loopback cannot hear the app's own
+        # playback; that PCM arrives via add_pcm() and is mixed in here.
+        with self._lock:
+            while len(self._buf) < nbytes:
+                try:
+                    self._buf += self._q.get_nowait()
+                except queue.Empty:
+                    break
+            base = None
+            if len(self._buf) >= nbytes:
+                base, self._buf = self._buf[:nbytes], self._buf[nbytes:]
+            ex = None
+            if len(self._extra) >= nbytes:
+                ex, self._extra = self._extra[:nbytes], self._extra[nbytes:]
+        if base is None:
+            return ex
+        if ex is None:
+            return base
+        return self._mix_pcm(base, ex)
+
+
+# ---------------------------------------------------------------- app playback bridge
+class AppPlaybackFeed:
+    """Feed the app's own played audio into a DesktopLoopbackSource.
+
+    WASAPI loopback only captures Windows shared-mode render endpoints; audio the app plays
+    through an ASIO driver (e.g. "ASIO: Focusrite USB ASIO") bypasses the Windows mixer, so
+    the loopback hears silence while the MPC audio is clearly playing. This bridge subscribes
+    to the app's active audio receiver (the same 'LA' PCM records the desktop player sends to
+    the ASIO helper) and adds that PCM to the DesktopLoopbackSource, so "Desktop audio
+    (system loopback)" carries it as well.
+    """
+
+    def __init__(self, get_receiver, desktop, get_active=None):
+        self.get_receiver = get_receiver
+        self.desktop = desktop
+        self.get_active = get_active
+        self.sent = 0
+        self._stop = None
+        self._thread = None
+        self._q = None
+        self._receiver = None
+        self._rs_buf = array.array("h")
+        self._rs_pos = 0.0
+
+    def start(self):
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, args=(self._stop,), daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        st, t = self._stop, self._thread
+        self._stop = None
+        self._thread = None
+        if st is not None:
+            st.set()
+        q, rx = self._q, self._receiver
+        self._q = None
+        self._receiver = None
+        if rx is not None and q is not None:
+            try:
+                rx.unsubscribe(q)
+            except Exception:
+                pass
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout=1.0)
+
+    def _resample(self, pcm, rate):
+        if rate == RATE:
+            return pcm
+        a = array.array("h")
+        a.frombytes(pcm)
+        buf = self._rs_buf
+        buf.extend(a)
+        step = float(rate) / float(RATE)
+        pos = self._rs_pos
+        n = len(buf) // 2
+        out = array.array("h")
+        append = out.append
+        while int(pos) + 1 < n:
+            i = int(pos)
+            fr = pos - i
+            o = i * 2
+            l0, r0 = buf[o], buf[o + 1]
+            l1, r1 = buf[o + 2], buf[o + 3]
+            append(int(l0 + (l1 - l0) * fr + (0.5 if l1 >= l0 else -0.5)))
+            append(int(r0 + (r1 - r0) * fr + (0.5 if r1 >= r0 else -0.5)))
+            pos += step
+        if len(buf) > 2 * 8192:
+            drop = max(0, int(pos) - 2)
+            del buf[:drop * 2]
+            pos -= drop
+        self._rs_pos = pos
+        return out.tobytes()
+
+    def _run(self, stop):
+        while not stop.is_set():
+            try:
+                rx = self.get_receiver() if callable(self.get_receiver) else self.get_receiver
+            except Exception:
+                rx = None
+            if rx is not self._receiver:
+                old, oldq = self._receiver, self._q
+                self._receiver, self._q = rx, None
+                if old is not None and oldq is not None:
+                    try:
+                        old.unsubscribe(oldq)
+                    except Exception:
+                        pass
+                if rx is not None:
+                    try:
+                        self._q = rx.subscribe()
+                    except Exception:
+                        self._q = None
+                self._rs_buf = array.array("h")
+                self._rs_pos = 0.0
+            q = self._q
+            if q is None:
+                time.sleep(0.1)
+                continue
+            try:
+                rec = q.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            except Exception:
+                time.sleep(0.05)
+                continue
+            try:
+                if callable(self.get_active):
+                    try:
+                        if not self.get_active():
+                            continue
+                    except Exception:
+                        pass
+                if not rec or len(rec) < 20 or rec[:2] != b"LA":
+                    continue
+                nch = rec[2]
+                frames = struct.unpack_from("<H", rec, 4)[0]
+                rate = struct.unpack_from("<I", rec, 8)[0] or RATE
+                if nch != 2 or frames < 1 or rate < 8000:
+                    continue
+                size = frames * 4
+                if len(rec) < 16 + size:
+                    continue
+                pcm = self._resample(rec[16:16 + size], rate)
+                if pcm:
+                    self.desktop.add_pcm(pcm)
+                    self.sent += 1
+            except Exception:
+                continue
 
 
 # ---------------------------------------------------------------- sender
@@ -512,6 +785,10 @@ class MpcInputSender:
     def active(self):
         with self._lock:
             return any(self._enabled.values())
+
+    def enabled_sources(self):
+        with self._lock:
+            return dict(self._enabled)
 
     def _apply_sources(self):
         with self._lock:
@@ -630,7 +907,7 @@ class MpcInputSender:
             wait = nxt - time.monotonic()
             if wait > 0:
                 time.sleep(wait)
-            else:
+            elif wait < -0.05:                 # long stall (sleep/blocked): resync the clock
                 nxt = time.monotonic()
         try:
             if proc is not None:
