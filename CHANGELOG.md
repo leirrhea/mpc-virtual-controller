@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Big screen:** right-click inside the Big screen window now closes it (the same gesture
+  that opens it by right-clicking the remote screen).
+
 ## 1.1.0 - 2026-12-24
 
 Desktop companion for Akai MPC One / One+ / MPC Live III / Akai Force / other MPC OS 3.x units

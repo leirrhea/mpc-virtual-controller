@@ -1807,5 +1807,85 @@ class DirectConnectionTests(unittest.TestCase):
             self.assertNotIn("direct", c)
 
 
+class BigScreenRightClickTests(unittest.TestCase):
+    def test_right_click_closes_big_screen(self):
+        app = DummyApp()
+
+        class FakeWindow:
+            def __init__(self):
+                self.destroyed = False
+
+            def destroy(self):
+                self.destroyed = True
+
+        w = FakeWindow()
+        app._popups = {"bigscreen": w}
+        app.big_label = object()
+        app.big_photo = object()
+        app._close_popup = lambda key, ww: m.App._close_popup(app, key, ww)
+        self.assertEqual(m.App._big_right(app, None), "break")
+        self.assertTrue(w.destroyed)
+        self.assertNotIn("bigscreen", app._popups)
+        self.assertIsNone(app.big_label)
+        self.assertIsNone(app.big_photo)
+        # nothing open: harmless
+        self.assertEqual(m.App._big_right(app, None), "break")
+
+    def test_open_big_screen_binds_right_click_to_close(self):
+        app = DummyApp()
+        app._popups = {}
+        app.big_label = None
+        app.big_photo = None
+        app._last_frame_pil = None
+        app._close_popup = lambda key, ww: m.App._close_popup(app, key, ww)
+        app._big_down = app._big_move = app._big_up = lambda e: None
+        app._big_right = lambda e=None: m.App._big_right(app, e)
+
+        class FakeLabel:
+            def __init__(self, *a, **k):
+                self.bound = {}
+                self.cursor = None
+
+            def pack(self, **k):
+                pass
+
+            def configure(self, **k):
+                if "cursor" in k:
+                    self.cursor = k["cursor"]
+
+            def bind(self, seq, fn):
+                self.bound[seq] = fn
+
+        class FakeWindow:
+            def __init__(self):
+                self.bound = {}
+                self.destroyed = False
+
+            def bind(self, seq, fn):
+                self.bound[seq] = fn
+
+            def destroy(self):
+                self.destroyed = True
+
+        w = FakeWindow()
+        label = FakeLabel()
+
+        def fake_toplevel(key, title, geometry):
+            app._popups[key] = w
+            return w, True
+
+        app._toplevel = fake_toplevel
+        with mock.patch.object(m.tk, "Label", return_value=label), \
+             mock.patch.object(m, "HAVE_PIL", False):
+            m.App.open_big_screen(app)
+        self.assertIs(app.big_label, label)
+        self.assertEqual(label.cursor, "hand2")
+        self.assertIn("<Button-3>", label.bound)
+        self.assertIn("<Button-3>", w.bound)
+        label.bound["<Button-3>"](None)
+        self.assertTrue(w.destroyed)
+        self.assertNotIn("bigscreen", app._popups)
+
+
 if __name__ == "__main__":
     unittest.main()

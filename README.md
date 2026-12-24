@@ -39,8 +39,9 @@ Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader 
 ## Features
 
 - Live 1280x800 MPC screen stream embedded in the window, click/drag = touch.
-  `Big screen` opens a native 1280x800 live window; `Full screen`/F11 toggles
-  fullscreen (Esc exits).
+  `Big screen` opens a native 1280x800 live window; right-clicking the remote screen
+  opens it too, and right-clicking inside the Big screen closes it. `Full screen`/F11
+  toggles fullscreen (Esc exits).
 - Measured MPC One+ panel layout: screen, 4x4 pads, Q-Link knob column, Q-LINK
   button + 4 bank LEDs, pad-bank A/B/C/D (+ E/F/G/H), left column (FULL LEVEL ..
   NOTE REPEAT), MAIN/BROWSE/TRACK MIX/TRACK MUTE/NEXT SEQ, MENU/SHIFT, TAP TEMPO
@@ -286,7 +287,7 @@ bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the butt
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
 button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode, screen-cap Diagnostics warning, live screen-loop mode switching/reconnect, Link Audio relay auto-reconnect, waveOut/ASIO device selection, expander button state/visibility and Fast-screen toolbar visibility, audio backlog trimming, Live III/Force
-device layouts/profiles/light maps, direct-mode connection liveness, Remote Screen screen sharing/audio and MP4 recording, the on-screen stream status notices, the audio/video sync delay, the Force data-wheel touch mapping, and the virtual Q-Link panel + A/B crossfader card / on-screen widget detection/mapping/CC bridge, double-click reset, crossfader screen read-back, the saved Remote Screen source preference and the restart-relaunch helper. 106 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+device layouts/profiles/light maps, direct-mode connection liveness, Remote Screen screen sharing/audio and MP4 recording, the on-screen stream status notices, the audio/video sync delay, the Force data-wheel touch mapping, and the virtual Q-Link panel + A/B crossfader card / on-screen widget detection/mapping/CC bridge, double-click reset, crossfader screen read-back, the saved Remote Screen source preference, the restart-relaunch helper, and the Big screen right-click close. 108 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).

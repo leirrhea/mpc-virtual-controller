@@ -6127,6 +6127,13 @@ class App:
     def _big_up(self, event):
         self._touch_up()
 
+    def _big_right(self, event=None):
+        """Right-click in the Big screen window closes it (the gesture that opens it)."""
+        w = self._popups.get("bigscreen")
+        if w is not None:
+            self._close_popup("bigscreen", w)
+        return "break"
+
     # ------------------------------------------------------- canvas input
     def _canvas_base_xy(self, event):
         if not self._scale:
@@ -7573,6 +7580,8 @@ class App:
         self.big_label.bind("<ButtonPress-1>", self._big_down)
         self.big_label.bind("<B1-Motion>", self._big_move)
         self.big_label.bind("<ButtonRelease-1>", self._big_up)
+        self.big_label.bind("<Button-3>", self._big_right)
+        w.bind("<Button-3>", self._big_right)
         self.big_label.configure(cursor="hand2")
         if HAVE_PIL and self._last_frame_pil is not None:
             self._update_big_screen(self._last_frame_pil)
