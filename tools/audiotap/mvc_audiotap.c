@@ -73,11 +73,87 @@ static int (*real_writei)(void *pcm, const void *buf, unsigned long frames) = NU
  * original runs we copy the latest block into the 32-channel IO buffer channels
  * 2..7 (MPC inputs 3/4, 5/6, 7/8; inputs 1/2 are the hardware codec capture). */
 #define IN_PORT 9106
+/* Incoming blocks are queued FIFO and one block is consumed per engine processBlock
+ * call - exactly matching the engine's 128-frame period. (The old code took "the latest
+ * block", so SSH/TCP/timer jitter made the hook repeat or skip 128-frame chunks every
+ * few ms, which crackled badly on the MPC side.) */
+#define IN_QSIZE 64
+#define IN_PREFILL 24           /* jitter buffer cushion before playback starts (~70 ms) */
+#define IN_HIGH 40              /* above this depth (116 ms) one old block is dropped per push */
+#define IN_TRIM_EVERY 64        /* every N engine callbacks, nudge the depth toward the target */
+static int g_in_pops = 0;
+static int g_in_dup_next = 0;
+static uint32_t g_in_fixes = 0;
 static pthread_mutex_t g_in_lock = PTHREAD_MUTEX_INITIALIZER;
-static int16_t g_in_data[6 * MAX_FRAMES];
-static int g_in_frames = 0;
-static uint32_t g_in_seq = 0, g_in_used = 0;
+static int16_t g_q_data[IN_QSIZE][6 * MAX_FRAMES];
+static int g_q_frames[IN_QSIZE];
+static int g_q_head = 0, g_q_tail = 0;
+static int16_t g_in_last[6 * MAX_FRAMES];
+static int g_in_last_frames = 0;
+static int g_in_have_last = 0;
+static int g_in_started = 0;
+static int g_in_underrun_run = 0;
+static volatile int g_in_active = 0;
+static uint32_t g_in_drops = 0, g_in_underruns = 0, g_in_blocks = 0;
+static uint32_t g_cap_base_drops = 0, g_cap_base_underruns = 0;
 static void (*g_orig_pb)(void *, void *, void *) = NULL;
+
+/* Optional diagnostic capture (inert unless /tmp/mvc-incap exists): captures the next ~5 s
+ * of received MVI1 blocks (/tmp/mvc-in-rx.raw) and of blocks actually written into the
+ * engine's input channels (/tmp/mvc-in-tx.raw) - 6ch int16, 128 frames per 1536-byte block -
+ * then writes /tmp/mvc-in-stats.txt and creates /tmp/mvc-incap.done. Remove the markers
+ * to capture again. */
+#define CAP_BLOCKS 1300
+static int g_cap = 0;
+static long g_cap_rx_n = 0, g_cap_tx_n = 0;
+static FILE *g_cap_rx = NULL, *g_cap_tx = NULL;
+
+static void cap_rx_locked(const void *data, size_t len) {
+    if (!g_cap) {
+        if (access("/tmp/mvc-incap", F_OK) != 0) return;
+        if (access("/tmp/mvc-incap.done", F_OK) == 0) return;
+        g_cap_rx = fopen("/tmp/mvc-in-rx.raw", "wb");
+        g_cap_tx = fopen("/tmp/mvc-in-tx.raw", "wb");
+        if (!g_cap_rx || !g_cap_tx) {
+            if (g_cap_rx) fclose(g_cap_rx);
+            if (g_cap_tx) fclose(g_cap_tx);
+            g_cap_rx = g_cap_tx = NULL;
+            return;
+        }
+        g_cap = 1;
+        g_cap_rx_n = 0;
+        g_cap_tx_n = 0;
+        g_cap_base_drops = g_in_drops;
+        g_cap_base_underruns = g_in_underruns;
+        logmsg("capture started");
+    }
+    if (g_cap_rx) fwrite(data, 1, len, g_cap_rx);
+    g_cap_rx_n++;
+}
+
+static void cap_tx_locked(const void *data, size_t len) {
+    if (g_cap && g_cap_tx) {
+        fwrite(data, 1, len, g_cap_tx);
+        g_cap_tx_n++;
+    }
+}
+
+static void cap_finish_locked(void) {
+    if (g_cap_rx) { fflush(g_cap_rx); fclose(g_cap_rx); g_cap_rx = NULL; }
+    if (g_cap_tx) { fflush(g_cap_tx); fclose(g_cap_tx); g_cap_tx = NULL; }
+    FILE *f = fopen("/tmp/mvc-in-stats.txt", "w");
+    if (f) {
+        fprintf(f, "rx_blocks=%ld tx_blocks=%ld drops_window=%u underruns_window=%u fixes_total=%u drops_total=%u underruns_total=%u active=%d\n",
+                g_cap_rx_n, g_cap_tx_n,
+                g_in_drops - g_cap_base_drops, g_in_underruns - g_cap_base_underruns,
+                g_in_fixes, g_in_drops, g_in_underruns, (int)g_in_active);
+        fclose(f);
+    }
+    FILE *d = fopen("/tmp/mvc-incap.done", "w");
+    if (d) fclose(d);
+    g_cap = 0;
+    logmsg("capture done rx=%ld tx=%ld", g_cap_rx_n, g_cap_tx_n);
+}
 
 static void *in_io_thread(void *arg) {
     (void)arg;
@@ -100,6 +176,18 @@ static void *in_io_thread(void *arg) {
         int c = accept(s, NULL, NULL);
         if (c < 0) { usleep(200000); continue; }
         logmsg("in client connected");
+        pthread_mutex_lock(&g_in_lock);
+        g_q_tail = g_q_head;
+        g_in_have_last = 0;
+        g_in_last_frames = 0;
+        g_in_started = 0;
+        g_in_underrun_run = 0;
+        g_in_pops = 0;
+        g_in_dup_next = 0;
+        g_in_active = 1;
+        g_in_drops = g_in_underruns = g_in_blocks = 0;
+        g_in_fixes = 0;
+        pthread_mutex_unlock(&g_in_lock);
         for (;;) {
             ssize_t got = 0;
             while (got < 16) { ssize_t n = recv(c, hdr + got, 16 - got, 0); if (n <= 0) break; got += n; }
@@ -113,40 +201,116 @@ static void *in_io_thread(void *arg) {
             while (got < (ssize_t)plen) { ssize_t n = recv(c, (unsigned char *)buf + got, (ssize_t)plen - got, 0); if (n <= 0) break; got += n; }
             if (got < (ssize_t)plen) break;
             pthread_mutex_lock(&g_in_lock);
-            memcpy(g_in_data, buf, plen);
-            g_in_frames = fr;
-            g_in_seq++;
+            /* Bound the queue softly: above IN_HIGH drop ONE oldest block per arriving
+             * block (a 2.9 ms skip, spread out) instead of dumping a chunk at once. A
+             * connect burst (ssh buffering a few hundred ms) is absorbed this way. */
+            if (g_q_head - g_q_tail >= IN_HIGH) {
+                g_q_tail++;
+                g_in_drops++;
+            }
+            int slot = g_q_head % IN_QSIZE;
+            memcpy(g_q_data[slot], buf, plen);
+            g_q_frames[slot] = (int)fr;
+            g_q_head++;
+            g_in_blocks++;
+            cap_rx_locked(buf, plen);
+            if (g_cap && g_cap_rx_n >= CAP_BLOCKS) cap_finish_locked();
             pthread_mutex_unlock(&g_in_lock);
         }
         close(c);
-        logmsg("in client closed");
+        pthread_mutex_lock(&g_in_lock);
+        g_in_active = 0;
+        g_q_tail = g_q_head;
+        g_in_have_last = 0;
+        g_in_started = 0;
+        g_in_underrun_run = 0;
+        uint32_t drops = g_in_drops, underr = g_in_underruns, nblk = g_in_blocks;
+        g_in_drops = g_in_underruns = g_in_blocks = 0;
+        pthread_mutex_unlock(&g_in_lock);
+        logmsg("in client closed (blocks=%u drops=%u underruns=%u)", nblk, drops, underr);
     }
     return NULL;
 }
 
 static void mvc_process_block(void *self, void *buf, void *midi) {
     if (buf) {
-        uint32_t seq = __atomic_load_n(&g_in_seq, __ATOMIC_RELAXED);
-        if (seq != g_in_used) {
-            int16_t tmp[6 * MAX_FRAMES];
-            int fr = 0;
-            pthread_mutex_lock(&g_in_lock);
-            if (g_in_seq != g_in_used) {
-                fr = g_in_frames;
-                memcpy(tmp, g_in_data, (size_t)6 * fr * 2);
-                g_in_used = g_in_seq;
+        int16_t tmp[6 * MAX_FRAMES];
+        int fr = 0, have = 0;
+        pthread_mutex_lock(&g_in_lock);
+        if (g_in_active) {
+            if (!g_in_started) {
+                /* wait for the jitter-buffer cushion before playing (silence meanwhile) */
+                if (g_q_head - g_q_tail >= IN_PREFILL) {
+                    g_in_started = 1;
+                    g_in_underrun_run = 0;
+                }
             }
-            pthread_mutex_unlock(&g_in_lock);
-            int nc = *(int *)buf;
-            int ns = *(int *)((char *)buf + 4);
-            float **chans = *(float ***)((char *)buf + 0xc);
-            if (fr > 0 && chans && nc >= 8 && ns > 0) {
-                int n = fr < ns ? fr : ns;
+            if (g_in_started && g_in_dup_next && g_in_have_last && g_in_last_frames > 0) {
+                /* gentle drift correction: repeat one block (2.9 ms) to rebuild cushion */
+                g_in_dup_next = 0;
+                g_in_fixes++;
+                fr = g_in_last_frames;
+                memcpy(tmp, g_in_last, (size_t)6 * fr * 2);
+                have = 1;
+                cap_tx_locked(tmp, (size_t)6 * fr * 2);
+            } else if (g_in_started && g_q_tail != g_q_head) {
+                int slot = g_q_tail % IN_QSIZE;
+                fr = g_q_frames[slot];
+                if (fr > MAX_FRAMES) fr = MAX_FRAMES;
+                memcpy(tmp, g_q_data[slot], (size_t)6 * fr * 2);
+                g_q_tail++;
+                memcpy(g_in_last, tmp, (size_t)6 * fr * 2);
+                g_in_last_frames = fr;
+                g_in_have_last = 1;
+                g_in_underrun_run = 0;
+                have = 1;
+                cap_tx_locked(tmp, (size_t)6 * fr * 2);
+                /* Keep the buffer centred on IN_PREFILL: the ssh/TCP stream jitters by tens
+                 * of ms; trim excess latency with a single-block skip (or, if the buffer
+                 * drifts too low, repeat one block next callback). Corrections are tiny and
+                 * rare because the threshold is +/- 6..8 blocks around the target. */
+                if (++g_in_pops >= IN_TRIM_EVERY) {
+                    g_in_pops = 0;
+                    int depth = g_q_head - g_q_tail;
+                    if (depth > IN_PREFILL + 8) {
+                        g_q_tail++;
+                        g_in_fixes++;
+                    } else if (depth < IN_PREFILL - 6) {
+                        g_in_dup_next = 1;
+                    }
+                }
+            } else if (g_in_started && g_in_have_last && g_in_last_frames > 0) {
+                /* underrun: repeat the last block (counted) for a short time; if the
+                 * stream stays gone, fall back to the prefill wait (silence) */
+                g_in_underruns++;
+                g_in_underrun_run++;
+                fr = g_in_last_frames;
+                memcpy(tmp, g_in_last, (size_t)6 * fr * 2);
+                have = 1;
+                cap_tx_locked(tmp, (size_t)6 * fr * 2);
+                if (g_in_underrun_run > 24) {
+                    g_in_started = 0;
+                    g_in_have_last = 0;
+                    g_in_underrun_run = 0;
+                }
+            }
+        }
+        pthread_mutex_unlock(&g_in_lock);
+        int nc = *(int *)buf;
+        int ns = *(int *)((char *)buf + 4);
+        float **chans = *(float ***)((char *)buf + 0xc);
+        if (chans && nc >= 8 && ns > 0) {
+            int n = 0;
+            if (have) {
+                n = fr < ns ? fr : ns;
                 if (n > MAX_FRAMES) n = MAX_FRAMES;
                 for (int c = 0; c < 6; c++)
                     for (int i = 0; i < n; i++)
                         chans[c + 2][i] = (float)tmp[i * 6 + c] / 32768.0f;
             }
+            for (int c = 0; c < 6; c++)
+                for (int i = n; i < ns; i++)
+                    chans[c + 2][i] = 0.0f;
         }
     }
     if (g_orig_pb) g_orig_pb(self, buf, midi);

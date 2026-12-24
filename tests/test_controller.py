@@ -1053,6 +1053,102 @@ class InputPipelineTests(unittest.TestCase):
         finally:
             feed.stop()
 
+    def test_sender_reconnect_backoff_no_ssh_storm(self):
+        class DeadProc:
+            def __init__(self):
+                self.stdin = self
+                self.killed = False
+            def poll(self):
+                return 1
+            def kill(self):
+                self.killed = True
+            def flush(self):
+                pass
+            def write(self, b):
+                raise BrokenPipeError("dead")
+            def close(self):
+                pass
+
+        snd = self.mi.MpcInputSender("127.0.0.1", "root")
+        attempts = []
+
+        def fake_open():
+            attempts.append(time.monotonic())
+            return DeadProc()
+
+        snd._open_stream = fake_open
+        snd._enabled["desktop"] = True
+        snd._ensure_running()
+        th = snd._thread
+        time.sleep(1.3)
+        snd.stop()
+        if th is not None:
+            th.join(timeout=2.0)
+        # Without backoff the sender spawned an ssh process every ~3 ms (~400 in 1.3 s) and
+        # flooded sshd on the MPC until it rebooted. With exponential backoff: only a few.
+        self.assertLessEqual(len(attempts), 5)
+        self.assertGreaterEqual(len(attempts), 1)
+
+    def test_sender_writes_mvi1_packets_when_stream_ok(self):
+        class GoodProc:
+            def __init__(self):
+                self.data = bytearray()
+                self.killed = False
+            @property
+            def stdin(self):
+                return self
+            def poll(self):
+                return None
+            def kill(self):
+                self.killed = True
+            def flush(self):
+                pass
+            def write(self, b):
+                self.data.extend(b)
+            def close(self):
+                pass
+
+        gp = GoodProc()
+        snd = self.mi.MpcInputSender("127.0.0.1", "root")
+        snd._open_stream = lambda: gp
+        snd._enabled["desktop"] = True
+        snd._ensure_running()
+        th = snd._thread
+        time.sleep(0.4)
+        snd.stop()
+        if th is not None:
+            th.join(timeout=2.0)
+        self.assertGreater(len(gp.data), 10 * 784)
+        self.assertEqual(bytes(gp.data[:4]), b"MVI1")
+        # header: nch=6, frames=128, rate=44100
+        self.assertEqual(gp.data[4], 6)
+        self.assertEqual(struct.unpack_from("<H", gp.data, 6)[0], 128)
+        self.assertEqual(struct.unpack_from("<I", gp.data, 12)[0], 44100)
+
+    def test_source_flush_clears_buffered_audio(self):
+        src = self.mi.DesktopLoopbackSource()
+        src._q.put_nowait(b"\x01" * 512)
+        src._buf = b"\x02" * 100
+        src._extra = b"\x03" * 100
+        src.flush()
+        self.assertEqual(src._buf, b"")
+        self.assertEqual(src._extra, b"")
+        try:
+            src._q.get_nowait()
+            self.fail("queue not flushed")
+        except queue.Empty:
+            pass
+        w = self.mi.WaveInSource()
+        w._queue.put_nowait(b"\x04" * 64)
+        w._pend = b"\x05" * 32
+        w.flush()
+        self.assertEqual(w._pend, b"")
+        try:
+            w._queue.get_nowait()
+            self.fail("wavein queue not flushed")
+        except queue.Empty:
+            pass
+
     def test_sender_enabled_sources(self):
         s = self.mi.MpcInputSender("192.168.1.72", "root")
         self.assertEqual(s.enabled_sources(), {"device": False, "desktop": False, "file": False})

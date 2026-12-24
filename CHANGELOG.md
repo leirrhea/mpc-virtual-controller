@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Virtual MPC inputs - glitch-free injection on the MPC + capture tooling:**
+  `mvc_audiotap.so` now queues incoming `MVI1` blocks in a FIFO and writes exactly one block
+  per engine `processBlock` (the old hook used the "latest" block, so SSH/TCP/timer jitter
+  made it repeat or skip 128-frame chunks every few ms -> crackle on the MPC). Jitter buffer:
+  70 ms prefill (24 blocks), soft cap at 40 blocks (116 ms, excess dropped one block at a time),
+  drift trimmed every 64 callbacks by a single 2.9 ms block skip/repeat when depth leaves the
+  +/-6..8 block band; clean zeros when no sender is connected; client-close log now reports
+  blocks/drops/underruns. Optional diagnostic capture (inert unless `/tmp/mvc-incap` exists):
+  the next ~1300 blocks of network input and of engine-written blocks go to
+  `/tmp/mvc-in-rx.raw` / `/tmp/mvc-in-tx.raw` plus `/tmp/mvc-in-stats.txt`.
+- **Sender reconnect backoff + flush:** `MpcInputSender` retries the SSH stream with
+  exponential backoff (0.4 s -> 5 s) and drops stale buffered source audio on (re)connect;
+  previously it spawned an ssh process every ~3 ms while the MPC app was down (an sshd storm
+  on the MPC). `WaveInSource` got proper 64-bit winmm prototypes: `waveInAddBuffer` in the
+  `WIM_DATA` callback was called without argtypes, truncating the LPARAM and failing
+  silently, so "Input 3/4 - Windows input device" captured only ~0.5 s and then went silent;
+  it now keeps 8 x 8 KB buffers rotating continuously.
 - **Virtual MPC inputs - desktop audio crackle fix + ASIO playback bridge:** the WASAPI
   loopback input source had three bugs that chopped/crackled the sound: `read()` returned
   silence whenever the packet queue was momentarily empty even when buffered samples were

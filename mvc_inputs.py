@@ -162,14 +162,48 @@ class FileSource:
 
 
 # ---------------------------------------------------------------- waveIn capture
+_WINMM = None
+
+
+def _get_winmm():
+    """winmm with proper 64-bit prototypes (without argtypes ctypes truncates LPARAM to
+    32 bits, so waveInAddBuffer failed in the WIM_DATA callback and capture stopped after
+    the first few buffers - ~0.5 s of audio)."""
+    global _WINMM
+    if _WINMM is None:
+        wm = ctypes.windll.winmm
+        wm.waveInOpen.argtypes = [ctypes.POINTER(wintypes.HANDLE), wintypes.UINT, ctypes.c_void_p,
+                                  ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD]
+        wm.waveInOpen.restype = wintypes.UINT
+        wm.waveInPrepareHeader.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.UINT]
+        wm.waveInPrepareHeader.restype = wintypes.UINT
+        wm.waveInAddBuffer.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.UINT]
+        wm.waveInAddBuffer.restype = wintypes.UINT
+        wm.waveInStart.argtypes = [wintypes.HANDLE]
+        wm.waveInStart.restype = wintypes.UINT
+        wm.waveInStop.argtypes = [wintypes.HANDLE]
+        wm.waveInStop.restype = wintypes.UINT
+        wm.waveInReset.argtypes = [wintypes.HANDLE]
+        wm.waveInReset.restype = wintypes.UINT
+        wm.waveInUnprepareHeader.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.UINT]
+        wm.waveInUnprepareHeader.restype = wintypes.UINT
+        wm.waveInClose.argtypes = [wintypes.HANDLE]
+        wm.waveInClose.restype = wintypes.UINT
+        _WINMM = wm
+    return _WINMM
+
+
 class WaveInSource:
     """Capture from a Windows input device via winmm waveIn (44.1 kHz stereo 16-bit)."""
+
+    BUF_BYTES = 8192
+    BUF_COUNT = 8
 
     def __init__(self):
         self._bufs = []
         self._hdrs = []
         self._cq = ctypes.WINFUNCTYPE(None, wintypes.HANDLE, wintypes.UINT,
-                                      ctypes.c_void_p, ctypes.c_void_p)
+                                      ctypes.c_size_t, ctypes.c_size_t)
         self._queue = queue.Queue(maxsize=200)
         self._lock = threading.Lock()
         self._h = None
@@ -180,16 +214,20 @@ class WaveInSource:
     def _on_data(self, hwi, uMsg, dwInstance, dwParam1):
         try:
             if uMsg == 0x3C0:                 # WIM_DATA
-                hdr = ctypes.cast(dwParam1, ctypes.POINTER(_WAVEHDR)).contents
+                hdr = ctypes.cast(ctypes.c_void_p(dwParam1), ctypes.POINTER(_WAVEHDR)).contents
                 data = ctypes.string_at(hdr.lpData, hdr.dwBytesRecorded)
                 try:
                     self._queue.put_nowait(bytes(data))
                 except queue.Full:
                     pass
-                if self._h:
-                    ctypes.windll.winmm.waveInAddBuffer(wintypes.HANDLE(self._h.value), dwParam1, ctypes.sizeof(_WAVEHDR))
-        except Exception:
-            pass
+                h = self._h
+                if h is not None:
+                    rc = _get_winmm().waveInAddBuffer(h, ctypes.c_void_p(dwParam1),
+                                                      ctypes.sizeof(_WAVEHDR))
+                    if rc != 0:
+                        self.error = "waveInAddBuffer failed (%d)" % rc
+        except Exception as e:
+            self.error = "waveIn callback: %s" % e
 
     def open(self, device_index=0, name=""):
         self.close()
@@ -197,23 +235,23 @@ class WaveInSource:
             self.error = "waveIn needs Windows"
             return False
         try:
-            winmm = ctypes.windll.winmm
+            winmm = _get_winmm()
             fmt = _WAVEFORMATEX(1, 2, RATE, RATE * 4, 4, 16, 0)
             h = wintypes.HANDLE()
             self._cb = self._cq(self._on_data)
             rc = winmm.waveInOpen(ctypes.byref(h), wintypes.UINT(device_index), ctypes.byref(fmt),
-                                  self._cb, 0, 0x00030000)          # CALLBACK_FUNCTION
+                                  ctypes.cast(self._cb, ctypes.c_void_p), 0, 0x00030000)  # CALLBACK_FUNCTION
             if rc != 0:
                 self.error = "waveInOpen failed (%d)" % rc
                 return False
             self._h = h
             self._hdrs = []
             self._bufs = []
-            for _ in range(6):
-                buf = ctypes.create_string_buffer(16384)
+            for _ in range(self.BUF_COUNT):
+                buf = ctypes.create_string_buffer(self.BUF_BYTES)
                 hdr = _WAVEHDR()
                 hdr.lpData = ctypes.cast(buf, ctypes.c_void_p)
-                hdr.dwBufferLength = 16384
+                hdr.dwBufferLength = self.BUF_BYTES
                 hdr.dwFlags = 0
                 winmm.waveInPrepareHeader(h, ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR))
                 winmm.waveInAddBuffer(h, ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR))
@@ -230,6 +268,15 @@ class WaveInSource:
         except Exception as e:
             self.error = str(e)
             return False
+
+    def flush(self):
+        with self._lock:
+            self._pend = b""
+            try:
+                while True:
+                    self._queue.get_nowait()
+            except queue.Empty:
+                pass
 
     def read(self, nbytes):
         # Serve the pending remainder first; only pull from the callback queue when needed.
@@ -251,7 +298,7 @@ class WaveInSource:
         self._h = None
         if h is not None and os.name == "nt":
             try:
-                winmm = ctypes.windll.winmm
+                winmm = _get_winmm()
                 winmm.waveInStop(h)
                 winmm.waveInReset(h)
                 for hdr in self._hdrs:
@@ -569,6 +616,19 @@ class DesktopLoopbackSource:
             out[i] = v
         return out.tobytes()
 
+    def flush(self):
+        """Drop buffered audio (used when the sender (re)connects so nothing stale plays)."""
+        with self._lock:
+            self._buf = b""
+            self._extra = b""
+            self._rs_buf = array.array("h")
+            self._rs_pos = 0.0
+            try:
+                while True:
+                    self._q.get_nowait()
+            except queue.Empty:
+                pass
+
     def read(self, nbytes):
         # Serve the pending remainder first; only pull new chunks when the buffer is short.
         # (The old version returned silence whenever the WASAPI queue happened to be empty,
@@ -852,12 +912,51 @@ class MpcInputSender:
         proc = None
         zeros = bytes(BLOCK_BYTES)
         dt = BLOCK_FRAMES / float(RATE)
+        next_open = 0.0
+        open_delay = 0.4
+        ok_writes = 0
+
+        def drop_proc(pr):
+            if pr is not None:
+                try:
+                    pr.kill()
+                except Exception:
+                    pass
+                try:
+                    if pr.stdin is not None:
+                        pr.stdin.close()
+                except Exception:
+                    pass
+
         while not stop.is_set():
-            if proc is None or proc.poll() is not None:
-                proc = self._open_stream()
-                if proc is None:
-                    time.sleep(0.5)
+            now = time.monotonic()
+            if proc is not None and proc.poll() is not None:
+                drop_proc(proc)
+                proc = None
+                next_open = now + open_delay
+            if proc is None:
+                if now < next_open:
+                    # exponential backoff: never spawn ssh in a tight loop while the MPC app
+                    # is down/restarting (that floods sshd on the MPC and can crash it)
+                    stop.wait(min(0.05, max(0.005, next_open - now)))
                     continue
+                try:
+                    proc = self._open_stream()
+                except Exception as e:
+                    proc = None
+                    self.error = str(e)
+                if proc is None:
+                    next_open = time.monotonic() + open_delay
+                    open_delay = min(5.0, open_delay * 1.7)
+                    stop.wait(0.1)
+                    continue
+                nxt = time.monotonic()               # fresh pacing clock for the new stream
+                ok_writes = 0
+                for src in (self.device, self.desktop):
+                    try:
+                        src.flush()
+                    except Exception:
+                        pass
             with self._lock:
                 en = dict(self._enabled)
                 gain = dict(self._gain)
@@ -890,28 +989,33 @@ class MpcInputSender:
             try:
                 pkt = (b"MVI1" + struct.pack("<BBHII", 6, 0, BLOCK_FRAMES, seq & 0xFFFFFFFF, RATE) +
                        parts[0] + parts[1] + parts[2])
+                if proc.poll() is not None:
+                    raise IOError("input stream closed")
                 proc.stdin.write(pkt)
                 proc.stdin.flush()
                 seq += 1
                 self.sent += 1
                 self.error = ""
+                ok_writes += 1
+                if ok_writes >= 40:                  # ~115 ms of good audio: reset backoff
+                    open_delay = 0.4
             except Exception as e:
                 self.error = str(e)
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+                drop_proc(proc)
                 proc = None
+                next_open = time.monotonic() + open_delay
+                open_delay = min(5.0, open_delay * 1.7)
+                stop.wait(0.05)
             self._record_block(parts)
             nxt += dt
             wait = nxt - time.monotonic()
             if wait > 0:
                 time.sleep(wait)
-            elif wait < -0.05:                 # long stall (sleep/blocked): resync the clock
+            elif wait < -0.05:                       # long stall (sleep/blocked): resync the clock
                 nxt = time.monotonic()
         try:
             if proc is not None:
-                proc.kill()
+                drop_proc(proc)
         except Exception:
             pass
 
