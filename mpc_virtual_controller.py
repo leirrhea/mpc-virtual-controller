@@ -2743,18 +2743,41 @@ class UsbCaptureBridge:
             sub = ctypes.string_at(ctypes.cast(pfmt, ctypes.c_void_p).value + 24, 16)
             is_float = (bytes(sub) == bytes(mi_._guid(mi_._SUBTYPE_FLOAT)))
         self.channels, self.rate = int(nch), int(rate)
-        # shared-mode capture, 1 s buffer (same style as the loopback source)
-        hr = mi_._com_call(client, 3, ctypes.c_long,
-                           [ctypes.c_int, ctypes.c_uint32, ctypes.c_longlong, ctypes.c_longlong,
-                            ctypes.c_void_p, ctypes.c_void_p], 0, 0, 10000000, 0, pfmt, None)
-        if hr != 0:
-            self.error = "IAudioClient.Initialize(capture) failed 0x%08x" % (hr & 0xffffffff)
-            return False
+        # Shared-mode capture, event-driven: the thread blocks in WaitForSingleObject
+        # until the engine has a packet instead of re-polling every 2 ms (fewer GIL
+        # wakeups, lower latency). Falls back to polling if the event path fails.
+        k32 = ctypes.windll.kernel32
+        k32.CreateEventW.restype = wintypes.HANDLE
+        k32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+        k32.WaitForSingleObject.restype = wintypes.DWORD
+        k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        k32.CloseHandle.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        ev = k32.CreateEventW(None, False, False, None)
+        use_events = False
+        if ev:
+            hr = mi_._com_call(client, 3, ctypes.c_long,
+                               [ctypes.c_int, ctypes.c_uint32, ctypes.c_longlong, ctypes.c_longlong,
+                                ctypes.c_void_p, ctypes.c_void_p], 0, 0x00040000, 0, 0, pfmt, None)
+            if hr == 0:
+                hr = mi_._com_call(client, 13, ctypes.c_long, [wintypes.HANDLE], ev)
+                use_events = (hr == 0)
+        if not use_events:
+            hr = mi_._com_call(client, 3, ctypes.c_long,
+                               [ctypes.c_int, ctypes.c_uint32, ctypes.c_longlong, ctypes.c_longlong,
+                                ctypes.c_void_p, ctypes.c_void_p], 0, 0, 10000000, 0, pfmt, None)
+            if hr != 0:
+                if ev:
+                    k32.CloseHandle(ev)
+                self.error = "IAudioClient.Initialize(capture) failed 0x%08x" % (hr & 0xffffffff)
+                return False
         cap = ctypes.c_void_p()
         iid = mi_._guid(mi_._IID_IAUDIO_CAPTURE)
         hr = mi_._com_call(client, 14, ctypes.c_long, [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
                            ctypes.byref(iid), ctypes.byref(cap))
         if hr != 0 or not cap.value:
+            if ev:
+                k32.CloseHandle(ev)
             self.error = "GetService(IAudioCaptureClient) failed 0x%08x" % (hr & 0xffffffff)
             return False
         mi_._com_call(client, 10, ctypes.c_long, [])          # Start
@@ -2764,6 +2787,8 @@ class UsbCaptureBridge:
         try:
             while not self._stop.is_set():
                 got = 0
+                if use_events:
+                    k32.WaitForSingleObject(ev, 20)
                 for _ in range(50):
                     pn = wintypes.UINT(0)
                     mi_._com_call(cap, 5, ctypes.c_long, [ctypes.POINTER(wintypes.UINT)], ctypes.byref(pn))
@@ -2858,12 +2883,18 @@ class UsbCaptureBridge:
                                     q.put_nowait(rec)
                                 except Exception:
                                     pass
-                time.sleep(0.002 if got else 0.004)
+                if not use_events:
+                    time.sleep(0.002 if got else 0.004)
         finally:
             try:
                 mi_._com_call(client, 11, ctypes.c_long, [])   # Stop
             except Exception:
                 pass
+            if ev:
+                try:
+                    k32.CloseHandle(ev)
+                except Exception:
+                    pass
         return True
 
 

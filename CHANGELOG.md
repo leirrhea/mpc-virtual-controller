@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **UsbCaptureBridge: event-driven WASAPI capture:** the MPC USB capture endpoint is
+  opened with `AUDCLNT_STREAMFLAGS_EVENTCALLBACK` + `SetEventHandle` and the thread
+  blocks in `WaitForSingleObject` (20 ms cap) instead of re-polling
+  `GetNextPacketSize` every 2-4 ms; falls back to the old polling path if the event
+  setup fails. Fewer GIL wakeups and no poll-delay on the MPC→PC leg (chain check
+  desktop→MPC→PC ~112 ms, corr 1.000 all windows).
 - **USB sender: MMCSS "Pro Audio" priority + status badge says USB and output:**
   `MpcInputSender._run_usb` enters the Windows MMCSS "Pro Audio" task for its thread
   (`mmcss_enter`/`mmcss_leave` in `mvc_inputs.py`), so the 2.9 ms waveOut feed is
