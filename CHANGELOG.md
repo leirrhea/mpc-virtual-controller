@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- **Clickable Shift buttons (optional, same size as the normal buttons):** each panel
-  button's red Shift function is drawn as a full-size button directly under the cap (same
-  width/height as the cap; light cap, red rim and dark red bold text so it stays readable on
-  the panel). One click sends Shift + that button (SHIFT down, button tap, SHIFT up - no
+- **Clickable Shift buttons (optional, same size/type as the normal buttons):** each panel
+  button's red Shift function is drawn as a button directly under the cap with the same
+  rectangle size as the normal cap and the same label font/size as the panel labels (9.6 px
+  bold), in a light cap with red rim and dark red text (so it stays readable on the panel). One click sends Shift + that button (SHIFT down, button tap, SHIFT up - no
   need to hold SHIFT first; if SHIFT is latched it just taps the button). While enabled the
   small printed Shift pills are hidden from the panel image; disabling
   (Settings > "Panel buttons & Favorites", config `shift_buttons`, default on) restores

@@ -6223,12 +6223,14 @@ class App:
             if one:
                 if b.get("label") is None:
                     continue
-                # Same size as the normal cap, placed directly under it (tight rows get a
-                # smaller gap so the next row's label stays clear).
+                # Same rect size as the normal cap, directly under it. Tight rows get a smaller
+                # gap so the next row's label/cap stays clear.
+                name = str(b.get("name", ""))
+                wide = getattr(self, "layout_mode", "square") == "wide"
                 gap = 6.0
-                if str(b.get("name", "")).startswith("PAD-BANK-"):
-                    gap = 1.5
-                elif getattr(self, "layout_mode", "square") == "wide" and b.get("name") == "MENU":
+                if name.startswith("PAD-BANK-"):
+                    gap = 0.0 if (wide and name in ("PAD-BANK-A", "PAD-BANK-B")) else 1.5
+                elif wide and name == "MENU":
                     gap = 3.0
                 rect = (x, y + h + gap, w, h)
             else:
@@ -6272,16 +6274,15 @@ class App:
                 X1, Y1 = self._px(rx + rw, ry + rh)
                 sub = str(b.get("sub") or "")
                 if one:
-                    # A full-size button (same rect as the normal cap) carrying the Shift function:
-                    # light cap like the normal buttons, red rim + dark red bold text for contrast.
+                    # Same size as the normal cap, same label font/size as the panel labels;
+                    # light cap + red rim + dark red text (kept colours).
                     canvas.create_rectangle(X0, Y0, X1, Y1, fill="#efe9df", outline="#b22c2c",
-                                            width=max(1, int(round(1.8 * sc))), tags=("shift_btns",))
+                                            width=max(1, int(round(1.6 * sc))), tags=("shift_btns",))
                     canvas.create_line(X0 + 2, Y0 + 2, X1 - 2, Y0 + 2, fill="#fbf7f0",
                                        width=1, tags=("shift_btns",))
-                    fs = -max(7, int(round(min(10.0 * sc, max(7.0, (Y1 - Y0) * 0.42)))))
-                    canvas.create_text((X0 + X1) / 2.0, (Y0 + Y1) / 2.0, text=sub.upper(),
+                    fs = -max(6, int(round(9.6 * sc)))          # same 9.6 design px bold labels
+                    canvas.create_text((X0 + X1) / 2.0, (Y0 + Y1) / 2.0, text=sub,
                                        fill="#7a1414", font=("Segoe UI", fs, "bold"),
-                                       width=max(8.0, (X1 - X0) - 4.0), justify="center",
                                        anchor="center", tags=("shift_btns",))
                 else:
                     canvas.create_rectangle(X0, Y0, X1, Y1, outline="#ff5252", width=1,

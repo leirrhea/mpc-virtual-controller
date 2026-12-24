@@ -1616,7 +1616,7 @@ class ShiftButtonsAndFavoritesTests(unittest.TestCase):
         undo = next(b for b in app.button_defs if b["name"] == "UNDO")
         b, (x, y, w, h) = by_name["UNDO"]
         self.assertEqual(undo["sub"], "REDO")
-        # full-size Shift button: same width/height as the normal cap, directly under it
+        # Shift button: same rect size as the normal cap, directly under it
         self.assertEqual((w, h), (undo["w"], undo["h"]))
         self.assertAlmostEqual(x, undo["x"], places=3)
         self.assertAlmostEqual(y, undo["y"] + undo["h"] + 6.0, places=3)
