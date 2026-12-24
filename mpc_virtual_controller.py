@@ -2503,6 +2503,14 @@ TAP_PORT = 9105
 TAP_PAIR_LABELS = [("all", "Mix all outputs")] + [
     (str(i), "Out %d/%d" % (2 * i + 1, 2 * i + 2)) for i in range(16)]
 
+# MPC Virtual ASIO ring (Local\MPCVC-Tap) feed: exclusive choice, saved as asio_share (tap) and
+# usb_capture_publish (usb); both false = off.
+ASIO_FEED_LABELS = {
+    "off": "Off",
+    "tap": "SSH/LAN engine tap (all 32 channels)",
+    "usb": "USB audio capture (MPC Out 1/2)",
+}
+
 # Shared memory ring read by the virtual ASIO driver (tools/virtual_asio/mpc_virtual_asio.cpp).
 TAP_SHM_NAME = "Local\\MPCVC-Tap"
 TAP_SHM_RING_FRAMES = 88200
@@ -2633,6 +2641,20 @@ class UsbCaptureBridge:
     def unsubscribe(self, q):
         with self._lock:
             self._subs.discard(q)
+
+    def enable_share(self):
+        """Publish the USB capture (MPC Out 1/2) into Local\\MPCVC-Tap for MPC Virtual ASIO."""
+        self.share = True
+        self.start()
+
+    def disable_share(self):
+        """Stop publishing to the virtual ASIO ring; stop the capture thread too when no
+        player is subscribed to the USB source."""
+        self.share = False
+        with self._lock:
+            has_subs = bool(self._subs)
+        if not has_subs:
+            self.stop()
 
     def probe(self, timeout=1.5):
         """Start the bridge and report True once USB capture frames flow."""
@@ -2982,6 +3004,22 @@ class MpcTapAudio:
         with self._lock:
             self._ensure_started_locked()
             self._ensure_watchdog_locked()
+
+    def disable_asio_share(self):
+        """Stop publishing to the virtual ASIO ring; also drop the SSH tap stream when
+        nothing else (local playback) is subscribed to it."""
+        self.share = False
+        with self._lock:
+            if self._subs:
+                return                      # local player still uses the tap
+            p = self._proc
+            self._proc = None
+        if p is not None:
+            try:
+                if p.poll() is None:
+                    p.terminate()
+            except Exception:
+                pass
 
     def status(self):
         with self._lock:
@@ -4380,7 +4418,11 @@ class App:
         self.usb_audio = UsbCaptureBridge() if os.name == "nt" else None
         self.audio_source_pref = str(_cfg.get("audio_source", "auto") or "auto")
         self.tap_pair = str(_cfg.get("tap_pair", "all") or "all")
-        if os.name == "nt" and bool(_cfg.get("asio_share", True)):
+        # MPC Virtual ASIO feed (exclusive): USB capture publishing wins when both keys are
+        # set, otherwise asio_share (default true) selects the SSH/LAN engine tap.
+        self.asio_feed = "usb" if bool(_cfg.get("usb_capture_publish", False)) else (
+            "tap" if bool(_cfg.get("asio_share", True)) else "off")
+        if os.name == "nt" and self.asio_feed == "tap":
             try:                     # feed Local\\MPCVC-Tap for the virtual ASIO driver
                 self.tap_audio.enable_asio_share()
             except Exception:
@@ -4463,7 +4505,7 @@ class App:
         self.root.after(2000, self._keepalive)
         threading.Thread(target=self._addin_watchdog_loop, daemon=True).start()
         self.usb_capture_bridge = None
-        if self.usb_audio is not None and bool(_cfg.get("usb_capture_publish", False)):
+        if self.usb_audio is not None and getattr(self, "asio_feed", "off") == "usb":
             try:
                 self.usb_audio.share = True
                 self.usb_audio.start()
@@ -4595,6 +4637,57 @@ class App:
                 self.audio_player.set_receiver(new)
         except Exception:
             pass
+
+    def _apply_asio_feed_runtime(self, tap_on, usb_on):
+        """Start/stop the two Local\\MPCVC-Tap publishers to match the ASIO feed choice."""
+        ta = getattr(self, "tap_audio", None)
+        if ta is not None:
+            try:
+                if tap_on:
+                    if hasattr(ta, "enable_asio_share"):
+                        ta.enable_asio_share()
+                    else:
+                        ta.share = True
+                elif hasattr(ta, "disable_asio_share"):
+                    ta.disable_asio_share()
+                else:
+                    ta.share = False
+            except Exception:
+                pass
+        ua = getattr(self, "usb_audio", None)
+        if ua is not None:
+            try:
+                if usb_on:
+                    if hasattr(ua, "enable_share"):
+                        ua.enable_share()
+                    else:
+                        ua.share = True
+                        ua.start()
+                    self.usb_capture_bridge = ua
+                else:
+                    if hasattr(ua, "disable_share"):
+                        ua.disable_share()
+                    else:
+                        ua.share = False
+                    self.usb_capture_bridge = None
+            except Exception:
+                pass
+
+    def set_asio_feed(self, mode):
+        """Choose the MPC Virtual ASIO ring feed: "tap" (SSH/LAN, 32 ch), "usb" (Out 1/2) or "off".
+
+        Saves asio_share (tap) and usb_capture_publish (usb) exclusively and applies at once.
+        """
+        mode = str(mode or "off").lower()
+        if mode not in ASIO_FEED_LABELS:
+            mode = "off"
+        self.asio_feed = mode
+        c = load_config()
+        c["asio_share"] = mode == "tap"
+        c["usb_capture_publish"] = mode == "usb"
+        save_config(c)
+        self._apply_asio_feed_runtime(mode == "tap", mode == "usb")
+        self.set_status("MPC Virtual ASIO feed: %s" % ASIO_FEED_LABELS[mode])
 
     def _addin_watchdog_loop(self):
         """Recover the add-in / SSH tunnel when the MPC restarts or its preload changes
@@ -10576,6 +10669,25 @@ class App:
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                  font=("Segoe UI", 8)).pack(anchor="w")
 
+        feed_ui = {}
+        usb_pub_var = tk.BooleanVar(value=bool(cfg.get("usb_capture_publish", False)))
+        feed_ui["usb_pub"] = usb_pub_var
+
+        def usb_pub_changed():
+            on = bool(usb_pub_var.get())
+            self.set_asio_feed("usb" if on else "off")
+            fv = feed_ui.get("feed_var")
+            if fv is not None:
+                fv.set(ASIO_FEED_LABELS.get(getattr(self, "asio_feed", "off"), ASIO_FEED_LABELS["off"]))
+            audio_status_var.set(self._audio_status_text())
+
+        RoundCheck(body, "Publish USB capture to MPC Virtual ASIO (MPC Out 1/2)", usb_pub_var,
+                   usb_pub_changed, bg=CARD_BG).pack(anchor="w", pady=(6, 0))
+        tk.Label(body, text="Feeds the MPC Virtual ASIO driver's ring from the USB capture; picking it replaces "
+                            "the SSH/LAN engine tap (also in the MPC Virtual ASIO driver card).",
+                 bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
+                 font=("Segoe UI", 8)).pack(anchor="w", pady=(0, 2))
+
         pair_labels = [lbl for _v, lbl in TAP_PAIR_LABELS]
         pair_vals = {lbl: val for val, lbl in TAP_PAIR_LABELS}
         cur_pair = getattr(self, "tap_pair", "all") or "all"
@@ -10755,11 +10867,33 @@ class App:
                     height=28).pack(anchor="w")
         tk.Label(body, text="Registers %LOCALAPPDATA%\\MPC Virtual Controller\\mpc_virtual_asio.dll; "
                             "asks for administrator rights once for the machine-wide ASIO entry. "
-                            "Keep this app running with the MPC connected while the DAW records. "
-                            "The driver is fed from the SSH/LAN engine tap (all 32 channels), or from USB "
-                            "audio (MPC Out 1/2 only) when usb_capture_publish is enabled in config.json.",
+                            "Keep this app running with the MPC connected while the DAW records.",
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                  font=("Segoe UI", 8)).pack(anchor="w", pady=(2, 0))
+        cur_feed = getattr(self, "asio_feed", None)
+        if cur_feed not in ASIO_FEED_LABELS:
+            cur_feed = "usb" if bool(cfg.get("usb_capture_publish", False)) else (
+                "tap" if bool(cfg.get("asio_share", True)) else "off")
+        feed_var = tk.StringVar(value=ASIO_FEED_LABELS[cur_feed])
+        feed_ui["feed_var"] = feed_var
+
+        def feed_selected(label):
+            mode = next((k for k, v in ASIO_FEED_LABELS.items() if v == label), "off")
+            self.set_asio_feed(mode)
+            pv = feed_ui.get("usb_pub")
+            if pv is not None:
+                pv.set(mode == "usb")
+            audio_status_var.set(self._audio_status_text())
+
+        tk.Label(body, text="MPC Virtual ASIO feed", bg=CARD_BG, fg=FG,
+                 font=("Segoe UI", 9)).pack(anchor="w", pady=(10, 0))
+        _audio_option(body, feed_var, list(ASIO_FEED_LABELS.values()), feed_selected).pack(fill=tk.X, pady=(6, 4))
+        tk.Label(body, text="Where the shared ring (Local\\MPCVC-Tap) gets the audio: the SSH/LAN engine tap "
+                            "(all 32 output pairs; needs the Wi-Fi/SSH add-in), USB audio capture (MPC Out 1/2 "
+                            "only; no Wi-Fi audio) or Off. Saved as asio_share / usb_capture_publish and "
+                            "applied immediately.",
+                 bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
+                 font=("Segoe UI", 8)).pack(anchor="w")
 
         # ---- MPC inputs card (computer -> MPC input 3/4, 5/6, 7/8)
         card, body = _ui_card(cards_parent, "MPC inputs  (computer \u2192 MPC)", {"fill": "x", "padx": 18, "pady": (0, 10)})

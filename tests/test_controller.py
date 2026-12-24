@@ -1921,6 +1921,87 @@ class DeviceToolbarTests(unittest.TestCase):
         app.usb_audio = None
         self.assertIs(m.App._pick_audio_source(app, "usb"), link)
 
+    def test_set_asio_feed_exclusive(self):
+        self.assertEqual(set(m.ASIO_FEED_LABELS), {"off", "tap", "usb"})
+        app = DummyApp()
+        app.tap_audio = types.SimpleNamespace(
+            calls=[],
+            enable_asio_share=lambda: app.tap_audio.calls.append("on"),
+            disable_asio_share=lambda: app.tap_audio.calls.append("off"))
+        app.usb_audio = types.SimpleNamespace(
+            calls=[],
+            enable_share=lambda: app.usb_audio.calls.append("on"),
+            disable_share=lambda: app.usb_audio.calls.append("off"))
+        app.audio = app.usb_audio
+        app.usb_capture_bridge = None
+        app._apply_asio_feed_runtime = lambda t, u: m.App._apply_asio_feed_runtime(app, t, u)
+        statuses = []
+        app.set_status = lambda text, error=False: statuses.append((text, error))
+        with mock.patch.object(m, "load_config", return_value={}), \
+             mock.patch.object(m, "save_config") as save:
+            m.App.set_asio_feed(app, "tap")
+            self.assertEqual(app.asio_feed, "tap")
+            self.assertEqual(save.call_args[0][0], {"asio_share": True, "usb_capture_publish": False})
+            self.assertEqual(app.tap_audio.calls, ["on"])
+            self.assertEqual(app.usb_audio.calls, ["off"])
+            self.assertIsNone(app.usb_capture_bridge)
+            m.App.set_asio_feed(app, "usb")
+            self.assertEqual(save.call_args[0][0], {"asio_share": False, "usb_capture_publish": True})
+            self.assertEqual(app.tap_audio.calls, ["on", "off"])
+            self.assertEqual(app.usb_audio.calls, ["off", "on"])
+            self.assertIs(app.usb_capture_bridge, app.usb_audio)
+            m.App.set_asio_feed(app, "off")
+            self.assertEqual(save.call_args[0][0], {"asio_share": False, "usb_capture_publish": False})
+            self.assertEqual(app.tap_audio.calls, ["on", "off", "off"])
+            self.assertEqual(app.usb_audio.calls, ["off", "on", "off"])
+            self.assertIsNone(app.usb_capture_bridge)
+            m.App.set_asio_feed(app, "bogus")
+        self.assertEqual(app.asio_feed, "off")
+        self.assertIn("Off", statuses[-1][0])
+        self.assertIn("SSH/LAN", m.ASIO_FEED_LABELS["tap"])
+
+    def test_usb_bridge_share_toggle(self):
+        b = m.UsbCaptureBridge()
+        with mock.patch.object(b, "start") as start, mock.patch.object(b, "stop") as stop:
+            b.enable_share()
+            self.assertTrue(b.share)
+            start.assert_called_once()
+            q = object()
+            b._subs.add(q)                       # a player queue is subscribed
+            b.disable_share()
+            self.assertFalse(b.share)
+            stop.assert_not_called()
+            b._subs.discard(q)
+            b.disable_share()
+            stop.assert_called_once()
+
+    def test_tap_disable_asio_share(self):
+        t = m.MpcTapAudio(remote_host="127.0.0.1")
+
+        class P:
+            def __init__(self):
+                self.terminated = False
+
+            def poll(self):
+                return None
+
+            def terminate(self):
+                self.terminated = True
+
+        p = P()
+        t._proc = p
+        t.share = True
+        q = object()
+        t._subs.add(q)
+        t.disable_asio_share()
+        self.assertFalse(t.share)
+        self.assertFalse(p.terminated)          # local player still subscribed to the tap
+        self.assertIs(t._proc, p)
+        t._subs.discard(q)
+        t.disable_asio_share()
+        self.assertTrue(p.terminated)
+        self.assertIsNone(t._proc)
+
     def test_big_screen_follows_fullscreen_when_expander_hidden(self):
         app = DummyApp()
         app.model = "live3"

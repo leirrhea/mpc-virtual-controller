@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **MPC Virtual ASIO feed selector + USB publish toggle:** the MPC Virtual ASIO driver card
+  has a **MPC Virtual ASIO feed** dropdown choosing the `Local\MPCVC-Tap` ring source
+  exclusively — **Off**, **SSH/LAN engine tap (all 32 channels)** (`asio_share: true`) or
+  **USB audio capture (MPC Out 1/2)** (`usb_capture_publish: true`). Saved and applied
+  immediately by `set_asio_feed()` (stops the SSH tap stream when nothing else uses it,
+  starts/stops the USB publisher; new `MpcTapAudio.disable_asio_share()` and
+  `UsbCaptureBridge.enable_share()` / `disable_share()`). The Audio card also has a
+  **Publish USB capture to MPC Virtual ASIO (MPC Out 1/2)** checkbox (`usb_capture_publish`)
+  kept in sync with the selector. On start, USB publishing wins if both old keys are set, so
+  the two publishers never write the ring at the same time.
 - **Settings dialog: USB audio, USB desktop input, screen fps cap (and tidier cards):**
   the Audio card's **MPC audio source** dropdown now offers **USB audio (MPC USB Audio
   capture)** (`audio_source: "usb"`, previously config-only) next to Auto / direct tap

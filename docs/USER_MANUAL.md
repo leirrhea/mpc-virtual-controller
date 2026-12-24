@@ -110,6 +110,10 @@ audio delay and the screen fps cap. **Close** dismisses without applying those t
     device over USB; no Wi-Fi audio involved (`audio_source: "usb"`).
   - **Remote Screen audio (screen sharing)** — only shown when Remote Screen is in use; audio
     arrives on the Remote Screen connection (TCP port 7447, needs Share Audio on the MPC).
+- **Publish USB capture to MPC Virtual ASIO (MPC Out 1/2)** (`usb_capture_publish`) — feeds
+  the MPC Virtual ASIO driver's ring from the USB capture. Picking it replaces the SSH/LAN
+  engine tap (it is the same setting as **MPC Virtual ASIO feed → USB audio capture** in the
+  card below); unticking switches the feed to Off.
 - **Output device** — plays the selected source on this PC (`audio_device`): `Windows default
   output`, any `waveOut: ...` device, or an installed ASIO driver `ASIO: ...`. A missing
   waveOut device falls back to the Windows default; ASIO errors are shown under the dropdown.
@@ -126,9 +130,16 @@ audio delay and the screen fps cap. **Close** dismisses without applying those t
 - Shows whether **MPC Virtual ASIO** is registered and lets you **Register ASIO driver**
   (asks for administrator rights once). The driver exposes 32 inputs = Out 1/2..31/32 at
   44.1 kHz for a DAW while the app is running.
-- **Feeding the driver:** the app publishes into a shared ring (`Local\MPCVC-Tap`) from the
-  SSH/LAN engine tap (all 32 channels) and/or from USB audio capture when
-  `usb_capture_publish` is enabled in `config.json` (MPC Out 1/2 only, on channels 1/2).
+- **MPC Virtual ASIO feed** — chooses where the shared ring (`Local\MPCVC-Tap`) gets its
+  audio, exclusively, applied immediately:
+  - **Off** — nothing is published (`asio_share: false`, `usb_capture_publish: false`).
+  - **SSH/LAN engine tap (all 32 channels)** — the MPC-side engine tap over SSH/Wi-Fi
+    (`asio_share: true`, `usb_capture_publish: false`); all 16 stereo output pairs.
+  - **USB audio capture (MPC Out 1/2)** — the MPC USB Audio capture device over USB
+    (`asio_share: false`, `usb_capture_publish: true`); MPC Out 1/2 only, no Wi-Fi audio.
+  The Audio card's **Publish USB capture to MPC Virtual ASIO (MPC Out 1/2)** checkbox is the
+  same `usb_capture_publish` setting and stays in sync with this selector. If both old keys
+  are found true at startup, USB publishing wins so the two publishers never share the ring.
 
 ### 4.4 MPC inputs (computer → MPC)
 
@@ -248,6 +259,7 @@ set all three at once. Colours save to `config.json`.
 | Desktop audio into the MPC over USB | Settings → MPC inputs → tick **Input 5/6 — Desktop audio** and **Send Desktop audio over USB (MPC USB Audio → MPC inputs 1/2)**. |
 | Desktop audio into the MPC over Wi-Fi/SSH | Untick the USB option; tick **Input 5/6 — Desktop audio**; the MPC sees it on inputs 5/6 (select Input 5/6 as AUDIO IN). |
 | Cap the screen stream rate | Settings → Live screen → **Screen fps cap** = 12, press **Save**. |
+| Feed MPC Virtual ASIO (DAW) | Settings → MPC Virtual ASIO driver → **MPC Virtual ASIO feed**: *SSH/LAN engine tap (all 32 channels)* or *USB audio capture (MPC Out 1/2)*, or **Off**. |
 
 The status bar footer always shows the active rate/buffer/fps and the audio badge shows the
 live state, e.g. `audio: playing (USB → UMC ASIO Driver)`, `audio: playing`, `audio: off`,
@@ -308,8 +320,7 @@ Notes:
 | `audio_device` | `""` = Windows default, `"asio:<driver>"`, or a waveOut device name |
 | `audio_delay_ms` | A/V delay in ms (0–2000) |
 | `tap_pair` | direct tap output pair (`all` or a pair id) |
-| `asio_share` | publish the SSH/LAN engine tap to `Local\MPCVC-Tap` (default true) |
-| `usb_capture_publish` | publish USB capture (MPC Out 1/2) to `Local\MPCVC-Tap` |
+| `asio_share` / `usb_capture_publish` | MPC Virtual ASIO feed, exclusive: `asio_share: true` = SSH/LAN engine tap (all 32 ch, default when `usb_capture_publish` is false); `usb_capture_publish: true` = USB capture (MPC Out 1/2); both false = Off. USB wins if both are true at startup. Set in Settings → MPC Virtual ASIO feed |
 | `input_desktop_on` | send desktop loopback to the MPC |
 | `input_device_on` / `input_device_index` / `input_device_name` | send a Windows input device |
 | `input_file_on` / `input_file` | send a looping WAV file |
