@@ -234,12 +234,17 @@ set all three at once. Colours save to `config.json`.
 - **Favorites** — manage presets and quick-action tiles (see §4.7).
 - **Mixer** — 16 channel strips for the MPC engine output pairs (Out 1/2 .. Out 31/32) sent
   by the direct tap, plus a master strip: fader 0–200% (double-click = 100%), Mute (**M**),
-  Solo (**S**), balance slider (`L…`/`R…`, double-click = centre), **Reset mixer**. Changes
-  apply live when MPC audio source plays the direct tap and MPC output pair = Mixer (all
-  outputs); saved as `mixer` in `config.json`. Default: Out 1/2 at 100%, everything else at 0.
-  Soloed channels play alone (mute overrides solo on that channel); the stereo mix clips at
-  full scale. The MPC Virtual ASIO ring still receives the raw 32 channels; USB audio and
-  Link Audio are stereo links and cannot be split by this mixer.
+  Solo (**S**), balance slider (`L…`/`R…`, double-click = centre), **Reset mixer**, and a
+  **signal bar** per strip: a vertical peak meter on a −60..0 dBFS scale (green, amber above
+  −6 dBFS, red at clip) with a 1.2 s peak-hold line. Channel bars show the raw pair level
+  before the fader (so they move even when a channel is muted or its fader is down); the
+  master bar shows the mixed stereo output; a status line above the strips names the live
+  mix peak and loudest pair (or says no signal / no data when the direct tap is not running).
+  Changes apply live when MPC audio source plays the direct tap and MPC output pair = Mixer
+  (all outputs); saved as `mixer` in `config.json`. Default: Out 1/2 at 100%, everything else
+  at 0. Soloed channels play alone (mute overrides solo on that channel); the stereo mix
+  clips at full scale. The MPC Virtual ASIO ring still receives the raw 32 channels; USB
+  audio and Link Audio are stereo links and cannot be split by this mixer.
 - **Q-Link modes** - one-click buttons for the panel's Q-Link mode buttons (Screen, Program,
   Project, Pad Scene, Pad Param) and Q-LINK bank; the 4 LEDs above the panel's Q-LINK button
   show the current bank.

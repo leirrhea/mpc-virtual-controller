@@ -2657,6 +2657,22 @@ def mix_tap_outputs(samples, nch, nframes, gains):
                     acc[o + 1] += (samples[j + 1] * gr + 16384) >> 15
     return array.array("h", [max(-32768, min(32767, v)) for v in acc])
 
+
+def meter_fraction(peak, floor_db=-60.0):
+    """Map a linear peak (0..1) to a 0..1 meter bar length on a dBFS scale (floor_db..0 dB)."""
+    try:
+        p = float(peak)
+    except (TypeError, ValueError):
+        return 0.0
+    if p <= 0.0:
+        return 0.0
+    if p >= 1.0:
+        return 1.0
+    db = 20.0 * math.log10(p)
+    if db <= floor_db:
+        return 0.0
+    return min(1.0, (db - floor_db) / (0.0 - floor_db))
+
 # MPC Virtual ASIO ring (Local\MPCVC-Tap) feed: exclusive choice, saved as asio_share (tap) and
 # usb_capture_publish (usb); both false = off.
 ASIO_FEED_LABELS = {
@@ -3113,11 +3129,47 @@ class MpcTapAudio:
         self.share = False
         self._asio_q = None
         self.mixer = mixer if mixer is not None else OutputMixer()
+        self.metering = False            # set by the Mixer window to collect per-pair peaks
+        self.meter_peaks = [0.0] * MIXER_PAIRS
+        self.meter_mix = 0.0
+        self.meter_time = 0.0
         self._update_source()
 
     def set_mixer(self, mixer):
         """Use this OutputMixer for pair == "all" (Mixer) mode; read thread-safely per block."""
         self.mixer = mixer if mixer is not None else OutputMixer()
+
+    def meters(self):
+        """(per_pair_peaks[16], mixed_output_peak, live) for the Mixer window signal bars."""
+        age = time.monotonic() - self.meter_time if self.meter_time else 999.0
+        if age > 0.6:
+            return [0.0] * MIXER_PAIRS, 0.0, False
+        return list(self.meter_peaks), float(self.meter_mix), True
+
+    def _update_meters(self, a, nch, n, out=None):
+        """Peak per engine output pair (0..1) plus the mixed stereo peak, from one tap block."""
+        peaks = [0.0] * MIXER_PAIRS
+        npairs = min(MIXER_PAIRS, nch // 2)
+        for k in range(npairs):
+            ch = 2 * k
+            try:
+                left = a[ch::nch]
+                right = a[ch + 1::nch]
+                if not left:
+                    continue
+                pk = max(max(left), -min(left), max(right), -min(right))
+                peaks[k] = min(1.0, pk / 32768.0)
+            except Exception:
+                continue
+        mixpk = 0.0
+        if out is not None and len(out):
+            try:
+                mixpk = min(1.0, max(max(out), -min(out)) / 32768.0)
+            except Exception:
+                mixpk = 0.0
+        self.meter_peaks = peaks
+        self.meter_mix = mixpk
+        self.meter_time = time.monotonic()
 
     def pair_label(self):
         for val, label in TAP_PAIR_LABELS:
@@ -3321,7 +3373,8 @@ class MpcTapAudio:
             self.tap_ch = nch
             self._update_source()
             subs = list(self._subs)
-        if not subs:
+        meter_on = bool(self.metering)
+        if not subs and not meter_on:
             return
         try:
             a = array.array("h")
@@ -3329,6 +3382,10 @@ class MpcTapAudio:
             if len(a) < nch * frames:
                 return
             n = frames
+            if not subs:
+                # Mixer window open but local playback off: only collect signal-bar peaks
+                self._update_meters(a, nch, n, None)
+                return
             if pair == "all":
                 # Mixer: per-pair faders/pan/mute/solo/master, Q15 fixed-point, clipped to int16
                 mixer = self.mixer
@@ -3344,6 +3401,8 @@ class MpcTapAudio:
                 for i in range(n):
                     out[2 * i] = a[i * nch + l]
                     out[2 * i + 1] = a[i * nch + r]
+            if meter_on:
+                self._update_meters(a, nch, n, out)
             rec = struct.pack("<2sBBHHII", b"LA", 2, 0, n, 0, int(rate or 44100), 0) + out.tobytes()
         except Exception:
             return
@@ -4071,7 +4130,8 @@ class MixerStrip(tk.Canvas):
     """
 
     W, H = 50, 322
-    TRACK_X, TRACK_TOP, TRACK_BOT = 25, 50, 206
+    TRACK_X, TRACK_TOP, TRACK_BOT = 18, 50, 206
+    METER_X0, METER_X1 = 34, 43
     MS_Y0, MS_Y1 = 218, 236
     PAN_Y, PAN_X0, PAN_X1 = 258, 8, 42
 
@@ -4083,11 +4143,58 @@ class MixerStrip(tk.Canvas):
         self.idx = idx                    # None = master strip
         self.on_commit = on_commit
         self._drag = None
+        self._disp = 0.0                  # smoothed meter level (0..1 peak)
+        self._hold = 0.0                  # peak-hold line
+        self._hold_t = 0.0
         self.bind("<ButtonPress-1>", self._press)
         self.bind("<B1-Motion>", self._drag_move)
         self.bind("<ButtonRelease-1>", self._release)
         self.bind("<Double-Button-1>", self._double)
         self.redraw()
+
+    # --- signal bar
+    def update_meter(self, raw_peak, now=None):
+        """Feed a raw linear peak (0..1); attacks instantly, decays smoothly, holds peaks ~1.2 s."""
+        if now is None:
+            now = time.monotonic()
+        try:
+            p = max(0.0, min(1.0, float(raw_peak or 0.0)))
+        except (TypeError, ValueError):
+            p = 0.0
+        if p >= self._disp:
+            self._disp = p
+        else:
+            self._disp = max(p, self._disp * 0.86)
+        if p >= self._hold:
+            self._hold = p
+            self._hold_t = now
+        elif now - self._hold_t > 1.2:
+            self._hold = max(p, self._hold * 0.92)
+        self._paint_meter()
+
+    def _paint_meter(self):
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        top, bot = self.TRACK_TOP, self.TRACK_BOT
+        x0, x1 = self.METER_X0, self.METER_X1
+        frac = meter_fraction(self._disp)
+        if frac > 0.0:
+            y = bot - frac * (bot - top)
+            color = (ERR if self._disp >= 0.98 else (ACCENT if self._disp >= 0.5 else GREEN))
+            self.coords("meter_fill", x0 + 1, y, x1 - 1, bot - 1)
+            self.itemconfigure("meter_fill", state="normal", fill=color)
+        else:
+            self.itemconfigure("meter_fill", state="hidden")
+        if self._hold > 0.0:
+            hy = bot - meter_fraction(self._hold) * (bot - top)
+            self.coords("meter_hold", x0 + 1, hy, x1 - 1, hy)
+            self.itemconfigure("meter_hold", state="normal",
+                               fill=(ERR if self._hold >= 0.98 else "#ffffff"))
+        else:
+            self.itemconfigure("meter_hold", state="hidden")
 
     # --- state helpers
     def _state(self):
@@ -4203,6 +4310,13 @@ class MixerStrip(tk.Canvas):
             self.create_line(tx, y, tx, bot, fill=ACCENT, width=2)
         self.create_rectangle(tx - 11, y - 5, tx + 11, y + 5,
                               fill=("#e6e9ee" if audible else "#7d8590"), outline="#14171b")
+        # signal meter bar (raw pair peak; master shows the mixed output peak)
+        mx0, mx1 = self.METER_X0, self.METER_X1
+        self.create_rectangle(mx0, top, mx1, bot, fill=FIELD_BG, outline=FIELD_EDGE, tags="meter_bg")
+        self.create_rectangle(mx0 + 1, bot - 1, mx1 - 1, bot - 1, fill=GREEN, outline="",
+                              tags="meter_fill", state="hidden")
+        self.create_line(mx0 + 1, bot, mx1 - 1, bot, fill="#ffffff", tags="meter_hold", state="hidden")
+        self._paint_meter()
         if master:
             self.create_text(self.W / 2.0, self.MS_Y0 + 22, text="master", font=("Segoe UI", 7), fill=MUTED)
             return
@@ -9880,6 +9994,10 @@ class App:
 
         card, body = _ui_card(w, "Output pairs  (MPC Out 1/2 .. Out 31/32)",
                               {"fill": "x", "padx": 18, "pady": (0, 10)})
+        meter_var = tk.StringVar(value="Direct tap signal: waiting for data...")
+        meter_label = tk.Label(body, textvariable=meter_var, bg=CARD_BG, fg=DIM, anchor="w",
+                               font=("Consolas", 8))
+        meter_label.pack(fill=tk.X, pady=(0, 4))
         row = tk.Frame(body, bg=CARD_BG)
         row.pack(anchor="w")
         strips = []
@@ -9892,15 +10010,81 @@ class App:
         ms.pack(side=tk.LEFT, padx=1)
         strips.append(ms)
         tk.Label(body, text="Faders 0-200% (double-click = 100%), M = mute, S = solo, balance slider "
-                            "(double-click = centre). Used when MPC audio source plays the direct tap and MPC "
-                            "output pair = Mixer (all outputs); the MPC Virtual ASIO ring still gets the raw 32 "
-                            "channels. USB audio and Link Audio carry a stereo mix only, so this mixer applies "
-                            "to the direct tap.",
+                            "(double-click = centre). Signal bars show each pair's peak before the fader "
+                            "(master shows the mixed output), with peak-hold. Used when MPC audio source plays "
+                            "the direct tap and MPC output pair = Mixer (all outputs); the MPC Virtual ASIO ring "
+                            "still gets the raw 32 channels. USB audio and Link Audio carry a stereo mix only, "
+                            "so this mixer applies to the direct tap.",
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=900,
                  font=("Segoe UI", 8)).pack(anchor="w", pady=(8, 0))
 
         foot = tk.Frame(w, bg=BG)
         foot.pack(side=tk.BOTTOM, fill=tk.X, padx=18, pady=(0, 14))
+
+        ta = getattr(self, "tap_audio", None)
+        if ta is not None:
+            try:
+                ta.metering = True
+            except Exception:
+                pass
+        poll = {"job": None, "alive": True}
+
+        def tick():
+            if not poll["alive"]:
+                return
+            try:
+                if not w.winfo_exists():
+                    poll["alive"] = False
+                    return
+            except Exception:
+                poll["alive"] = False
+                return
+            now = time.monotonic()
+            peaks, mixpk, live = ([0.0] * MIXER_PAIRS, 0.0, False)
+            ta_ = getattr(self, "tap_audio", None)
+            if ta_ is not None and hasattr(ta_, "meters"):
+                try:
+                    peaks, mixpk, live = ta_.meters()
+                except Exception:
+                    pass
+            for i in range(MIXER_PAIRS):
+                strips[i].update_meter(peaks[i], now)
+            strips[MIXER_PAIRS].update_meter(mixpk, now)
+            if live:
+                top = max(range(MIXER_PAIRS), key=lambda k: peaks[k])
+                loud = max(peaks[top] if peaks else 0.0, mixpk)
+                if loud > 0.0006:
+                    top_txt = ("%d/%d %.1f dBFS" % (2 * top + 1, 2 * top + 2, 20 * math.log10(peaks[top]))
+                               if peaks and peaks[top] > 0.0006 else "%d/%d silent" % (2 * top + 1, 2 * top + 2))
+                    meter_var.set("Direct tap live (32 ch): mix %+.1f dBFS  ·  loudest Out %s"
+                                  % (20 * math.log10(mixpk) if mixpk > 0.0006 else -120.0, top_txt))
+                    meter_label.configure(fg=GREEN)
+                else:
+                    meter_var.set("Direct tap live (32 ch): no signal on any pair")
+                    meter_label.configure(fg=MUTED)
+            else:
+                meter_var.set("Direct tap: no data - use MPC audio source = MPC outputs (direct tap, SSH) "
+                              "with playback on")
+                meter_label.configure(fg=ACCENT)
+            try:
+                poll["job"] = w.after(60, tick)
+            except Exception:
+                poll["alive"] = False
+
+        def on_close():
+            poll["alive"] = False
+            try:
+                if poll.get("job"):
+                    w.after_cancel(poll["job"])
+            except Exception:
+                pass
+            ta_ = getattr(self, "tap_audio", None)
+            if ta_ is not None:
+                try:
+                    ta_.metering = False
+                except Exception:
+                    pass
+            self._close_popup("mixer", w)
 
         def reset():
             mixer.reset()
@@ -9910,11 +10094,15 @@ class App:
             self.set_status("Mixer reset (Out 1/2 at 100%)")
 
         RoundButton(foot, "Reset mixer", reset, bg=BG, width=120, height=30).pack(side=tk.LEFT)
-        RoundButton(foot, "Close", lambda: self._close_popup("mixer", w), bg=BG, width=96,
-                    height=30).pack(side=tk.RIGHT)
+        RoundButton(foot, "Close", on_close, bg=BG, width=96, height=30).pack(side=tk.RIGHT)
         tk.Label(foot, text="Solo overrides mute on other channels; the mix clips at full scale. "
                             "Saved in config.json (mixer).",
                  bg=BG, fg=MUTED, font=("Segoe UI", 8), wraplength=680, justify=tk.LEFT).pack(side=tk.LEFT, padx=(12, 0))
+        try:
+            w.protocol("WM_DELETE_WINDOW", on_close)
+        except Exception:
+            pass
+        tick()
 
     def open_favorites(self):
         w, new = self._toplevel("favorites", "Favorites", "980x700")

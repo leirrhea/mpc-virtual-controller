@@ -519,6 +519,48 @@ class MpcTapAudioTests(unittest.TestCase):
         out = m.mix_tap_outputs(a, 4, 2, [])
         self.assertEqual(list(out), [0, 0, 0, 0])
 
+    def test_meter_fraction_db_scale(self):
+        self.assertEqual(m.meter_fraction(0.0), 0.0)
+        self.assertEqual(m.meter_fraction(-1.0), 0.0)
+        self.assertEqual(m.meter_fraction(1.0), 1.0)
+        self.assertEqual(m.meter_fraction(2.0), 1.0)
+        self.assertEqual(m.meter_fraction(0.001), 0.0)          # -60 dBFS floor
+        self.assertAlmostEqual(m.meter_fraction(0.5), (60.0 - 6.0206) / 60.0, places=3)
+        self.assertAlmostEqual(m.meter_fraction(0.1), (60.0 - 20.0) / 60.0, places=3)
+
+    def test_emit_meters_pair_and_mix_peaks(self):
+        vals = [10, 20, 30, 40, 11, 21, 31, 41]
+        payload = struct.pack("<8h", *vals)
+        r = m.MpcTapAudio(remote_host="mpc")
+        r.metering = True
+        self.assertEqual(r.meters()[2], False)                  # no blocks yet
+        q = r.subscribe()
+        r._emit(4, 2, 44100, payload, "all")
+        peaks, mixpk, live = r.meters()
+        self.assertTrue(live)
+        self.assertAlmostEqual(peaks[0], 21 / 32768.0, places=6)
+        self.assertAlmostEqual(peaks[1], 41 / 32768.0, places=6)
+        self.assertEqual(peaks[2:], [0.0] * 14)
+        self.assertAlmostEqual(mixpk, 21 / 32768.0, places=6)   # default mixer: Out 1/2 at unity
+        # muted mixer channel: pair peak still shows the raw signal, mix drops to 0
+        r.mixer.set_mute(0, True)
+        r._emit(4, 2, 44100, payload, "all")
+        peaks, mixpk, _live = r.meters()
+        self.assertAlmostEqual(peaks[1], 41 / 32768.0, places=6)
+        self.assertEqual(mixpk, 0.0)
+        # no subscriber, metering on: still collects pair peaks (no mixed output)
+        r2 = m.MpcTapAudio(remote_host="mpc")
+        r2.metering = True
+        r2._emit(4, 2, 44100, payload, "all")
+        peaks2, mix2, live2 = r2.meters()
+        self.assertTrue(live2)
+        self.assertAlmostEqual(peaks2[1], 41 / 32768.0, places=6)
+        self.assertEqual(mix2, 0.0)
+        # metering off and no subscriber: no work
+        r2.metering = False
+        r2._emit(4, 2, 44100, payload, "all")
+        del q
+
     @unittest.skipUnless(os.name == "nt", "shared memory ring is Windows-only")
     def test_shared_publisher_ring(self):
         import ctypes

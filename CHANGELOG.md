@@ -13,6 +13,14 @@
   still receives the raw 32 channels. Settings > Audio's pair label is now "Mixer (all
   outputs)". USB audio and Link Audio carry a stereo mix only, so the mixer applies to the
   direct tap. "Reset mixer" restores the default state.
+- **Mixer signal bars (track activity / loudness):** each mixer strip now has a vertical
+  peak meter next to the fader (dB scale, -60..0 dBFS; green < -6 dBFS, amber above, red at
+  clip) with a 1.2 s peak-hold line, showing the raw pair level before the fader; the master
+  strip meters the mixed output. A status line above the strips reads e.g.
+  `Direct tap live (32 ch): mix -12.0 dBFS · loudest Out 7/8 -0.9 dBFS`, `no signal on any
+  pair` or `no data` when the direct tap is not running. Peaks are collected in
+  `MpcTapAudio._emit` only while the Mixer window is open (`metering` flag, `_update_meters`,
+  `meters()`), so there is no cost when it is closed.
 
 ## 1.2.0 - 2026-12-24
 
