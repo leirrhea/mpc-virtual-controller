@@ -299,10 +299,11 @@ See [docs/REMOTE_SCREEN.md](docs/REMOTE_SCREEN.md).
    Command line: `MPC Virtual Controller.exe --host <mpc-ip> [--user root] [--obs]`;
    `--version` prints the version; `MPC_HOST` / `MPC_SSH_USER` env vars also work.
 4. Toolbar: `Settings` (MPC address, audio, Q-Link panel, panel skins), `Diagnostics`,
-   `Q-Link modes`, `Macros`, `All buttons`, `Big screen` (hidden while Fast screen
-   is enabled), `Expand: Off` / `Expand: On` (lit when the wide layout is active;
-   hidden on the MPC Live III and Force panels, which have a single size),
-   `Full screen`, `OBS`.
+   `Q-Link modes`, `Mixer` (16-strip stereo mixer for the direct-tap MPC output pairs
+   Out 1/2..31/32: fader, balance, mute/solo, master), `Macros`, `All buttons`,
+   `Big screen` (hidden while Fast screen is enabled), `Expand: Off` / `Expand: On`
+   (lit when the wide layout is active; hidden on the MPC Live III and Force panels,
+   which have a single size), `Full screen`, `OBS`.
 
 State files created next to the exe (delete to reset): `config.json`,
 `qlink_bank.txt`, `pad_colors.json`, `button_leds.json`, `macros.json`, `captures/`.

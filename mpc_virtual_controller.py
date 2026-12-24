@@ -2500,8 +2500,162 @@ class _AsioStream:
 
 
 TAP_PORT = 9105
-TAP_PAIR_LABELS = [("all", "Mix all outputs")] + [
+TAP_PAIR_LABELS = [("all", "Mixer (all outputs)")] + [
     (str(i), "Out %d/%d" % (2 * i + 1, 2 * i + 2)) for i in range(16)]
+
+# Virtual mixer for the 16 stereo engine output pairs (Out 1/2..31/32) the direct tap sends.
+MIXER_PAIRS = 16
+MIXER_MAX_GAIN = 2.0            # 0..200% per channel and master; 1.0 = 0 dB (unity)
+
+
+def default_mixer_state():
+    """Fresh mixer state: Out 1/2 (main out) at unity, every other pair at 0."""
+    chans = [{"gain": 0.0, "pan": 0.0, "mute": False, "solo": False} for _ in range(MIXER_PAIRS)]
+    chans[0]["gain"] = 1.0
+    return {"master": 1.0, "channels": chans}
+
+
+def normalize_mixer_state(data):
+    """Validate a config.json "mixer" value and fill missing fields with defaults."""
+    st = default_mixer_state()
+    if not isinstance(data, dict):
+        return st
+    try:
+        st["master"] = max(0.0, min(MIXER_MAX_GAIN, float(data.get("master", 1.0))))
+    except (TypeError, ValueError):
+        pass
+    chans = data.get("channels")
+    if isinstance(chans, list):
+        for i in range(min(MIXER_PAIRS, len(chans))):
+            c = chans[i]
+            if not isinstance(c, dict):
+                continue
+            try:
+                st["channels"][i]["gain"] = max(0.0, min(MIXER_MAX_GAIN,
+                                                         float(c.get("gain", st["channels"][i]["gain"]))))
+            except (TypeError, ValueError):
+                pass
+            try:
+                st["channels"][i]["pan"] = max(-1.0, min(1.0, float(c.get("pan", 0.0))))
+            except (TypeError, ValueError):
+                pass
+            st["channels"][i]["mute"] = bool(c.get("mute", False))
+            st["channels"][i]["solo"] = bool(c.get("solo", False))
+    return st
+
+
+class OutputMixer:
+    """Stereo mixdown of the 16 MPC engine output pairs for local playback (direct tap).
+
+    Per pair: gain (0..2), balance/pan (-1 = left .. +1 = right), mute, solo; plus a master
+    gain. The gains exposed to the audio thread are Q15 fixed-point ints (32768 = unity) for
+    the currently audible channels only, recomputed whenever the state changes. The raw 32
+    channels are still what the MPC Virtual ASIO ring receives; the mixer only affects the
+    stereo stream played/recorded locally from the direct tap.
+    """
+
+    def __init__(self, state=None):
+        self._lock = threading.Lock()
+        self._state = normalize_mixer_state(state)
+        self.revision = 0
+        self._gains = []
+        with self._lock:
+            self._recompute_locked()
+
+    def _recompute_locked(self):
+        chans = self._state["channels"]
+        any_solo = any(c["solo"] and not c["mute"] for c in chans)
+        master = float(self._state["master"])
+        gains = []
+        for i, c in enumerate(chans):
+            if c["mute"] or (any_solo and not c["solo"]):
+                continue
+            g = float(c["gain"]) * master
+            if g <= 0.0:
+                continue
+            pan = float(c["pan"])
+            gl = g * (1.0 if pan <= 0 else 1.0 - pan)
+            gr = g * (1.0 if pan >= 0 else 1.0 + pan)
+            il = int(round(gl * 32768))
+            ir = int(round(gr * 32768))
+            if il > 0 or ir > 0:
+                gains.append((i, il, ir))
+        self._gains = gains
+        self.revision += 1
+
+    def gains(self):
+        """List of (pair_index, gainL_q15, gainR_q15) for the audible channels."""
+        with self._lock:
+            return list(self._gains)
+
+    def snapshot(self):
+        with self._lock:
+            return {"master": self._state["master"],
+                    "channels": [dict(c) for c in self._state["channels"]]}
+
+    def is_audible(self, idx):
+        with self._lock:
+            return any(k == idx for (k, _l, _r) in self._gains)
+
+    def set_gain(self, idx, gain):
+        with self._lock:
+            self._state["channels"][idx]["gain"] = max(0.0, min(MIXER_MAX_GAIN, float(gain)))
+            self._recompute_locked()
+
+    def set_pan(self, idx, pan):
+        with self._lock:
+            self._state["channels"][idx]["pan"] = max(-1.0, min(1.0, float(pan)))
+            self._recompute_locked()
+
+    def set_mute(self, idx, mute):
+        with self._lock:
+            self._state["channels"][idx]["mute"] = bool(mute)
+            self._recompute_locked()
+
+    def set_solo(self, idx, solo):
+        with self._lock:
+            self._state["channels"][idx]["solo"] = bool(solo)
+            self._recompute_locked()
+
+    def set_master(self, gain):
+        with self._lock:
+            self._state["master"] = max(0.0, min(MIXER_MAX_GAIN, float(gain)))
+            self._recompute_locked()
+
+    def reset(self):
+        with self._lock:
+            self._state = default_mixer_state()
+            self._recompute_locked()
+
+
+def mix_tap_outputs(samples, nch, nframes, gains):
+    """Mix the 16 stereo pairs in an int16 array (nch interleaved channels) to stereo.
+
+    gains: iterable of (pair_index, gainL_q15, gainR_q15), 32768 = unity. Returns an
+    array('h') of 2*nframes samples, clipped to int16. Pure stdlib, no numpy dependency.
+    """
+    acc = [0] * (nframes * 2)
+    for (k, gl, gr) in gains:
+        base = 2 * k
+        if base >= nch:
+            continue
+        has_r = base + 1 < nch
+        if gl == 32768 and gr == 32768:
+            for i in range(nframes):
+                j = i * nch + base
+                o = 2 * i
+                acc[o] += samples[j]
+                if has_r:
+                    acc[o + 1] += samples[j + 1]
+        else:
+            for i in range(nframes):
+                j = i * nch + base
+                o = 2 * i
+                if gl:
+                    acc[o] += (samples[j] * gl + 16384) >> 15
+                if has_r and gr:
+                    acc[o + 1] += (samples[j + 1] * gr + 16384) >> 15
+    return array.array("h", [max(-32768, min(32767, v)) for v in acc])
 
 # MPC Virtual ASIO ring (Local\MPCVC-Tap) feed: exclusive choice, saved as asio_share (tap) and
 # usb_capture_publish (usb); both false = off.
@@ -2935,7 +3089,7 @@ class MpcTapAudio:
     REMOTE_RETRY_MIN = 1.0
     REMOTE_RETRY_MAX = 6.0
 
-    def __init__(self, remote_host=None, remote_user="root", pair="all"):
+    def __init__(self, remote_host=None, remote_user="root", pair="all", mixer=None):
         self._lock = threading.Lock()
         self._subs = set()
         self._proc = None
@@ -2958,7 +3112,12 @@ class MpcTapAudio:
         self.publisher = TapSharedPublisher()
         self.share = False
         self._asio_q = None
+        self.mixer = mixer if mixer is not None else OutputMixer()
         self._update_source()
+
+    def set_mixer(self, mixer):
+        """Use this OutputMixer for pair == "all" (Mixer) mode; read thread-safely per block."""
+        self.mixer = mixer if mixer is not None else OutputMixer()
 
     def pair_label(self):
         for val, label in TAP_PAIR_LABELS:
@@ -3170,23 +3329,18 @@ class MpcTapAudio:
             if len(a) < nch * frames:
                 return
             n = frames
-            out = array.array("h", bytes(n * 4))
             if pair == "all":
-                npairs = nch // 2
-                for k in range(npairs):
-                    base = 2 * k
-                    for i in range(n):
-                        out[2 * i] += a[i * nch + base]
-                        out[2 * i + 1] += a[i * nch + base + 1]
-                if npairs > 1:
-                    for i in range(2 * n):
-                        out[i] = int(out[i] / npairs)
+                # Mixer: per-pair faders/pan/mute/solo/master, Q15 fixed-point, clipped to int16
+                mixer = self.mixer
+                gains = mixer.gains() if mixer is not None else [(0, 32768, 32768)]
+                out = mix_tap_outputs(a, nch, n, gains)
             else:
                 idx = int(pair)
                 l = 2 * idx
                 r = l + 1 if l + 1 < nch else l
                 if l >= nch:
                     return
+                out = array.array("h", bytes(n * 4))
                 for i in range(n):
                     out[2 * i] = a[i * nch + l]
                     out[2 * i + 1] = a[i * nch + r]
@@ -3909,6 +4063,176 @@ class RoundCheck(tk.Canvas):
                          fill=("#ffffff" if (self._hover or on) else BTN_FG))
 
 
+class MixerStrip(tk.Canvas):
+    """One vertical channel strip of the direct-tap mixer (or the master strip).
+
+    Fader: 0-200% linear gain (double-click = 100%). M / S buttons toggle mute / solo.
+    Balance bar: -1..+1 pan (double-click = centre). Changes apply live to OutputMixer.
+    """
+
+    W, H = 50, 322
+    TRACK_X, TRACK_TOP, TRACK_BOT = 25, 50, 206
+    MS_Y0, MS_Y1 = 218, 236
+    PAN_Y, PAN_X0, PAN_X1 = 258, 8, 42
+
+    def __init__(self, parent, label, mixer, idx=None, on_commit=None):
+        super().__init__(parent, width=self.W, height=self.H, bg=CARD_BG, highlightthickness=0,
+                         bd=0, cursor="hand2")
+        self.label = label
+        self.mixer = mixer
+        self.idx = idx                    # None = master strip
+        self.on_commit = on_commit
+        self._drag = None
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<B1-Motion>", self._drag_move)
+        self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<Double-Button-1>", self._double)
+        self.redraw()
+
+    # --- state helpers
+    def _state(self):
+        snap = self.mixer.snapshot()
+        if self.idx is None:
+            return {"gain": snap["master"], "pan": 0.0, "mute": False, "solo": False}, snap
+        return snap["channels"][self.idx], snap
+
+    def _commit(self):
+        if callable(self.on_commit):
+            try:
+                self.on_commit()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _db_text(g):
+        if g <= 0.0005:
+            return "-inf"
+        v = 20.0 * math.log10(g)
+        if abs(v) < 0.05:
+            v = 0.0
+        return ("%+.1f" % v if v != 0.0 else "0.0") + "dB"
+
+    # --- events
+    def _press(self, event):
+        x, y = event.x, event.y
+        if self.idx is not None:
+            if self.MS_Y0 <= y <= self.MS_Y1:
+                ch, _snap = self._state()
+                if 3 <= x <= 24:
+                    self.mixer.set_mute(self.idx, not ch["mute"])
+                    self._commit()
+                    self.redraw()
+                    return
+                if 25 <= x <= 47:
+                    self.mixer.set_solo(self.idx, not ch["solo"])
+                    self._commit()
+                    self.redraw()
+                    return
+            if abs(y - self.PAN_Y) <= 10 and self.PAN_X0 - 5 <= x <= self.PAN_X1 + 5:
+                self._drag = "pan"
+                self._set_pan_from_x(x)
+                return
+        if self.TRACK_TOP - 12 <= y <= self.TRACK_BOT + 10:
+            self._drag = "gain"
+            self._set_gain_from_y(y)
+
+    def _drag_move(self, event):
+        if self._drag == "gain":
+            self._set_gain_from_y(event.y)
+        elif self._drag == "pan":
+            self._set_pan_from_x(event.x)
+
+    def _release(self, _event=None):
+        if self._drag is not None:
+            self._drag = None
+            self._commit()
+            self.redraw()
+
+    def _double(self, event):
+        x, y = event.x, event.y
+        if self.idx is not None and abs(y - self.PAN_Y) <= 10:
+            self.mixer.set_pan(self.idx, 0.0)
+        elif self.TRACK_TOP - 12 <= y <= self.TRACK_BOT + 10:
+            if self.idx is None:
+                self.mixer.set_master(1.0)
+            else:
+                self.mixer.set_gain(self.idx, 1.0)
+        else:
+            return
+        self._commit()
+        self.redraw()
+
+    def _set_gain_from_y(self, y):
+        span = float(self.TRACK_BOT - self.TRACK_TOP)
+        g = max(0.0, min(MIXER_MAX_GAIN, (self.TRACK_BOT - y) / span * MIXER_MAX_GAIN))
+        g = round(g, 3)
+        if self.idx is None:
+            self.mixer.set_master(g)
+        else:
+            self.mixer.set_gain(self.idx, g)
+        self.redraw()
+
+    def _set_pan_from_x(self, x):
+        mid = (self.PAN_X0 + self.PAN_X1) / 2.0
+        half = (self.PAN_X1 - self.PAN_X0) / 2.0
+        pan = max(-1.0, min(1.0, (x - mid) / half))
+        if abs(pan) < 0.06:
+            pan = 0.0
+        self.mixer.set_pan(self.idx, round(pan, 2))
+        self.redraw()
+
+    # --- drawing
+    def redraw(self):
+        self.delete("all")
+        ch, _snap = self._state()
+        g = float(ch["gain"])
+        master = self.idx is None
+        audible = True if master else self.mixer.is_audible(self.idx)
+        top, bot, tx = self.TRACK_TOP, self.TRACK_BOT, self.TRACK_X
+        # label + dB value
+        self.create_text(self.W / 2.0, 12, text=self.label, font=("Segoe UI", 8, "bold"),
+                         fill=(ACCENT if audible else MUTED))
+        self.create_text(self.W / 2.0, 30, text=self._db_text(g), font=("Segoe UI", 7),
+                         fill=(FG if audible else MUTED))
+        # fader track, unity tick, fill, handle
+        self.create_rectangle(tx - 3, top, tx + 3, bot, fill=FIELD_BG, outline=FIELD_EDGE)
+        yu = bot - (1.0 / MIXER_MAX_GAIN) * (bot - top)
+        self.create_line(tx - 9, yu, tx + 9, yu, fill=FIELD_EDGE)
+        y = bot - (g / MIXER_MAX_GAIN) * (bot - top)
+        if g > 0:
+            self.create_line(tx, y, tx, bot, fill=ACCENT, width=2)
+        self.create_rectangle(tx - 11, y - 5, tx + 11, y + 5,
+                              fill=("#e6e9ee" if audible else "#7d8590"), outline="#14171b")
+        if master:
+            self.create_text(self.W / 2.0, self.MS_Y0 + 22, text="master", font=("Segoe UI", 7), fill=MUTED)
+            return
+        # Mute / Solo
+        for txt, x0, active, on_fill, on_edge in (
+                ("M", 4, ch["mute"], "#6b2a2a", ERR),
+                ("S", 26, ch["solo"], "#6b4a12", ACCENT)):
+            self.create_rectangle(x0, self.MS_Y0, x0 + 20, self.MS_Y1,
+                                  fill=(on_fill if active else FIELD_BG),
+                                  outline=(on_edge if active else FIELD_EDGE))
+            self.create_text(x0 + 10, (self.MS_Y0 + self.MS_Y1) / 2.0, text=txt,
+                             font=("Segoe UI", 8, "bold"), fill=("#ffffff" if active else MUTED))
+        # balance / pan
+        pan = float(ch["pan"])
+        py = self.PAN_Y
+        self.create_line(self.PAN_X0, py, self.PAN_X1, py, fill=FIELD_EDGE, width=2)
+        mid = (self.PAN_X0 + self.PAN_X1) / 2.0
+        self.create_line(mid, py - 4, mid, py + 4, fill=CARD_EDGE)
+        px = mid + pan * (self.PAN_X1 - self.PAN_X0) / 2.0
+        self.create_rectangle(px - 2.5, py - 7, px + 2.5, py + 7,
+                              fill=("#e6e9ee" if abs(pan) > 0.001 else "#8a929e"), outline="#14171b")
+        if abs(pan) < 0.005:
+            ptxt = "C"
+        elif pan < 0:
+            ptxt = "L%d" % int(round(-pan * 100))
+        else:
+            ptxt = "R%d" % int(round(pan * 100))
+        self.create_text(self.W / 2.0, py + 18, text=ptxt, font=("Segoe UI", 7), fill=MUTED)
+
+
 def _ui_entry(parent, textvariable, width=28, font=("Segoe UI", 10)):
     return tk.Entry(parent, textvariable=textvariable, width=width, font=font,
                     bg=FIELD_BG, fg=FG, insertbackground=ACCENT, relief=tk.FLAT,
@@ -4412,9 +4736,11 @@ class App:
             self.rs_audio = None
         self.link_audio = LinkAudioReceiver(remote_host=self.conn.host,
                                             remote_user=getattr(self.conn, "user", "root"))
+        self.mixer = OutputMixer(state=_cfg.get("mixer"))
         self.tap_audio = MpcTapAudio(remote_host=self.conn.host,
                                      remote_user=getattr(self.conn, "user", "root"),
-                                     pair=str(_cfg.get("tap_pair", "all") or "all"))
+                                     pair=str(_cfg.get("tap_pair", "all") or "all"),
+                                     mixer=self.mixer)
         self.usb_audio = UsbCaptureBridge() if os.name == "nt" else None
         self.audio_source_pref = str(_cfg.get("audio_source", "auto") or "auto")
         self.tap_pair = str(_cfg.get("tap_pair", "all") or "all")
@@ -5265,6 +5591,7 @@ class App:
                           ("All buttons", self.open_all_buttons),
                           ("Macros", self.open_macros),
                           ("Favorites", self.open_favorites),
+                          ("Mixer", self.open_mixer),
                           ("Q-Link modes", self.open_qlink_modes),
                           ("Settings", self.open_settings),
                           ("Diagnostics", self.open_diagnostics)):
@@ -9526,6 +9853,69 @@ class App:
             desc = str(typ)
         return "%2d. %s%s" % (idx + 1, pre, desc)
 
+    def open_mixer(self):
+        w, new = self._toplevel("mixer", "Mixer", "980x600")
+        if not new:
+            return
+        for child in w.winfo_children():
+            child.destroy()
+        self._dialog_header(w, "Direct engine tap", "Mixer",
+                            "Stereo mix of the MPC engine's 16 output pairs (Out 1/2..Out 31/32) for local playback "
+                            "from the direct tap.")
+        mixer = getattr(self, "mixer", None)
+        if mixer is None:
+            mixer = OutputMixer()
+            self.mixer = mixer
+            ta = getattr(self, "tap_audio", None)
+            if ta is not None:
+                try:
+                    ta.set_mixer(mixer)
+                except Exception:
+                    pass
+
+        def commit():
+            c = load_config()
+            c["mixer"] = mixer.snapshot()
+            save_config(c)
+
+        card, body = _ui_card(w, "Output pairs  (MPC Out 1/2 .. Out 31/32)",
+                              {"fill": "x", "padx": 18, "pady": (0, 10)})
+        row = tk.Frame(body, bg=CARD_BG)
+        row.pack(anchor="w")
+        strips = []
+        for i in range(MIXER_PAIRS):
+            s = MixerStrip(row, "%d/%d" % (2 * i + 1, 2 * i + 2), mixer, i, commit)
+            s.pack(side=tk.LEFT, padx=1)
+            strips.append(s)
+        tk.Frame(row, bg=CARD_EDGE, width=1, height=MixerStrip.H).pack(side=tk.LEFT, padx=(8, 8), fill=tk.Y)
+        ms = MixerStrip(row, "MASTER", mixer, None, commit)
+        ms.pack(side=tk.LEFT, padx=1)
+        strips.append(ms)
+        tk.Label(body, text="Faders 0-200% (double-click = 100%), M = mute, S = solo, balance slider "
+                            "(double-click = centre). Used when MPC audio source plays the direct tap and MPC "
+                            "output pair = Mixer (all outputs); the MPC Virtual ASIO ring still gets the raw 32 "
+                            "channels. USB audio and Link Audio carry a stereo mix only, so this mixer applies "
+                            "to the direct tap.",
+                 bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=900,
+                 font=("Segoe UI", 8)).pack(anchor="w", pady=(8, 0))
+
+        foot = tk.Frame(w, bg=BG)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=18, pady=(0, 14))
+
+        def reset():
+            mixer.reset()
+            commit()
+            for s in strips:
+                s.redraw()
+            self.set_status("Mixer reset (Out 1/2 at 100%)")
+
+        RoundButton(foot, "Reset mixer", reset, bg=BG, width=120, height=30).pack(side=tk.LEFT)
+        RoundButton(foot, "Close", lambda: self._close_popup("mixer", w), bg=BG, width=96,
+                    height=30).pack(side=tk.RIGHT)
+        tk.Label(foot, text="Solo overrides mute on other channels; the mix clips at full scale. "
+                            "Saved in config.json (mixer).",
+                 bg=BG, fg=MUTED, font=("Segoe UI", 8), wraplength=680, justify=tk.LEFT).pack(side=tk.LEFT, padx=(12, 0))
+
     def open_favorites(self):
         w, new = self._toplevel("favorites", "Favorites", "980x700")
         if not new:
@@ -10713,8 +11103,9 @@ class App:
                  font=("Segoe UI", 9)).pack(anchor="w", pady=(8, 0))
         _audio_option(body, pair_var, pair_labels, pair_selected).pack(fill=tk.X, pady=(6, 4))
         tk.Label(body, text="Direct tap reads all 32 engine output channels Out 1/2..31/32 from the "
-                            "MPC-side mvc_audiotap.so (loaded by the add-in loader). Mix all averages "
-                            "the sixteen stereo pairs.",
+                            "MPC-side mvc_audiotap.so (loaded by the add-in loader). Mixer (all outputs) "
+                            "mixes the sixteen stereo pairs with the faders, balance, mute/solo in the "
+                            "Mixer window (toolbar); choosing one pair plays it raw.",
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                  font=("Segoe UI", 8)).pack(anchor="w")
 

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **Direct-tap mixer (16 output pairs):** new **Mixer** toolbar window (`mixer` in config.json)
+  mixes the MPC engine's 16 stereo output pairs (Out 1/2..31/32) from the direct tap with a
+  per-pair fader (0-200%, double-click = 100%), balance (-100..+100, double-click = centre),
+  Mute (**M**), Solo (**S**) and a Master fader, replacing the old "Mix all outputs" average
+  (which simply averaged the 16 pairs). Default state: Out 1/2 (main out) at 100%, the other
+  pairs at 0. Applied on the tap's local stereo playback path (`MpcTapAudio._emit` via
+  `OutputMixer` + `mix_tap_outputs`, Q15 fixed-point, clipped to int16) when MPC audio source
+  uses the direct tap and MPC output pair = Mixer (all outputs); the MPC Virtual ASIO ring
+  still receives the raw 32 channels. Settings > Audio's pair label is now "Mixer (all
+  outputs)". USB audio and Link Audio carry a stereo mix only, so the mixer applies to the
+  direct tap. "Reset mixer" restores the default state.
+
 ## 1.2.0 - 2026-12-24
 
 Desktop companion for Akai MPC One / One+ / MPC Live III / Akai Force / other MPC OS 3.x units

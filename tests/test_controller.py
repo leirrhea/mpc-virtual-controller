@@ -2,6 +2,7 @@
 
 Run:  python -m unittest discover -s tests -v
 """
+import array
 import io
 import os
 import queue
@@ -416,12 +417,22 @@ class MpcTapAudioTests(unittest.TestCase):
         self.assertEqual((frames, rate), (2, 44100))
         pcm = struct.unpack("<4h", rec[16:24])
         self.assertEqual(pcm, (30, 40, 31, 41))
-        # mix all: average of both pairs
+        # "all" = Mixer mode: default mixer has Out 1/2 at 100% and the other pairs at 0
         r2._pair = "all"
         r2._emit(4, 2, 44100, payload, "all")
         rec2 = q.get_nowait()
         pcm2 = struct.unpack("<4h", rec2[16:24])
-        self.assertEqual(pcm2, (20, 30, 21, 31))
+        self.assertEqual(pcm2, (10, 20, 11, 21))
+        # custom mixer: both pairs at 50% -> half of each, summed
+        mx = m.OutputMixer()
+        mx.set_gain(0, 0.5)
+        mx.set_gain(1, 0.5)
+        r2.set_mixer(mx)
+        r2._emit(4, 2, 44100, payload, "all")
+        rec3 = q.get_nowait()
+        pcm3 = struct.unpack("<4h", rec3[16:24])
+        # frame 1 exact (20, 30); frame 2 rounds each channel half-up: 5.5+15.5 -> 6+16 = 22
+        self.assertEqual(pcm3, (20, 30, 22, 32))
 
     def test_emit_all_16_pairs(self):
         r = m.MpcTapAudio(remote_host="mpc")
@@ -438,8 +449,75 @@ class MpcTapAudioTests(unittest.TestCase):
         r._emit(nch, 2, 44100, struct.pack("<%dh" % len(vals), *vals), "all")
         rec = q.get_nowait()
         pcm = struct.unpack("<4h", rec[16:24])
-        self.assertEqual(pcm, (16, 17, -16, -17))
+        self.assertEqual(pcm, (1, 2, -1, -2))       # default mixer: Out 1/2 at 100%
         self.assertEqual(m.TAP_PAIR_LABELS[-1], ("15", "Out 31/32"))
+        self.assertEqual(m.TAP_PAIR_LABELS[0][0], "all")
+        self.assertIn("Mixer", m.TAP_PAIR_LABELS[0][1])
+
+    def test_output_mixer_gains_pan_mute_solo_master(self):
+        mx = m.OutputMixer()
+        self.assertEqual(mx.gains(), [(0, 32768, 32768)])
+        mx.set_gain(1, 0.5)
+        self.assertEqual(mx.gains(), [(0, 32768, 32768), (1, 16384, 16384)])
+        # balance: pan > 0 attenuates left, pan < 0 attenuates right
+        mx.set_pan(1, 0.5)
+        self.assertEqual(mx.gains()[1], (1, 8192, 16384))
+        mx.set_pan(1, -0.25)
+        self.assertEqual(mx.gains()[1], (1, 16384, 12288))
+        mx.set_pan(1, 0.0)
+        # mute removes a channel; master scales everything
+        mx.set_mute(1, True)
+        self.assertEqual(mx.gains(), [(0, 32768, 32768)])
+        mx.set_mute(1, False)
+        mx.set_master(0.5)
+        self.assertEqual(mx.gains(), [(0, 16384, 16384), (1, 8192, 8192)])
+        # solo: only soloed channels play; a muted solo channel does not silence the rest
+        mx.set_master(1.0)
+        mx.set_solo(1, True)
+        self.assertEqual(mx.gains(), [(1, 16384, 16384)])
+        self.assertFalse(mx.is_audible(0))
+        self.assertTrue(mx.is_audible(1))
+        mx.set_mute(1, True)
+        self.assertEqual(mx.gains(), [(0, 32768, 32768)])
+        mx.set_mute(1, False)
+        mx.set_solo(1, False)
+        # clamping and reset
+        mx.set_gain(0, -5)
+        self.assertEqual(mx.gains(), [(1, 16384, 16384)])
+        mx.set_gain(0, 99)
+        self.assertEqual(mx.snapshot()["channels"][0]["gain"], 2.0)
+        mx.set_master(-1)
+        self.assertEqual(mx.snapshot()["master"], 0.0)
+        mx.reset()
+        self.assertEqual(mx.gains(), [(0, 32768, 32768)])
+        self.assertEqual(mx.snapshot(), m.default_mixer_state())
+        # config normalisation
+        st = m.normalize_mixer_state({"master": 9, "channels": [{"gain": 3, "pan": -4, "mute": 1},
+                                                                "bad", {"gain": "x"}]})
+        self.assertEqual(st["master"], m.MIXER_MAX_GAIN)
+        self.assertEqual(st["channels"][0]["gain"], m.MIXER_MAX_GAIN)
+        self.assertEqual(st["channels"][0]["pan"], -1.0)
+        self.assertTrue(st["channels"][0]["mute"])
+        self.assertEqual(len(st["channels"]), m.MIXER_PAIRS)
+        self.assertEqual(st["channels"][2]["gain"], 0.0)
+        self.assertEqual(m.normalize_mixer_state("nope"), m.default_mixer_state())
+
+    def test_mix_tap_outputs_rounding_clipping(self):
+        # 4 ch, 2 frames: pair0 = (10000, -10000), pair1 = (20000, 30000)
+        vals = [10000, -10000, 20000, 30000, 10000, -10000, 20000, 30000]
+        a = array.array("h", vals)
+        out = m.mix_tap_outputs(a, 4, 2, [(0, 32768, 32768)])
+        self.assertEqual(list(out), [10000, -10000, 10000, -10000])
+        out = m.mix_tap_outputs(a, 4, 2, [(0, 32768, 32768), (1, 32768, 32768)])
+        self.assertEqual(list(out), [30000, 20000, 30000, 20000])
+        vals2 = [30000, 30000, 30000, 30000, -30000, -30000, -30000, -30000]
+        out = m.mix_tap_outputs(array.array("h", vals2), 4, 2, [(0, 32768, 32768), (1, 32768, 32768)])
+        self.assertEqual(list(out), [32767, 32767, -32768, -32768])
+        # half gain rounds: 1000 * 0.5 = 500, 1001 * 0.5 = 500.5 -> 501 (round half up)
+        out = m.mix_tap_outputs(array.array("h", [1000, 1001, 0, 0]), 4, 1, [(0, 16384, 16384)])
+        self.assertEqual(list(out), [500, 501])
+        out = m.mix_tap_outputs(a, 4, 2, [])
+        self.assertEqual(list(out), [0, 0, 0, 0])
 
     @unittest.skipUnless(os.name == "nt", "shared memory ring is Windows-only")
     def test_shared_publisher_ring(self):

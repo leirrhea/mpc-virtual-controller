@@ -60,8 +60,8 @@ Files written next to the exe (delete to reset): `config.json`, `qlink_bank.txt`
 
 - **Toolbar (top):** `OBS`, `Full screen` (also F11, Esc exits), `Expand: Off/On` (wide
   layout, MPC One only), `Big screen` (1280×800 live window; hidden while Fast screen is
-  on), `All buttons`, `Macros`, `Favorites`, `Q-Link modes`, `Settings`, `Diagnostics`,
-  `Record`.
+  on), `All buttons`, `Macros`, `Favorites`, `Mixer`, `Q-Link modes`, `Settings`,
+  `Diagnostics`, `Record`.
 - **Panel (centre):** the MPC hardware layout. Click a button to press it; click-and-hold
   (or right-click to latch) where a hold is needed. Drag Q-Link knobs up/down and the data
   dial left/right/up/down; a click without drag is a press. Pads show live RGB colours from
@@ -103,7 +103,8 @@ audio delay and the screen fps cap. **Close** dismisses without applying those t
     Link Audio.
   - **MPC outputs (direct tap, SSH)** — all 32 engine output channels (Out 1/2..31/32) over
     SSH (`mvc_audiotap.so`). Pick the pair with **MPC output pair (direct engine tap)**
-    (`tap_pair`; default "Mix all" averages the 16 stereo pairs).
+    (`tap_pair`): **Mixer (all outputs)** mixes the 16 stereo pairs with the faders, balance,
+    mute/solo and master in the **Mixer** window; choosing one `Out n/n+1` pair plays it raw.
   - **Link Audio (MPC Main, LAN)** — the MPC's Link Audio multicast stream on the LAN (the app
     bundles `linkaudio-rx`; requires **MPC LINK AUDIO** on the MPC).
   - **USB audio (MPC USB Audio capture)** — MPC Out 1/2 read from the MPC USB Audio capture
@@ -231,7 +232,15 @@ set all three at once. Colours save to `config.json`.
   (delay, button name, hold/steps/delta/coordinates) or extended with **Add wait**; **Play**
   runs once or loops until **Stop**.
 - **Favorites** — manage presets and quick-action tiles (see §4.7).
-- **Q-Link modes** — one-click buttons for the panel's Q-Link mode buttons (Screen, Program,
+- **Mixer** — 16 channel strips for the MPC engine output pairs (Out 1/2 .. Out 31/32) sent
+  by the direct tap, plus a master strip: fader 0–200% (double-click = 100%), Mute (**M**),
+  Solo (**S**), balance slider (`L…`/`R…`, double-click = centre), **Reset mixer**. Changes
+  apply live when MPC audio source plays the direct tap and MPC output pair = Mixer (all
+  outputs); saved as `mixer` in `config.json`. Default: Out 1/2 at 100%, everything else at 0.
+  Soloed channels play alone (mute overrides solo on that channel); the stereo mix clips at
+  full scale. The MPC Virtual ASIO ring still receives the raw 32 channels; USB audio and
+  Link Audio are stereo links and cannot be split by this mixer.
+- **Q-Link modes** - one-click buttons for the panel's Q-Link mode buttons (Screen, Program,
   Project, Pad Scene, Pad Param) and Q-LINK bank; the 4 LEDs above the panel's Q-LINK button
   show the current bank.
 - **Big screen** — standalone 1280×800 live screen window (right-click the remote screen to
@@ -260,6 +269,7 @@ set all three at once. Colours save to `config.json`.
 | Desktop audio into the MPC over Wi-Fi/SSH | Untick the USB option; tick **Input 5/6 — Desktop audio**; the MPC sees it on inputs 5/6 (select Input 5/6 as AUDIO IN). |
 | Cap the screen stream rate | Settings → Live screen → **Screen fps cap** = 12, press **Save**. |
 | Feed MPC Virtual ASIO (DAW) | Settings → MPC Virtual ASIO driver → **MPC Virtual ASIO feed**: *SSH/LAN engine tap (all 32 channels)* or *USB audio capture (MPC Out 1/2)*, or **Off**. |
+| Mix the 16 MPC output pairs (direct tap) | Toolbar → **Mixer** (faders, balance, mute/solo, master); Settings → Audio → MPC audio source = *MPC outputs (direct tap, SSH)* and MPC output pair = **Mixer (all outputs)**. |
 
 The status bar footer always shows the active rate/buffer/fps and the audio badge shows the
 live state, e.g. `audio: playing (USB → UMC ASIO Driver)`, `audio: playing`, `audio: off`,
@@ -319,7 +329,8 @@ Notes:
 | `audio_source` | `auto`, `tap` (SSH direct tap), `link` (Link Audio LAN), `rscreen`, `usb` |
 | `audio_device` | `""` = Windows default, `"asio:<driver>"`, or a waveOut device name |
 | `audio_delay_ms` | A/V delay in ms (0–2000) |
-| `tap_pair` | direct tap output pair (`all` or a pair id) |
+| `tap_pair` | direct tap output pair: `all` = Mixer (all outputs), or a pair id `0`..`15` (Out 1/2..31/32 raw) |
+| `mixer` | Mixer state: `{"master": 1.0, "channels": [{"gain", "pan", "mute", "solo"} × 16]}` (gain 0..2, pan -1..+1) |
 | `asio_share` / `usb_capture_publish` | MPC Virtual ASIO feed, exclusive: `asio_share: true` = SSH/LAN engine tap (all 32 ch, default when `usb_capture_publish` is false); `usb_capture_publish: true` = USB capture (MPC Out 1/2); both false = Off. USB wins if both are true at startup. Set in Settings → MPC Virtual ASIO feed |
 | `input_desktop_on` | send desktop loopback to the MPC |
 | `input_device_on` / `input_device_index` / `input_device_name` | send a Windows input device |
