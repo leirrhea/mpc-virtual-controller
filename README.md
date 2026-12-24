@@ -64,9 +64,15 @@ Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader 
   the wire format frame-interleaved `L34,R34,L56,R56,L78,R78` (set the MPC audio track's
   AUDIO IN to match: Input 5/6 for Desktop audio, Input 3/4 for the Windows device, Input
   7/8 for the WAV file), with
-  live level readouts and "Record what is sent". When the app's Output device is an ASIO
-  driver (e.g. Focusrite USB ASIO), the MPC audio the app itself plays through ASIO is
-  mixed into the desktop input too (WASAPI loopback cannot hear ASIO; other apps' ASIO
+  live level readouts and "Record what is sent". The source queues keep only the newest
+  40-90 ms (WASAPI: at most 4 packets, ~100 ms client buffer; waveIn: newest 2 buffers), so
+  a stall can never leave a permanent seconds-long delay: measured desktop loopback -> MPC
+  input (tap) lag is ~0.5 s with a click-pattern test (it was 2.6-5.4 s when the queues
+  could hold 4-9 s and never drained). Mixing the app's own MPC playback (the tap audio the
+  app plays through an ASIO output) into the desktop input is **off by default**: that would
+  send the MPC's own output back into its inputs as a delayed feedback tail (audio kept
+  replaying after pausing the desktop source). Set `"input_playback_bridge": true` in
+  `config.json` if you need that bridge (WASAPI loopback cannot hear ASIO; other apps' ASIO
   output still bypasses loopback).
 - **Optional clickable Shift buttons:** each red Shift function is a compact single-line
   button directly under its panel button (panel label font/size, width fitted to the label,

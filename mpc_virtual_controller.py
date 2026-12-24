@@ -4090,6 +4090,9 @@ class App:
             except Exception:
                 self.input_sender = None
         self._app_audio_feed = None
+        # Optional (off by default): mix the app's own MPC playback into the desktop input.
+        # Off avoids feeding the MPC's own output back into its inputs (feedback tail).
+        self.input_playback_bridge = bool(_cfg.get("input_playback_bridge", False))
         self._audio_badge_next = 0.0
         self._obs_capture_lock = threading.Lock()
         self._top_hwnd = None
@@ -4173,6 +4176,8 @@ class App:
         try:
             ins = getattr(self, "input_sender", None)
             if ins is None or mvc_inputs is None:
+                return False
+            if not bool(getattr(self, "input_playback_bridge", False)):
                 return False
             dev = str(getattr(self, "audio_device", "") or "")
             if not dev.lower().startswith("asio:"):

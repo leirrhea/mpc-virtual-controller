@@ -204,7 +204,9 @@ class WaveInSource:
         self._hdrs = []
         self._cq = ctypes.WINFUNCTYPE(None, wintypes.HANDLE, wintypes.UINT,
                                       ctypes.c_size_t, ctypes.c_size_t)
-        self._queue = queue.Queue(maxsize=200)
+        # Each 8 KB buffer is ~46 ms of 44.1 kHz stereo; 4 buffers bound the queue to ~185 ms
+        # (it was 200 buffers = 9 s, so any stall became a permanent seconds-long delay).
+        self._queue = queue.Queue(maxsize=4)
         self._lock = threading.Lock()
         self._h = None
         self._cb = None
@@ -218,8 +220,12 @@ class WaveInSource:
                 data = ctypes.string_at(hdr.lpData, hdr.dwBytesRecorded)
                 try:
                     self._queue.put_nowait(bytes(data))
-                except queue.Full:
-                    pass
+                except queue.Full:             # keep the newest audio, drop the oldest buffer
+                    try:
+                        self._queue.get_nowait()
+                        self._queue.put_nowait(bytes(data))
+                    except Exception:
+                        pass
                 h = self._h
                 if h is not None:
                     rc = _get_winmm().waveInAddBuffer(h, ctypes.c_void_p(dwParam1),
@@ -282,6 +288,14 @@ class WaveInSource:
         # Serve the pending remainder first; only pull from the callback queue when needed.
         with self._lock:
             pend = getattr(self, "_pend", b"")
+            if self._queue.qsize() > 2:       # backlog (sender stalled): keep only the newest ~90 ms
+                while self._queue.qsize() > 2:
+                    try:
+                        self._queue.get_nowait()
+                    except queue.Empty:
+                        break
+                pend = b""
+                self._pend = b""
             while len(pend) < nbytes:
                 try:
                     pend += self._queue.get_nowait()
@@ -345,7 +359,10 @@ class DesktopLoopbackSource:
         self._stop = None
         self._thread = None
         self._lock = threading.Lock()
-        self._q = queue.Queue(maxsize=400)
+        # WASAPI packets are ~10 ms; 16 packets bound this source (it was 400 = 4 s, and a
+        # backlog never drained because read() and the capture run at the same real-time rate,
+        # so a single stall left the MPC seconds behind).
+        self._q = queue.Queue(maxsize=16)
         self._buf = b""
         self._rs_buf = array.array("h")        # pending stereo int16 frames at the device rate
         self._rs_pos = 0.0                      # fractional read position inside _rs_buf (frames)
@@ -426,7 +443,7 @@ class DesktopLoopbackSource:
             if tag == 0xFFFE:                       # WAVE_FORMAT_EXTENSIBLE: SubFormat at offset 24
                 sub = ctypes.string_at(ctypes.cast(pfmt, ctypes.c_void_p).value + 24, 16)
                 is_float = (bytes(sub) == bytes(_guid(_SUBTYPE_FLOAT)))
-            hr = _com_call(client, 3, ctypes.c_long, [ctypes.c_int, ctypes.c_uint32, ctypes.c_longlong, ctypes.c_longlong, ctypes.c_void_p, ctypes.c_void_p], 0, 0x20000, 10000000, 0, pfmt, None)
+            hr = _com_call(client, 3, ctypes.c_long, [ctypes.c_int, ctypes.c_uint32, ctypes.c_longlong, ctypes.c_longlong, ctypes.c_void_p, ctypes.c_void_p], 0, 0x20000, 1000000, 0, pfmt, None)
             if hr != 0:
                 self.error = "IAudioClient.Initialize(loopback) failed 0x%08x" % (hr & 0xFFFFFFFF)
                 return
@@ -475,8 +492,12 @@ class DesktopLoopbackSource:
         if pcm:
             try:
                 self._q.put_nowait(pcm)
-            except queue.Full:
-                pass
+            except queue.Full:                # keep the newest audio, drop the oldest packet
+                try:
+                    self._q.get_nowait()
+                    self._q.put_nowait(pcm)
+                except Exception:
+                    pass
 
     def _resample(self, pcm, rate):
         """Linear-interpolation resample of stereo int16 from `rate` to 44100 with continuous
@@ -636,6 +657,13 @@ class DesktopLoopbackSource:
         # When the local output is an ASIO driver the loopback cannot hear the app's own
         # playback; that PCM arrives via add_pcm() and is mixed in here.
         with self._lock:
+            if self._q.qsize() > 4:           # backlog (sender stalled): keep only the newest ~40 ms
+                while self._q.qsize() > 4:
+                    try:
+                        self._q.get_nowait()
+                    except queue.Empty:
+                        break
+                self._buf = b""
             while len(self._buf) < nbytes:
                 try:
                     self._buf += self._q.get_nowait()

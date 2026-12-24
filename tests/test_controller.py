@@ -1189,6 +1189,25 @@ class InputPipelineTests(unittest.TestCase):
         self.assertEqual(list(a[:6]), [1, 2, 3, 4, 5, 6])
         self.assertEqual(list(a[-6:]), [1, 2, 3, 4, 5, 6])
 
+    def test_desktop_backlog_is_trimmed_to_latest_audio(self):
+        src = self.mi.DesktopLoopbackSource()
+        for i in range(12):
+            src._q.put_nowait(bytes([i]) * 600)      # ~12 packets queued after a sender stall
+        out = src.read(512)
+        self.assertEqual(out, bytes([8]) * 512)      # keeps only the newest 4 packets
+        for i in range(20):                          # 20 puts into a 16-slot queue drop the oldest 4
+            src._put_pcm(bytes([100 + i]) * 600)
+        out = src.read(512)
+        self.assertEqual(out[0], 116)                # newest 4 are 116..119
+        self.assertEqual(len(out), 512)
+
+    def test_wavein_backlog_is_trimmed_to_latest_buffers(self):
+        src = self.mi.WaveInSource()
+        for i in range(4):
+            src._queue.put_nowait(bytes([i]) * 8192)  # 4 buffers (~185 ms) queued
+        out = src.read(512)
+        self.assertEqual(out[0], 2)                  # keeps the newest 2 buffers (2 and 3)
+
     def test_source_flush_clears_buffered_audio(self):
         src = self.mi.DesktopLoopbackSource()
         src._q.put_nowait(b"\x01" * 512)

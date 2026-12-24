@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Virtual MPC inputs - fix the seconds-long desktop -> MPC lag (now ~0.5 s):**
+  `DesktopLoopbackSource._q` held up to 400 WASAPI packets (~4 s) and `WaveInSource._queue`
+  up to 200 waveIn buffers (~9 s), and because the sender consumes at the same real-time
+  rate a backlog never drains: one stall (GIL, SSH hiccup, project load) left the MPC
+  permanently seconds behind (click-pattern test: desktop loopback -> tap input 2.65 s,
+  up to 5.4 s at the MPC output; pausing YouTube kept audio flowing for 3-4 s). Queues are
+  now bounded: WASAPI 16 packets max, `read()` trims to the newest 4 (~40 ms), drop-oldest on
+  overflow, loopback client buffer 100 ms (was 1 s); waveIn 4 buffers max, `read()` keeps the
+  newest 2 (~90 ms), drop-oldest on overflow. Measured desktop loopback -> tap input:
+  **0.46 s** (corr 0.992), tap input -> engine written: 0.06 s (70 ms FIFO prefill), 0
+  drops/underruns in the capture window.
+- **`AppPlaybackFeed` off by default (feedback tail):** with Output device = ASIO the app
+  mixed the MPC audio it plays (tap) into the desktop input, which went straight back to the
+  MPC inputs: the MPC's own output re-entered its inputs as a delayed copy, so audio kept
+  sounding after the desktop source paused. The bridge now needs `"input_playback_bridge": true`
+  in `config.json`; desktop input carries the real desktop loopback only.
 - **Virtual MPC inputs - fix scrambled MVI1 channel layout (distortion):** `MpcInputSender`
   concatenated the three stereo source blocks (planar per pair) where `mvc_audiotap.so` and
   the documented wire format expect frame-interleaved `L34,R34,L56,R56,L78,R78`. The tap
