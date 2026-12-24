@@ -1578,6 +1578,9 @@ class ShiftButtonsAndFavoritesTests(unittest.TestCase):
         def create_arc(self, *a, **kw):
             self.items.append(("arc", a, kw))
 
+        def create_image(self, *a, **kw):
+            self.items.append(("image", a, kw))
+
         def tag_raise(self, tag):
             self.raised.append(tag)
 
@@ -1612,32 +1615,51 @@ class ShiftButtonsAndFavoritesTests(unittest.TestCase):
         spots = m.App._shift_hotspots(app)
         with_sub = [b for b in app.button_defs if b.get("sub") and b.get("label") is not None]
         self.assertEqual(len(spots), len(with_sub))
+        pf = m._panel_font(9.6 * 3, True)
         by_name = {b["name"]: (b, rect) for b, rect in spots}
         undo = next(b for b in app.button_defs if b["name"] == "UNDO")
         b, (x, y, w, h) = by_name["UNDO"]
         self.assertEqual(undo["sub"], "REDO")
-        # Shift button: same rect size as the normal cap, directly under it
-        self.assertEqual((w, h), (undo["w"], undo["h"]))
-        self.assertAlmostEqual(x, undo["x"], places=3)
-        self.assertAlmostEqual(y, undo["y"] + undo["h"] + 6.0, places=3)
-        # bank buttons sit in a tighter row: smaller gap so the next label stays clear
+        # compact single-line button: width = label width + padding, height 16 (< normal cap),
+        # centred under the cap
+        self.assertAlmostEqual(w, round(pf.getlength("REDO") / 3.0 + 10.0, 2), places=1)
+        self.assertEqual(h, 16.0)
+        self.assertAlmostEqual(x + w / 2.0, undo["x"] + undo["w"] / 2.0, places=2)
+        self.assertAlmostEqual(y, undo["y"] + undo["h"] + 5.0, places=2)
+        # long label stays on one line: the button is as wide as the text needs, not clipped
+        _b, (ax, ay, aw, ah) = by_name["STEP-SEQ"]
+        self.assertAlmostEqual(aw, round(pf.getlength("AUTOMATION") / 3.0 + 10.0, 2), places=1)
+        self.assertGreater(aw, 60.0)
+        self.assertEqual(ah, 16.0)
+        # bank buttons sit in a tighter row
         _bb, (bx_, by_, bw_, bh_) = by_name["PAD-BANK-A"]
         bank_a = next(bb for bb in app.button_defs if bb["name"] == "PAD-BANK-A")
-        self.assertEqual((bw_, bh_), (bank_a["w"], bank_a["h"]))
-        self.assertAlmostEqual(by_, bank_a["y"] + bank_a["h"] + 1.5, places=3)
-        # none of the full-size Shift buttons overlap another cap or a pad
+        self.assertAlmostEqual(by_, bank_a["y"] + bank_a["h"] + 3.0, places=2)
+        # every Shift button is strictly shorter than its normal cap (never bigger)
+        for bb, (rx, ry, rw, rh) in spots:
+            self.assertLess(rh, bb["h"])
+        # none of the Shift buttons overlap another cap, Shift button or pad
         def _ov(a, b):
             return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
-        for bb, r in spots:
+        for i, (bb, r) in enumerate(spots):
             for other in app.button_defs:
                 if other["name"] == bb["name"]:
                     continue
                 self.assertFalse(_ov(r, (other["x"], other["y"], other["w"], other["h"])),
                                  "shift %s overlaps cap %s" % (bb["name"], other["name"]))
+            for j, (bb2, r2) in enumerate(spots):
+                if i != j:
+                    self.assertFalse(_ov(r, r2), "shift %s overlaps shift %s" % (bb["name"], bb2["name"]))
             for pad in app.pads:
                 self.assertFalse(_ov(r, pad["rect"]), "shift %s overlaps a pad" % bb["name"])
-        # DATA -/+ have no label and no Shift function, so they are not hotspots
-        self.assertNotIn("DATA-MINUS", by_name)
+            if getattr(app, "housing_rect", None):
+                self.assertFalse(_ov(r, app.housing_rect), "shift %s overlaps the housing" % bb["name"])
+            # stays inside the faceplate (outer edge at design_h - 3)
+            self.assertLessEqual(r[1] + r[3], app.design_h - 3.0,
+                                 "shift %s crosses the faceplate edge" % bb["name"])
+        # LATCH (under NOTE REPEAT, bottom-left) stays inside the faceplate
+        _lb, (lx, ly, lw, lh) = by_name["NOTE-REPEAT"]
+        self.assertLessEqual(ly + lh, app.design_h - 3.0)
 
     def test_hit_test_shift_pill_before_cap(self):
         app = self._model_app()
@@ -1961,6 +1983,21 @@ class ShiftButtonsAndFavoritesTests(unittest.TestCase):
         m.App._draw_qlink_panel(app)
         self.assertEqual(app._fav_hits, [])
         self.assertEqual(app.canvas.items, [])
+
+    def test_shift_labels_single_line_same_font_as_panel(self):
+        pf = m._panel_font(9.6 * 3, True)
+        meas = lambda text: pf.getlength(text) / 3.0
+        for mode in ("square", "wide"):
+            app = self._model_app()
+            app.layout_mode = mode
+            app.button_defs = []
+            app._build_model()
+            for b, (rx, ry, rw, rh) in m.App._shift_hotspots(app):
+                sub = b["sub"]
+                # one line at the panel label size, with padding inside the button box
+                self.assertGreaterEqual(rw, meas(sub) + 8.0, "%s: box narrower than its label" % b["name"])
+                self.assertEqual(rh, 16.0)
+                self.assertLess(rh, b["h"])
 
     def test_shift_button_draw_and_press(self):
         app = self._model_app()

@@ -6223,16 +6223,19 @@ class App:
             if one:
                 if b.get("label") is None:
                     continue
-                # Same rect size as the normal cap, directly under it. Tight rows get a smaller
-                # gap so the next row's label/cap stays clear.
+                # Compact single-line Shift button under the cap: one line at the panel label
+                # font/size, box width = label width + padding (centred on the cap), height
+                # 16 design px (smaller than every normal cap) so nothing overlaps and the
+                # last buttons stay inside the faceplate.
+                try:
+                    tw = _panel_font(9.6 * 3, True).getlength(txt) / 3.0
+                except Exception:
+                    tw = 6.2 * len(txt)
+                sw = round(tw + 10.0, 2)
+                sh = 16.0
                 name = str(b.get("name", ""))
-                wide = getattr(self, "layout_mode", "square") == "wide"
-                gap = 6.0
-                if name.startswith("PAD-BANK-"):
-                    gap = 0.0 if (wide and name in ("PAD-BANK-A", "PAD-BANK-B")) else 1.5
-                elif wide and name == "MENU":
-                    gap = 3.0
-                rect = (x, y + h + gap, w, h)
+                gap = 3.0 if name.startswith("PAD-BANK-") else 5.0
+                rect = (x + (w - sw) / 2.0, y + h + gap, sw, sh)
             else:
                 sp = b.get("sub_pos", "cap")
                 if sp == "below":
@@ -6254,6 +6257,38 @@ class App:
             out.append((b, rect))
         return out
 
+    def _shift_button_photo(self, sub, w_px, h_px, sc):
+        """PIL image of a compact Shift button: light cap, red rim, dark red single-line label."""
+        cache = getattr(self, "_shift_img_cache", None)
+        if cache is None:
+            cache = self._shift_img_cache = {}
+        key = (str(sub), int(w_px), int(h_px), int(round(float(sc) * 1000)))
+        if key in cache:
+            return cache[key]
+        if not HAVE_PIL:
+            return None
+        R = 3
+        W3, H3 = max(6, int(w_px)) * R, max(6, int(h_px)) * R
+        img = Image.new("RGBA", (W3, H3), (0, 0, 0, 0))
+        rad = min(7.0, max(3.0, min(w_px, h_px) * 0.30)) * R
+        _draw_round_gradient(img, (0, 0, W3 - 1, H3 - 1), rad,
+                             (247, 243, 236), (219, 212, 202), (178, 44, 44),
+                             max(2.0, 1.5 * R), shadow=False)
+        try:
+            f = _panel_font(9.6 * R * float(sc), True)       # same font/size as panel labels
+            d = ImageDraw.Draw(img)
+            d.text((W3 / 2.0, H3 / 2.0 - 0.3 * R * float(sc)), str(sub), font=f,
+                   fill=(122, 20, 20, 255), anchor="mm")
+        except Exception:
+            pass
+        out = img.resize((max(6, int(w_px)), max(6, int(h_px))), _LANCZOS)
+        try:
+            photo = ImageTk.PhotoImage(out)
+        except Exception:
+            return None
+        cache[key] = photo
+        return photo
+
     def _draw_shift_buttons(self):
         """Draw clickable Shift-function buttons/pills on the panel (optional, config shift_buttons)."""
         canvas = getattr(self, "canvas", None)
@@ -6274,16 +6309,27 @@ class App:
                 X1, Y1 = self._px(rx + rw, ry + rh)
                 sub = str(b.get("sub") or "")
                 if one:
-                    # Same size as the normal cap, same label font/size as the panel labels;
-                    # light cap + red rim + dark red text (kept colours).
-                    canvas.create_rectangle(X0, Y0, X1, Y1, fill="#efe9df", outline="#b22c2c",
-                                            width=max(1, int(round(1.6 * sc))), tags=("shift_btns",))
-                    canvas.create_line(X0 + 2, Y0 + 2, X1 - 2, Y0 + 2, fill="#fbf7f0",
-                                       width=1, tags=("shift_btns",))
-                    fs = -max(6, int(round(9.6 * sc)))          # same 9.6 design px bold labels
-                    canvas.create_text((X0 + X1) / 2.0, (Y0 + Y1) / 2.0, text=sub,
-                                       fill="#7a1414", font=("Segoe UI", fs, "bold"),
-                                       anchor="center", tags=("shift_btns",))
+                    # Compact single-line Shift button (photo drawn with the panel label font so
+                    # the text is the same size/type as normal labels, never wrapped or clipped).
+                    w_px = max(8, int(round(X1 - X0)))
+                    h_px = max(8, int(round(Y1 - Y0)))
+                    photo = None
+                    try:
+                        photo = self._shift_button_photo(sub, w_px, h_px, sc)
+                    except Exception:
+                        photo = None
+                    if photo is not None:
+                        canvas.create_image((X0 + X1) / 2.0, (Y0 + Y1) / 2.0, image=photo,
+                                            tags=("shift_btns",))
+                    else:
+                        canvas.create_rectangle(X0, Y0, X1, Y1, fill="#efe9df", outline="#b22c2c",
+                                                width=max(1, int(round(1.6 * sc))), tags=("shift_btns",))
+                        canvas.create_line(X0 + 2, Y0 + 2, X1 - 2, Y0 + 2, fill="#fbf7f0",
+                                           width=1, tags=("shift_btns",))
+                        fs = -max(6, int(round(9.6 * sc)))
+                        canvas.create_text((X0 + X1) / 2.0, (Y0 + Y1) / 2.0, text=sub,
+                                           fill="#7a1414", font=("Segoe UI", fs, "bold"),
+                                           anchor="center", tags=("shift_btns",))
                 else:
                     canvas.create_rectangle(X0, Y0, X1, Y1, outline="#ff5252", width=1,
                                             tags=("shift_btns",))

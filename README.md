@@ -56,10 +56,11 @@ Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader 
   glossy lit caps with a glow; values: 0 off, 1 first colour dim, 2 second colour
   dim, 3 first colour full (white), 4 second colour full (red); pad-bank A/B/C/D
   show red with the active bank brighter.
-- **Optional clickable Shift buttons:** each red Shift function is a button directly under
-  its panel button, same size as the normal cap and same label font/size as the panel
-  labels (light cap, red rim, dark red text): one click sends Shift + that button (no need
-  to hold SHIFT first). Settings > Panel buttons & Favorites toggles it (on by default).
+- **Optional clickable Shift buttons:** each red Shift function is a compact single-line
+  button directly under its panel button (panel label font/size, width fitted to the label,
+  light cap, red rim, dark red text; never wrapped or overlapping); one click sends Shift +
+  that button (no need to hold SHIFT first). Settings > Panel buttons & Favorites toggles
+  it (on by default).
 - **Favorites (presets, collapsible):** quick-action tiles in the side column, grouped into
   presets. New users start with no favorites; add any button / Shift function in the
   Favorites editor (toolbar or Settings), or right-click a Shift button on the panel.

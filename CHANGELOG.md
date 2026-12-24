@@ -2,14 +2,16 @@
 
 ## Unreleased
 
-- **Clickable Shift buttons (optional, same size/type as the normal buttons):** each panel
-  button's red Shift function is drawn as a button directly under the cap with the same
-  rectangle size as the normal cap and the same label font/size as the panel labels (9.6 px
-  bold), in a light cap with red rim and dark red text (so it stays readable on the panel). One click sends Shift + that button (SHIFT down, button tap, SHIFT up - no
-  need to hold SHIFT first; if SHIFT is latched it just taps the button). While enabled the
-  small printed Shift pills are hidden from the panel image; disabling
-  (Settings > "Panel buttons & Favorites", config `shift_buttons`, default on) restores
-  them. Bank A/B/C/D use a tighter gap so the next row's label stays clear. Right-click a
+- **Clickable Shift buttons (optional, compact single line):** each panel button's red
+  Shift function is drawn as its own rounded button directly under the cap: one line at the
+  exact panel label font/size (Segoe UI Bold 9.6 px, rendered with the panel's own font so
+  long labels such as AUTOMATION / Q-LINK EDIT stay on one line and are never wrapped,
+  clipped or shrunk), button width fitted to the label + padding, height 16 px (smaller
+  than every normal cap), light cap with red rim and dark red text. Positions/widths are
+  checked so no Shift button overlaps another cap, Shift button, pad, housing or the
+  faceplate edge (LATCH under NOTE REPEAT stays inside the faceplate). While enabled the
+  small printed Shift pills are hidden from the panel image; disabling (Settings > "Panel
+  buttons & Favorites", config `shift_buttons`, default on) restores them. Right-click a
   Shift button adds/removes it in Favorites.
 - **Favorites side panel + presets + editor:** quick-action tiles in the side column, grouped
   into presets (favorites.json: `active` + `presets` with their own favorites). **New users
