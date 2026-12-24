@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- **Footer shows audio sample rate and screen fps:** the status bar now has a muted info
-  label left of the audio badge: `44100 Hz · screen 12 fps` (rate from the active
-  player/receiver status, fps from `_screen_stream_params` incl. `screen_fps`).
+- **Footer shows audio sample rate, buffer size and screen fps:** the status bar now has
+  a muted info label left of the audio badge: `44100 Hz · buffer 128 · screen 12 fps`
+  (rate/buffer from the ASIO helper's READY line via the player status, fps from
+  `_screen_stream_params` incl. `screen_fps`). Buffer is hidden while unknown.
 - **USB sender: one-chunk waveOut cushion:** after opening the sink, the first write
   queues 4096 bytes (~23 ms, two 2048-byte chunks) instead of 2048; later writes stay
   one chunk (~11.6 ms), leaving one chunk (~11.6 ms) permanently queued in waveOut so

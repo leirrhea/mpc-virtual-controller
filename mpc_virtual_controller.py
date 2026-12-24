@@ -2308,6 +2308,7 @@ class _AsioStream:
         self.chunks = 0
         self.rate = 0
         self.nch = 0
+        self.buffer = 0
         self.last_write = 0.0
         self._latency_ms = 0.0
         self._ready = None
@@ -2376,6 +2377,8 @@ class _AsioStream:
                         buf = float(fields.get("buffer", "0"))
                         r = float(fields.get("rate", "0"))
                         pref = float(fields.get("prefill", "0"))
+                        if buf > 0:
+                            self.buffer = int(buf)
                         if buf > 0 and r > 0:
                             self._latency_ms = (buf + max(0.0, pref)) * 1000.0 / r
                     except Exception:
@@ -3215,6 +3218,7 @@ class DesktopAudioPlayer:
         self._last_audio = 0.0
         self._last_error = None
         self._latency_ms = 0.0
+        self._buffer = 0
 
     def enable(self):
         with self._lock:
@@ -3303,7 +3307,8 @@ class DesktopAudioPlayer:
         except Exception:
             qsize = 0
         return {"enabled": enabled, "running": running, "playing": playing,
-                "rate": self._rate, "nch": self._nch, "error": self._last_error,
+                "rate": self._rate, "nch": self._nch, "buffer": int(getattr(self, "_buffer", 0) or 0),
+                "error": self._last_error,
                 "last_audio": self._last_audio, "latency_ms": round(self.latency_ms(), 1),
                 "delay_ms": round(self._delay_ms, 1),
                 "device": self._device, "queue": qsize, "trimmed": self._trimmed}
@@ -3347,6 +3352,9 @@ class DesktopAudioPlayer:
             self._last_audio = time.monotonic()
         if stream.rate:
             self._rate = stream.rate
+        buf = int(getattr(stream, "buffer", 0) or 0)
+        if buf > 0:
+            self._buffer = buf
         if stream.nch:
             self._nch = stream.nch
 
@@ -10426,6 +10434,13 @@ class App:
             rate = 0
         if rate > 0:
             parts.append("%d Hz" % rate)
+        try:
+            player = getattr(self, "audio_player", None)
+            buf = int((player.status() if player is not None else {}).get("buffer", 0) or 0)
+            if buf > 0:
+                parts.append("buffer %d" % buf)
+        except Exception:
+            pass
         try:
             _half, fps = self._screen_stream_params()
             parts.append("screen %d fps" % int(fps))
