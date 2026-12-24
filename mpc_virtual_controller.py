@@ -2665,12 +2665,14 @@ class MpcTapAudio:
 
     def enable_asio_share(self):
         """Keep the tap running and publish all engine channels to shared memory for the
-        virtual ASIO driver, even when local playback is off."""
+        virtual ASIO driver, even when local playback is off.
+
+        No dummy subscriber queue: that made _emit build the 32-channel "mix all" LA record
+        (16 * 128 pure-Python adds per block, ~700k/s) only to drop it, which starved the
+        reader and the virtual-input sender when both ran in this process (GIL).
+        """
         self.share = True
         with self._lock:
-            if self._asio_q is None:
-                self._asio_q = queue.Queue(maxsize=1)
-                self._subs.add(self._asio_q)
             self._ensure_started_locked()
             self._ensure_watchdog_locked()
 
@@ -2732,7 +2734,8 @@ class MpcTapAudio:
                     p = self._proc
                     dead = p is None or p.poll() is not None
                     stalled = self.last_audio > 0 and (time.monotonic() - self.last_audio) > 2.5
-                    if self._subs and (dead or stalled) and time.monotonic() >= self._next_start:
+                    active = bool(self._subs) or self.share
+                    if active and (dead or stalled) and time.monotonic() >= self._next_start:
                         if p is not None and p.poll() is None:
                             try:
                                 p.terminate()
@@ -2745,7 +2748,7 @@ class MpcTapAudio:
                         self._spawn_locked()
                         self._next_start = time.monotonic() + self._retry_delay
                         self._retry_delay = min(self.REMOTE_RETRY_MAX, self._retry_delay * 1.5)
-                    elif self._subs and not dead and not stalled:
+                    elif active and not dead and not stalled:
                         self._retry_delay = self.REMOTE_RETRY_MIN
             except Exception as e:
                 with self._lock:
@@ -2806,6 +2809,16 @@ class MpcTapAudio:
                 self.publisher.publish(nch, frames, rate, payload)
             except Exception:
                 pass
+        with self._lock:
+            self.rate = int(rate or 44100)
+            self.nch = 2
+            self.last_audio = time.monotonic()
+            self.peers = 1
+            self.tap_ch = nch
+            self._update_source()
+            subs = list(self._subs)
+        if not subs:
+            return
         try:
             a = array.array("h")
             a.frombytes(payload)
@@ -2835,14 +2848,6 @@ class MpcTapAudio:
             rec = struct.pack("<2sBBHHII", b"LA", 2, 0, n, 0, int(rate or 44100), 0) + out.tobytes()
         except Exception:
             return
-        with self._lock:
-            self.rate = int(rate or 44100)
-            self.nch = 2
-            self.last_audio = time.monotonic()
-            self.peers = 1
-            self.tap_ch = nch
-            self._update_source()
-            subs = list(self._subs)
         for q in subs:
             try:
                 q.put_nowait(rec)

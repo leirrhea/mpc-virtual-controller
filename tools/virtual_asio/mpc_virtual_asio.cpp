@@ -113,6 +113,12 @@ class MpcAsio : public IASIO {
     std::atomic<bool> running{false};
     volatile bool stopFlag = false;
     uint64_t samplePos = 0;
+    // The app publishes the 32-ch tap as the SSH blocks arrive: bursts of 2 blocks with
+    // gaps up to ~40 ms (measured: 225 gaps > 4 ms and 389 bursts in 6 s). Firing the host's
+    // bufferSwitch on every arrival made the ASIO clock bursty (crackle in the mixer).
+    // Instead keep a ~93 ms cushion in the ring and pace callbacks at the wall clock;
+    // bursts grow the cushion and excess is trimmed back, gaps are absorbed by it.
+    uint32_t cushionTarget = 0, cushionMax = 0;
 
     bool updateTap() {
         if (tap) return true;
@@ -150,11 +156,11 @@ class MpcAsio : public IASIO {
         uint32_t wp = loadPos(tap);
         uint32_t avail = ringAvail(wp, readPos);
         uint32_t want = (uint32_t)n;
-        uint32_t cushion = (uint32_t)(bsize * 2);
-        // Too far behind (or the publisher restarted and writePos jumped back): resync.
-        if (avail > cushion + (uint32_t)(bsize * 8)) {
-            readPos = (wp + (uint32_t)RINGFRAMES - cushion) % (uint32_t)RINGFRAMES;
-            avail = cushion;
+        // Too much backlog (a burst, or the publisher restarted and writePos jumped back):
+        // drop the oldest frames and keep the target cushion, so latency stays bounded.
+        if (cushionMax > 0 && avail > cushionMax) {
+            readPos = (wp + (uint32_t)RINGFRAMES - cushionTarget) % (uint32_t)RINGFRAMES;
+            avail = cushionTarget;
         }
         uint32_t take = avail < want ? avail : want;
         for (uint32_t k = 0; k < take; k++) {
@@ -170,24 +176,42 @@ class MpcAsio : public IASIO {
     void threadMain() {
         using namespace std::chrono;
         const auto blockDur = microseconds((long long)((double)bsize * 1000000.0 / (double)INRATE));
-        const auto starveLimit = microseconds(25000);
+        const auto starveLimit = microseconds(250000);
+        // 0.5 s cushion in the 2 s ring: the app publishes the 32-ch tap from Python and
+        // its pauses reach ~100 ms (measured 135 gaps > 20 ms, max 99 ms in 8 s); the old
+        // 93 ms cushion starved and made MixPlexus miss blocks (readFails). Bursts above
+        // 1.2 s are trimmed back to the target.
+        cushionTarget = 22050u;
+        cushionMax = 52920u;
+        if (updateTap() && tap)
+            readPos = (loadPos(tap) + (uint32_t)RINGFRAMES - cushionTarget) % (uint32_t)RINGFRAMES;
         auto nextWall = steady_clock::now() + blockDur;
         auto lastData = steady_clock::now();
         int idx = 0;
         while (!stopFlag && running.load()) {
-            // Wait for the next block from the tap (self-clocking on the MPC stream, so the
-            // host's clock follows the MPC engine). Only if the tap has been silent for
-            // ~25 ms do we fall back to wall-clock pacing with zero buffers.
+            // Pace at the wall clock (44.1 kHz), not at block arrival: wait until the next
+            // callback is due AND a full block is in the ring. If the tap goes silent for
+            // 60 ms, fall back to zero buffers so the host stays alive.
             for (;;) {
                 if (stopFlag || !running.load()) break;
-                if (updateTap() && tap) {
-                    uint32_t wp = loadPos(tap);
-                    uint32_t avail = ringAvail(wp, readPos);
-                    if (avail >= (uint32_t)bsize || avail > (uint32_t)(bsize * 12)) break;
-                }
                 auto now = steady_clock::now();
-                if (now - lastData > starveLimit && now >= nextWall) break;
-                std::this_thread::sleep_for(microseconds(400));
+                if (now >= nextWall) {
+                    if (updateTap() && tap) {
+                        uint32_t wp = loadPos(tap);
+                        uint32_t avail = ringAvail(wp, readPos);
+                        if (avail >= (uint32_t)bsize || avail > cushionMax) break;
+                    }
+                    if (now - lastData > starveLimit) break;
+                } else {
+                    // Sleep most of the remaining time, then yield-spin the last ~1 ms:
+                    // Sleep() rounds up to the 1 ms timer, which made the callbacks ~1-2 %
+                    // slower than the UMC master clock (readFails/underruns in MixPlexus).
+                    auto rem = duration_cast<microseconds>(nextWall - now);
+                    if (rem > microseconds(1200))
+                        std::this_thread::sleep_for(rem - microseconds(1000));
+                    else
+                        std::this_thread::yield();
+                }
             }
             if (!running.load() || stopFlag) break;
             uint32_t got = fillBuffers(idx);
@@ -196,7 +220,9 @@ class MpcAsio : public IASIO {
             if (cbs.bufferSwitch) cbs.bufferSwitch(idx, 1);
             samplePos += (uint64_t)bsize;
             idx ^= 1;
-            nextWall = now + blockDur;
+            nextWall += blockDur;
+            // Long stall or suspend: restart the pacing grid instead of firing a burst.
+            if (now - nextWall > blockDur * 4) nextWall = now + blockDur;
         }
     }
 

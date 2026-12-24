@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **MPC Virtual ASIO stability + app CPU:** `MpcTapAudio.enable_asio_share()` no longer
+  adds a dummy subscriber queue: that made `_emit` build the 32-channel "mix all" LA record
+  (16*128 Python adds per block, ~700k/s) and drop it, which starved both the 32-ch tap
+  publisher and the virtual-input sender when desktop audio input was on (app used ~1.1
+  cores; tap input fell to ~93 blocks/s). Now the LA record is only built when real
+  subscribers exist; `_emit` still publishes to `Local\MPCVC-Tap` and updates the keepalive.
+  The virtual ASIO driver (`tools/virtual_asio`) now paces callbacks at the wall clock
+  (sleep + 1 ms yield-spin, matching the UMC master ~344.7/s), with a 0.5 s cushion in the
+  ring (was 93 ms) to ride through the app's tap-publisher pauses (measured 135 gaps >20 ms,
+  up to 99 ms in 8 s), 250 ms starve limit; callbacks that used to burst on every SSH block
+  now stay steady. Deployed as `mpc_virtual_asio_v4.dll` (HKCU CLSID points to it).
 - **Virtual MPC inputs - fix the seconds-long desktop -> MPC lag (now ~0.5 s):**
   `DesktopLoopbackSource._q` held up to 400 WASAPI packets (~4 s) and `WaveInSource._queue`
   up to 200 waveIn buffers (~9 s), and because the sender consumes at the same real-time

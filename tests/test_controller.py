@@ -492,7 +492,7 @@ class MpcTapAudioTests(unittest.TestCase):
                 r.enable_asio_share()
                 self.assertTrue(sp.called)
             self.assertTrue(r.share)
-            self.assertIn(r._asio_q, r._subs)
+            self.assertFalse(r._subs)       # no dummy queue: no wasted LA mixing in _emit
             r.publisher = m.TapSharedPublisher("Local\\MPCVC-TestEmit-%d" % os.getpid())
             r._emit(2, 4, 44100, struct.pack("<8h", *range(8)), "0")
             self.assertEqual(r.publisher.blocks, 1)
