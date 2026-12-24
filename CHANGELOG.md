@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- **Direct engine audio tap (Out 1/2..7/8):** a new armv7 LD_PRELOAD library
+  (`mvc_audiotap.so`, `tools/audiotap/mvc_audiotap.c`) is prepended to the MPC app's
+  `LD_PRELOAD` by the add-in loader. It hooks `snd_pcm_writei` and copies the engine's
+  32-channel output buffer (rendered by `MpcJuceFilter::processBlock`) to a local TCP
+  port; the app's new `MpcTapAudio` receiver pulls it over SSH (`nc`) and plays the
+  chosen stereo pair (Out 1/2, Out 3/4, Out 5/6, Out 7/8) or a mix of all four through
+  the existing desktop player / OBS / recorder. Settings > Audio has "MPC audio source"
+  (Auto / direct tap / Link Audio / Remote Screen audio) and "MPC output pair".
+- **Adaptive add-in loader + reconnect watchdog:** the loader now writes
+  `/data/mpc-addins/remote/mvc_launch.sh` (prepends the add-ins to the live
+  `LD_PRELOAD` and execs the MPC launcher) instead of snapshotting the HAKAI preload
+  list, so driver/preload changes are picked up at every MPC start; the app watches
+  `/info` and SSH tunnel, re-runs the loader and reconnects by itself when the MPC app
+  restarts after a driver/mode change.
+- **Q-Link double-click reset:** double-click a side-panel Q-Link row to reset it
+  (CC 72..87 to `mvcQlinks.lua`): measured factory knob positions for the built-in
+  project/track targets (Track Level 0 dB, Track Velocity 100, Swing 50 %, Time
+  Division 1/16, Time Correct, Metronome Level, ...) else the value the helper first
+  saw for that target; the helper steps there with `Twist()` (the Lua API exposes no
+  default value and `SetValue` units are inconsistent).
+
 - **Interactive Q-Link side panel:** drag a Q-Link knob/row in the side panel (Current bank
   or All 16) up/down to twist that Q-Link. All 16 slots can be turned without switching the
   MPC's selected bank: the app sends CC 40..55 on channel 16 (value 64 + delta) through the

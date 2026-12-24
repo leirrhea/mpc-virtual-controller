@@ -32,7 +32,42 @@ local lastXfader = nil
 local QLINK_CC_BASE = 40
 local QLINK_CC_COUNT = 16
 local QLINK_TOUCH_CC_BASE = 56
+local QLINK_RESET_CC_BASE = 72   -- CC 72..87: double-click reset to default (value 127)
 local QLINK_CC_CH = 15
+
+-- Per Q-Link baseline captured the first time the helper sees a target: value from
+-- GetValue() (un-normalised float, the same unit SetValue() takes). A double-click in the
+-- app resets the Q-Link to this value (the MPC Lua API exposes no factory default).
+local qlinkBaseline = {}
+
+local function captureBaseline(q, idx, target)
+    local b = qlinkBaseline[idx]
+    if b ~= nil and b.target == target then
+        return
+    end
+    local val = nil
+    if type(q.GetValue) == "function" then
+        local ok, v = pcall(q.GetValue, q)
+        if ok then val = v end
+    end
+    qlinkBaseline[idx] = {target = target, value = val, position = q.GetPosition()}
+end
+
+-- Factory default knob positions for the built-in project/track Q-Link targets (0-127),
+-- measured from a freshly loaded project on MPC OS 3.11. Targets not listed fall back to
+-- the baseline position captured when the helper first saw that target.
+local QLINK_DEFAULT_POS = {
+    ["TRACK LEVEL"] = 88,            -- 0.00 dB
+    ["TRACK VELOCITY"] = 63,         -- 100
+    ["TRACK TRANSPOSE"] = 63,        -- 0 semitones
+    ["SWING"] = 0,                   -- 50 %
+    ["TIME DIVISION"] = 63,          -- 1/16
+    ["TIME CORRECT"] = 127,          -- ON
+    ["TIME CORRECT STRENGTH"] = 127, -- 100
+    ["METRONOME LEVEL"] = 43,        -- -12.55 dB
+    ["SEQUENCE LENGTH"] = 0,         -- 2 bars
+    ["SEQUENCE LOOP START"] = 0,     -- bar 1
+}
 
 local lastBody = nil
 local lastPrint = 0
@@ -52,9 +87,11 @@ local function readState()
     local parts = {}
     for i = 0, n - 1 do
         local q = qs[i]
+        local tgt = q.TargetName.value
+        captureBaseline(q, i, tgt)
         parts[#parts + 1] = string.format(
             '{"index":%d,"target":"%s","value":"%s","position":%d}',
-            i, esc(q.TargetName.value), esc(q.ValueString.value), q.GetPosition())
+            i, esc(tgt), esc(q.ValueString.value), q.GetPosition())
     end
     return string.format('{"num":%d,"qlinks":[%s]}', n, table.concat(parts, ","))
 end
@@ -156,6 +193,54 @@ local function twistQlink(idx, delta)
     end
 end
 
+-- Reset one Q-Link to its default knob position. The MPC Lua API has no factory-default
+-- getter, so we use the measured default positions above (or the helper's session baseline)
+-- and step there with Twist(delta) (GetPosition refreshes synchronously; SetValue's units
+-- proved inconsistent across targets).
+local function resetQlink(idx)
+    local ok, err = pcall(function()
+        local qs = mpc.controlSurface.qlinks
+        local n = qs.GetNumQLinks()
+        if idx < 0 or idx >= n then
+            error("Q-Link index " .. tostring(idx) .. " out of range (num=" .. tostring(n) .. ")")
+        end
+        local q = qs[idx]
+        local target = q.TargetName.value
+        local targetPos = QLINK_DEFAULT_POS[target]
+        if targetPos == nil then
+            local b = qlinkBaseline[idx]
+            if b ~= nil and b.target == target and b.position ~= nil then
+                targetPos = b.position
+            end
+        end
+        if targetPos == nil then
+            error("no default for Q-Link " .. tostring(idx) .. " (" .. tostring(target) .. ")")
+        end
+        local seen = {}
+        for _ = 1, 60 do
+            local cur = q.GetPosition()
+            if cur == targetPos then
+                break
+            end
+            if seen[cur] then
+                break
+            end
+            seen[cur] = true
+            local diff = targetPos - cur
+            local d = diff * 2
+            if d > 48 then d = 48 elseif d < -48 then d = -48 end
+            if d == 0 then d = (diff > 0) and 1 or -1 end
+            q.Twist(d)
+        end
+    end)
+    if ok then
+        print("MVC_QLINK_RESET " .. tostring(idx))
+        emitOne(idx)
+    else
+        print("MVC_QLINK_RESET_ERROR " .. tostring(err))
+    end
+end
+
 function mvcQlinks.HandleMIDICC(channel, cc, value)
     if channel == XFADER_CH and cc == XFADER_CC then
         moveXfader(value)
@@ -168,6 +253,9 @@ function mvcQlinks.HandleMIDICC(channel, cc, value)
     elseif channel == QLINK_CC_CH and cc >= QLINK_TOUCH_CC_BASE
             and cc < QLINK_TOUCH_CC_BASE + QLINK_CC_COUNT then
         touchQlink(cc - QLINK_TOUCH_CC_BASE)
+    elseif channel == QLINK_CC_CH and cc >= QLINK_RESET_CC_BASE
+            and cc < QLINK_RESET_CC_BASE + QLINK_CC_COUNT then
+        resetQlink(cc - QLINK_RESET_CC_BASE)
     end
 end
 
@@ -196,7 +284,7 @@ function mvcQlinks.OnLoad()
     end
     local qmapped, qerr = 0, nil
     for i = 0, QLINK_CC_COUNT - 1 do
-        for _, base in ipairs({QLINK_CC_BASE, QLINK_TOUCH_CC_BASE}) do
+        for _, base in ipairs({QLINK_CC_BASE, QLINK_TOUCH_CC_BASE, QLINK_RESET_CC_BASE}) do
             local ok2, err2 = pcall(function()
                 mvcQlinks.mappings.script.AddCCToScript(QLINK_CC_CH, base + i)
             end)
@@ -207,13 +295,38 @@ function mvcQlinks.OnLoad()
             end
         end
     end
-    if qmapped == QLINK_CC_COUNT * 2 then
+    if qmapped == QLINK_CC_COUNT * 3 then
         print("MVC_QLINK_TWIST_READY base=" .. QLINK_CC_BASE ..
-              " touch=" .. QLINK_TOUCH_CC_BASE .. " count=" .. QLINK_CC_COUNT)
+              " touch=" .. QLINK_TOUCH_CC_BASE .. " reset=" .. QLINK_RESET_CC_BASE ..
+              " count=" .. QLINK_CC_COUNT)
     else
-        print("MVC_QLINK_TWIST_MAP_ERROR mapped=" .. qmapped .. "/" .. (QLINK_CC_COUNT * 2) ..
+        print("MVC_QLINK_TWIST_MAP_ERROR mapped=" .. qmapped .. "/" .. (QLINK_CC_COUNT * 3) ..
               " err=" .. tostring(qerr))
     end
+    -- one-shot probe: un-normalised GetValue/GetPosition per Q-Link and any hidden default property
+    pcall(function()
+        local qs = mpc.controlSurface.qlinks
+        local n = qs.GetNumQLinks()
+        local parts = {}
+        for i = 0, n - 1 do
+            local q = qs[i]
+            local okv, v = pcall(function() return q:GetValue() end)
+            parts[#parts + 1] = string.format('{"i":%d,"t":"%s","v":%s,"p":%d}',
+                i, esc(q.TargetName.value), okv and tostring(v) or "null", q.GetPosition())
+        end
+        print("MVC_QLINK_PROBE " .. table.concat(parts, ","))
+    end)
+    pcall(function()
+        local q = mpc.controlSurface.qlinks[0]
+        for _, k in ipairs({"DefaultValue", "Default", "GetDefault", "GetDefaultValue", "Reset",
+                            "DefaultPosition", "GetDefaultPosition", "RangeStart", "RangeEnd",
+                            "RangeLength", "RangeInterval", "RangeDeadSpot", "RangeSkew"}) do
+            local okp, v = pcall(function() return q[k] end)
+            if okp and v ~= nil then
+                print("MVC_QLINK_PROP " .. k .. "=" .. tostring(v))
+            end
+        end
+    end)
 end
 
 function mvcQlinks.OnUnload()
@@ -222,7 +335,7 @@ function mvcQlinks.OnUnload()
         mvcQlinks.mappings.script.RemoveCCToScript(XFADER_CH, XFADER_CC)
     end)
     for i = 0, QLINK_CC_COUNT - 1 do
-        for _, base in ipairs({QLINK_CC_BASE, QLINK_TOUCH_CC_BASE}) do
+        for _, base in ipairs({QLINK_CC_BASE, QLINK_TOUCH_CC_BASE, QLINK_RESET_CC_BASE}) do
             pcall(function()
                 mvcQlinks.mappings.script.RemoveCCToScript(QLINK_CC_CH, base + i)
             end)

@@ -349,6 +349,55 @@ class ColourAndNameTests(unittest.TestCase):
         self.assertNotIn(16, app.led_names)
 
 
+class MpcTapAudioTests(unittest.TestCase):
+    def test_emit_pair_and_mix_records(self):
+        r = m.MpcTapAudio(remote_host="mpc")
+        # 4 channels x 2 frames int16 interleaved: ch0..3 = 10,20,30,40 / 11,21,31,41
+        vals = [10, 20, 30, 40, 11, 21, 31, 41]
+        payload = struct.pack("<8h", *vals)
+        r._pair = "1"
+        q = r.subscribe() if False else None
+        r._emit(4, 2, 44100, payload, "1")
+        # inspect the last record emitted through a subscriber queue
+        r2 = m.MpcTapAudio(remote_host="mpc")
+        r2._pair = "1"
+        q = r2.subscribe()
+        r2._emit(4, 2, 44100, payload, "1")
+        rec = q.get_nowait()
+        self.assertEqual(rec[:2], b"LA")
+        self.assertEqual(rec[2], 2)
+        frames = struct.unpack_from("<H", rec, 4)[0]
+        rate = struct.unpack_from("<I", rec, 8)[0]
+        self.assertEqual((frames, rate), (2, 44100))
+        pcm = struct.unpack("<4h", rec[16:24])
+        self.assertEqual(pcm, (30, 40, 31, 41))
+        # mix all: average of both pairs
+        r2._pair = "all"
+        r2._emit(4, 2, 44100, payload, "all")
+        rec2 = q.get_nowait()
+        pcm2 = struct.unpack("<4h", rec2[16:24])
+        self.assertEqual(pcm2, (20, 30, 21, 31))
+
+    def test_parse_mvt_packet_in_read_audio(self):
+        r = m.MpcTapAudio(remote_host="mpc")
+        r._pair = "0"
+        hdr = struct.pack("<4sBBHII", b"MVT1", 2, 0, 1, 0, 44100)
+        payload = struct.pack("<2h", 100, -100)
+        import io
+        class P:
+            def __init__(self, data):
+                self.stdout = io.BytesIO(data)
+            def poll(self):
+                return None
+        p = P(hdr + payload)
+        r._proc = p
+        q = queue.Queue()
+        r._subs.add(q)
+        r._read_audio(p)
+        rec = q.get_nowait()
+        self.assertEqual(struct.unpack("<2h", rec[16:20]), (100, -100))
+
+
 class DiscoveryAndAddinTests(unittest.TestCase):
     def test_parse_addin_result(self):
         self.assertEqual(m.parse_addin_result("running\n"), ("running", ""))
@@ -367,10 +416,14 @@ class DiscoveryAndAddinTests(unittest.TestCase):
         self.assertIn(":1A40 00000000:0000 0A", forced)
         self.assertIn("systemctl restart acvs", forced)
         self.assertIn("99-mpc-virtual-controller-addins.conf", forced)
-        # HAKAI: remote add-in first, hakai_driver.so filtered out of the preload
+        # wrapper script prepends the add-ins to the live LD_PRELOAD, hakai_driver.so filtered out
         self.assertIn("*hakai_driver.so*", forced)
-        self.assertIn('CL="$A/remote/mpc_remote_addin.so${HKF:+:$HKF}"', forced)
+        self.assertIn("mvc_launch.sh", forced)
+        self.assertIn("mvc_audiotap.so", forced)
+        self.assertIn("exec /usr/bin/az01-launch-MPC", forced)
+        self.assertIn('N="$A/mpc_remote_addin.so"', forced)
         self.assertIn("zzz-mpc-virtual-controller-addins.conf", forced)
+        self.assertIn("ExecStart=/bin/sh %s/remote/mvc_launch.sh", forced)
 
     def test_check_or_load_addin_uses_ssh(self):
         fake = types.SimpleNamespace(stdout="running\n", stderr="", returncode=0)
