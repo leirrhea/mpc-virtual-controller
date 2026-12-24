@@ -2,19 +2,30 @@
 
 ## Unreleased
 
-- **Clickable Shift buttons (optional):** the red Shift function printed under (or on) each
-  panel button is now a clickable button of its own: one click sends Shift + that button
-  (SHIFT down, button tap, SHIFT up - no need to hold SHIFT first; if SHIFT is latched it
-  just taps the button). Settings > "Panel buttons & Favorites" toggles it (config
-  `shift_buttons`, default on). Right-click a Shift pill adds/removes it in Favorites.
-- **Favorites side panel + editor:** quick-action tiles in the side column (button or Shift
-  action; click = run, right-click = remove). First run seeds the recommended actions
-  (UNDO, REDO, SAVE, PREFS, GRID, TAP TEMPO, ERASE, MENU, PAD MUTE, PAD MIX, XYFX,
-  AUTOMATION, LOOPER, Q-LINK EDIT, MIDI CTRL, DELETE, LATCH, ON/OFF); stored in
-  favorites.json. The column shows the first 6 tiles when the Q-Link panel/crossfader share
-  it (16 when alone) plus "+N more". New **Favorites** toolbar button / Settings > Edit
-  Favorites opens the editor: add any panel button or Shift function, Add recommended,
-  remove, reorder (Up/Down), Run and Clear all (config `favorites_panel`).
+- **Clickable Shift buttons (optional, same size as the normal buttons):** each panel
+  button's red Shift function is drawn as a full-size button directly under the cap (same
+  width/height as the cap; light cap, red rim and dark red bold text so it stays readable on
+  the panel). One click sends Shift + that button (SHIFT down, button tap, SHIFT up - no
+  need to hold SHIFT first; if SHIFT is latched it just taps the button). While enabled the
+  small printed Shift pills are hidden from the panel image; disabling
+  (Settings > "Panel buttons & Favorites", config `shift_buttons`, default on) restores
+  them. Bank A/B/C/D use a tighter gap so the next row's label stays clear. Right-click a
+  Shift button adds/removes it in Favorites.
+- **Favorites side panel + presets + editor:** quick-action tiles in the side column, grouped
+  into presets (favorites.json: `active` + `presets` with their own favorites). **New users
+  start with no favorites** (one empty "Preset 1" and a short hint on the card); settings and
+  presets are saved and recalled on the next run. Click the FAVORITES header to
+  collapse/expand the card (chevron; saved as config `favorites_collapsed`). When more than
+  one preset exists the card shows quick **left/right arrows** (`< Preset name (i/N) >`) to
+  switch the active preset. Expanded tiles: up to 16 alone in the column, up to 10 compact
+  tiles when the Q-Link panel / crossfader share it, plus "+N more"; click a tile to run it,
+  right-click to remove it; right-click a Shift button on the panel to add/remove it. The
+  **Favorites** toolbar button / Settings > Edit Favorites opens the editor: manage presets
+  (New preset, Rename, Delete; selecting one makes it active), add any panel button or
+  Shift function, Add recommended (UNDO, REDO, SAVE, PREFS, GRID, TAP TEMPO, ...), Remove,
+  Up/Down, Run and Clear all (config `favorites_panel`).
+- **All MPC buttons search:** the All buttons window has a search box that filters the
+  button list by name/label as you type, with a shown/total count.
 - **Fix:** a pad-colour burst (more than 24 updates faster than the 45 ms hold) raised
   `TypeError: sequence index must be integer, not 'slice'`: `del q[1:-1]` on a
   `collections.deque` (deques do not support slice deletion). `_queue_pad_color` now

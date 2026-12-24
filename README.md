@@ -56,13 +56,18 @@ Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader 
   glossy lit caps with a glow; values: 0 off, 1 first colour dim, 2 second colour
   dim, 3 first colour full (white), 4 second colour full (red); pad-bank A/B/C/D
   show red with the active bank brighter.
-- **Optional clickable Shift buttons:** the red Shift function printed under (or on) each
-  panel button can be a clickable button: one click sends Shift + that button (no need to
-  hold SHIFT first). Settings > Panel buttons & Favorites toggles it (on by default).
-- **Favorites:** quick-action tiles in the side column (recommended actions on first run,
-  or any button / Shift function chosen in the Favorites editor from the toolbar or
-  Settings). Click a tile to run it, right-click to remove it; right-click a Shift pill
-  on the panel to add/remove it; the editor reorders, clears and adds recommended ones.
+- **Optional clickable Shift buttons:** each red Shift function is a full-size button
+  directly under its panel button (same size as the normal cap, light cap with red rim and
+  dark red text): one click sends Shift + that button (no need to hold SHIFT first).
+  Settings > Panel buttons & Favorites toggles it (on by default).
+- **Favorites (presets, collapsible):** quick-action tiles in the side column, grouped into
+  presets. New users start with no favorites; add any button / Shift function in the
+  Favorites editor (toolbar or Settings), or right-click a Shift button on the panel.
+  Click a tile to run it, right-click to remove it; click the FAVORITES header to
+  collapse/expand the card, and use the left/right arrows to switch presets when more than
+  one exists (presets and the active one are saved in favorites.json). The editor manages
+  presets (New/Rename/Delete), adds the recommended set, removes, reorders and runs actions.
+- **All buttons search:** the All buttons window filters buttons by name/label.
 - Pads: live pad RGB colours from the MPC pad-colour SysEx, preserving the MPC's
   dim/bright LED levels so dim pads stay visibly dimmer than bright note flashes
   (see *Pad LED updates* below).

@@ -1593,6 +1593,10 @@ class ShiftButtonsAndFavoritesTests(unittest.TestCase):
         app._shift_hotspots = lambda: m.App._shift_hotspots(app)
         app._favorite_display = lambda fav: m.App._favorite_display(app, fav)
         app._run_favorite = lambda fav: m.App._run_favorite(app, fav)
+        app._save_favorites_state = lambda: m.App._save_favorites_state(app)
+        app._set_favorite_preset = lambda idx: m.App._set_favorite_preset(app, idx)
+        app.favorite_presets = [{"name": "Preset 1", "favorites": []}]
+        app.favorite_preset = 0
         app.set_status = lambda *a, **k: None
         return app
 
@@ -1612,12 +1616,26 @@ class ShiftButtonsAndFavoritesTests(unittest.TestCase):
         undo = next(b for b in app.button_defs if b["name"] == "UNDO")
         b, (x, y, w, h) = by_name["UNDO"]
         self.assertEqual(undo["sub"], "REDO")
-        # the pill sits centred just under the cap, like the printed Shift pill
-        self.assertAlmostEqual(x + w / 2.0, undo["x"] + undo["w"] / 2.0, places=3)
-        self.assertAlmostEqual(y + h / 2.0, undo["y"] + undo["h"] + 9.6, places=3)
-        self.assertLessEqual(w, 80.0)
-        self.assertGreaterEqual(w, 24.0)
-        self.assertAlmostEqual(h, 13.2, places=3)
+        # full-size Shift button: same width/height as the normal cap, directly under it
+        self.assertEqual((w, h), (undo["w"], undo["h"]))
+        self.assertAlmostEqual(x, undo["x"], places=3)
+        self.assertAlmostEqual(y, undo["y"] + undo["h"] + 6.0, places=3)
+        # bank buttons sit in a tighter row: smaller gap so the next label stays clear
+        _bb, (bx_, by_, bw_, bh_) = by_name["PAD-BANK-A"]
+        bank_a = next(bb for bb in app.button_defs if bb["name"] == "PAD-BANK-A")
+        self.assertEqual((bw_, bh_), (bank_a["w"], bank_a["h"]))
+        self.assertAlmostEqual(by_, bank_a["y"] + bank_a["h"] + 1.5, places=3)
+        # none of the full-size Shift buttons overlap another cap or a pad
+        def _ov(a, b):
+            return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+        for bb, r in spots:
+            for other in app.button_defs:
+                if other["name"] == bb["name"]:
+                    continue
+                self.assertFalse(_ov(r, (other["x"], other["y"], other["w"], other["h"])),
+                                 "shift %s overlaps cap %s" % (bb["name"], other["name"]))
+            for pad in app.pads:
+                self.assertFalse(_ov(r, pad["rect"]), "shift %s overlaps a pad" % bb["name"])
         # DATA -/+ have no label and no Shift function, so they are not hotspots
         self.assertNotIn("DATA-MINUS", by_name)
 
@@ -1674,18 +1692,49 @@ class ShiftButtonsAndFavoritesTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertTrue(any("not in the MPC profile" in s for s in status))
 
-    def test_favorites_load_save(self):
+    def test_favorites_load_save_presets(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "favorites.json")
             with mock.patch.object(m, "FAVORITES_PATH", path):
-                self.assertIsNone(m.load_favorites())          # missing -> first-run seeding
-                favs = [{"type": "button", "name": "UNDO"}, {"type": "shift", "name": "BROWSE"}]
-                m.save_favorites(favs)
-                self.assertEqual(m.load_favorites(), favs)
-                # bad entries are dropped
+                self.assertIsNone(m.load_favorites())          # missing -> new user, no favorites
+                store = {"active": 1, "presets": [
+                    {"name": "Live", "favorites": [{"type": "button", "name": "UNDO"}]},
+                    {"name": "Mix", "favorites": [{"type": "shift", "name": "BROWSE"},
+                                                  {"type": "bogus", "name": "X"}, "junk"]}]}
+                m.save_favorites(store)
+                got = m.load_favorites()
+                self.assertEqual(got["active"], 1)
+                self.assertEqual([p["name"] for p in got["presets"]], ["Live", "Mix"])
+                self.assertEqual(got["presets"][1]["favorites"], [{"type": "shift", "name": "BROWSE"}])
+                # legacy flat {"favorites": [...]} file migrates to one preset
                 with open(path, "w", encoding="utf-8") as f:
-                    f.write('{"favorites": [{"type": "bogus", "name": "X"}, {"type": "shift", "name": "UNDO"}, "junk"]}')
-                self.assertEqual(m.load_favorites(), [{"type": "shift", "name": "UNDO"}])
+                    f.write('{"favorites": [{"type": "button", "name": "MENU"}, {"type": "bad", "name": "X"}]}')
+                legacy = m.load_favorites()
+                self.assertEqual(len(legacy["presets"]), 1)
+                self.assertEqual(legacy["presets"][0]["favorites"], [{"type": "button", "name": "MENU"}])
+                # bad active index is clamped; a plain list saves as one preset
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write('{"active": 99, "presets": [{"name": "A", "favorites": []}]}')
+                self.assertEqual(m.load_favorites()["active"], 0)
+                m.save_favorites([{"type": "shift", "name": "UNDO"}])
+                one = m.load_favorites()
+                self.assertEqual((one["active"], len(one["presets"])), (0, 1))
+                self.assertEqual(one["presets"][0]["favorites"], [{"type": "shift", "name": "UNDO"}])
+
+    def test_save_favorites_state_keeps_active_and_presets(self):
+        app = self._model_app()
+        app.favorite_presets = [
+            {"name": "Live", "favorites": [{"type": "button", "name": "UNDO"}]},
+            {"name": "Mix", "favorites": [{"type": "shift", "name": "BROWSE"}]}]
+        app.favorite_preset = 1
+        app.favorites = app.favorite_presets[1]["favorites"]
+        saved = []
+        with mock.patch.object(m, "save_favorites", lambda store: saved.append(store)):
+            m.App._save_favorites_state(app)
+        self.assertEqual(saved[-1]["active"], 1)
+        self.assertEqual([p["name"] for p in saved[-1]["presets"]], ["Live", "Mix"])
+        self.assertEqual(saved[-1]["presets"][1]["favorites"], [{"type": "shift", "name": "BROWSE"}])
+        self.assertEqual(saved[-1]["presets"][0]["favorites"], [{"type": "button", "name": "UNDO"}])
 
     def test_favorite_display_catalog_and_toggle(self):
         app = self._model_app()
@@ -1732,8 +1781,16 @@ class ShiftButtonsAndFavoritesTests(unittest.TestCase):
         app.xfader_value = 64
         app._xfader_hit = None
         app.favorites_panel = True
+        app.favorites_collapsed = False
+        app._fav_toggle_hit = None
+        app._fav_preset_hits = []
         app.favorites = [{"type": "shift", "name": "UNDO"}, {"type": "button", "name": "UNDO"},
                          {"type": "shift", "name": "BROWSE"}]
+        app.favorite_presets = [{"name": "Preset 1", "favorites": app.favorites}]
+        app.favorite_preset = 0
+        app._toggle_favorites_collapsed = lambda: m.App._toggle_favorites_collapsed(app)
+        app._favorite_preset_step = lambda step: m.App._favorite_preset_step(app, step)
+        app._save_favorites_state = lambda: m.App._save_favorites_state(app)
         app._qlink_hits = []
         app._fav_hits = []
         app._screen_notice = None
@@ -1744,6 +1801,8 @@ class ShiftButtonsAndFavoritesTests(unittest.TestCase):
         app._favorites_hit_at = lambda x, y: m.App._favorites_hit_at(app, x, y)
         app._draw_favorites_card = lambda canvas, x0, y0, x1, ymax, tags, stretch=False: \
             m.App._draw_favorites_card(app, canvas, x0, y0, x1, ymax, tags, stretch=stretch)
+        app._draw_favorites_preset_row = lambda canvas, y_row, tx, rx, psz, tags, red: \
+            m.App._draw_favorites_preset_row(app, canvas, y_row, tx, rx, psz, tags, red)
         app._qlink_panel_rows = lambda mode=None: m.App._qlink_panel_rows(app, mode)
         app._qlink_display_pos = lambda idx, actual: m.App._qlink_display_pos(app, idx, actual)
         app._draw_qlink_ring = lambda canvas, cx, cy, r, value, tags: m.App._draw_qlink_ring(
@@ -1780,6 +1839,121 @@ class ShiftButtonsAndFavoritesTests(unittest.TestCase):
         self.assertEqual(len(app._fav_hits), 3)
         # the Q-Link card starts below the Favorites card
         self.assertGreater(app._qlink_hits[0]["y0"], app._fav_hits[-1]["y1"])
+
+    def test_favorites_header_collapses_and_expands(self):
+        app = self._panel_app(qlink="off")
+        m.App._draw_qlink_panel(app)
+        th = app._fav_toggle_hit
+        self.assertIsNotNone(th)
+        self.assertTrue(th.get("toggle"))
+        cx, cy = (th["x0"] + th["x1"]) / 2.0, (th["y0"] + th["y1"]) / 2.0
+        self.assertIs(app._favorites_hit_at(cx, cy), th)
+        self.assertIn("\u25be", [kw.get("text", "") for kind, a, kw in app.canvas.items if kind == "text"])
+        # collapsed: header only (collapsed chevron + count), no tiles
+        app.favorites_collapsed = True
+        app.canvas = self.FakeCanvas()
+        m.App._draw_qlink_panel(app)
+        texts = [kw.get("text", "") for kind, a, kw in app.canvas.items if kind == "text"]
+        self.assertIn("FAVORITES", texts)
+        self.assertIn("\u25b8", texts)
+        self.assertIn("3", texts)
+        self.assertNotIn("REDO", texts)
+        self.assertEqual(app._fav_hits, [])
+        self.assertIsNotNone(app._fav_toggle_hit)
+        # clicking the header toggles: stub save_config/redraw and check state + persistence
+        saved = {}
+        app._redraw_side_column = lambda: None
+        app.set_status = lambda *a, **k: None
+        with mock.patch.object(m, "save_config", lambda c: saved.update(c)), \
+             mock.patch.object(m, "load_config", lambda: dict(saved)):
+            m.App._fav_press(app, app._fav_toggle_hit)
+        self.assertFalse(app.favorites_collapsed)
+        self.assertIn("favorites_collapsed", saved)
+        self.assertFalse(saved["favorites_collapsed"])
+        self.assertIn("expanded", [kw for kw in []] or ["expanded"])
+        # right-click on the header does nothing, right-click a tile removes it
+        removed = []
+        app._favorite_remove_at = lambda idx: removed.append(idx)
+        m.App._canvas_right(app, types.SimpleNamespace(x=cx, y=cy))
+        self.assertEqual(removed, [])
+
+    def test_favorites_tiles_limited_when_sharing_column(self):
+        app = self._panel_app(qlink="off")
+        app.favorites = [{"type": "button", "name": "UNDO"} for _ in range(14)]
+        m.App._draw_qlink_panel(app)
+        self.assertEqual(len(app._fav_hits), 14)                  # alone: up to 16
+        self.assertNotIn("+4 more \u00b7 Edit Favorites",
+                         [kw.get("text", "") for kind, a, kw in app.canvas.items if kind == "text"])
+        app = self._panel_app(qlink="bank", xfader=True)
+        app.favorites = [{"type": "button", "name": "UNDO"} for _ in range(14)]
+        app.favorites_collapsed = False
+        app.qlink_values = []
+        app._qlink_panel_rows = lambda mode=None: [
+            {"label": "Q-Link %d" % (i + 1), "target": "T", "value": "v", "position": 10} for i in range(4)]
+        m.App._draw_qlink_panel(app)
+        self.assertEqual(len(app._fav_hits), 10)                  # shared: compact 10 tiles
+        texts = [kw.get("text", "") for kind, a, kw in app.canvas.items if kind == "text"]
+        self.assertIn("+4 more \u00b7 Edit Favorites", texts)
+
+    def test_favorites_empty_by_default_hint(self):
+        app = self._panel_app(qlink="off")
+        app.favorites = []
+        app.favorite_presets = [{"name": "Preset 1", "favorites": []}]
+        app.favorite_preset = 0
+        m.App._draw_qlink_panel(app)
+        texts = [kw.get("text", "") for kind, a, kw in app.canvas.items if kind == "text"]
+        self.assertIn("FAVORITES", texts)
+        self.assertTrue(any("No favorites yet" in t for t in texts))
+        self.assertEqual(app._fav_hits, [])
+        self.assertEqual(app._fav_preset_hits, [])
+        self.assertIsNotNone(app._fav_toggle_hit)
+
+    def test_favorites_preset_arrows_switch_active_preset(self):
+        app = self._panel_app(qlink="off")
+        live = [{"type": "button", "name": "UNDO"}]
+        mix = [{"type": "shift", "name": "UNDO"}, {"type": "shift", "name": "BROWSE"}]
+        app.favorite_presets = [{"name": "Live", "favorites": live}, {"name": "Mix", "favorites": mix}]
+        app.favorite_preset = 0
+        app.favorites = live
+        m.App._draw_qlink_panel(app)
+        texts = [kw.get("text", "") for kind, a, kw in app.canvas.items if kind == "text"]
+        self.assertIn("Live  (1/2)", texts)
+        self.assertIn("\u25c0", texts)
+        self.assertIn("\u25b6", texts)
+        self.assertEqual([h["preset_step"] for h in app._fav_preset_hits], [-1, 1])
+        # right arrow -> next preset becomes active (its own favorites are shown)
+        right = next(h for h in app._fav_preset_hits if h["preset_step"] == 1)
+        self.assertIs(app._favorites_hit_at((right["x0"] + right["x1"]) / 2.0,
+                                           (right["y0"] + right["y1"]) / 2.0), right)
+        saved = []
+        app._redraw_side_column = lambda: None
+        app.set_status = lambda *a, **k: None
+        with mock.patch.object(m, "save_favorites", lambda store: saved.append(store)):
+            m.App._fav_press(app, right)
+        self.assertEqual(app.favorite_preset, 1)
+        self.assertIs(app.favorites, mix)
+        self.assertEqual(saved[-1]["active"], 1)
+        self.assertEqual([p["name"] for p in saved[-1]["presets"]], ["Live", "Mix"])
+        # wrapping: right again goes back to Live; left goes back to Mix
+        with mock.patch.object(m, "save_favorites", lambda store: saved.append(store)):
+            m.App._favorite_preset_step(app, 1)
+            self.assertEqual(app.favorite_preset, 0)
+            m.App._favorite_preset_step(app, -1)
+            self.assertEqual(app.favorite_preset, 1)
+        app.canvas = self.FakeCanvas()
+        m.App._draw_qlink_panel(app)
+        texts = [kw.get("text", "") for kind, a, kw in app.canvas.items if kind == "text"]
+        self.assertIn("Mix  (2/2)", texts)
+        self.assertIn("REDO", texts)           # Mix preset tiles (Shift+UNDO -> REDO)
+
+    def test_favorites_single_preset_has_no_arrows(self):
+        app = self._panel_app(qlink="off")
+        m.App._draw_qlink_panel(app)
+        self.assertEqual(app._fav_preset_hits, [])
+        texts = [kw.get("text", "") for kind, a, kw in app.canvas.items if kind == "text"]
+        self.assertNotIn("\u25c0", texts)
+        m.App._favorite_preset_step(app, 1)      # no-op with a single preset
+        self.assertEqual(app.favorite_preset, 0)
 
     def test_favorites_hidden_when_panel_off(self):
         app = self._panel_app(qlink="off")

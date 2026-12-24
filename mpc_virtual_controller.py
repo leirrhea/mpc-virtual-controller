@@ -409,29 +409,51 @@ def save_macros(macros):
 
 
 def load_favorites():
-    """Saved Favorites (list of {type: "button"|"shift", name}) from favorites.json.
+    """Saved Favorites presets from favorites.json.
 
-    Returns None when favorites.json does not exist yet (first run seeds the recommended list).
+    Returns {"active": int, "presets": [{"name": str, "favorites": [{"type", "name"}]}]},
+    or None when favorites.json does not exist yet (new user: no favorites, one empty preset).
+    A legacy flat {"favorites": [...]} file is migrated to a single preset.
     """
     try:
         with open(FAVORITES_PATH, encoding="utf-8") as f:
             data = json.load(f)
     except Exception:
         return None
-    items = data.get("favorites", []) if isinstance(data, dict) else data
-    out = []
-    if not isinstance(items, list):
+
+    def clean(items):
+        out = []
+        if not isinstance(items, list):
+            return out
+        for it in items:
+            if isinstance(it, dict) and it.get("type") in ("button", "shift") and it.get("name"):
+                out.append({"type": it["type"], "name": str(it["name"])})
         return out
-    for it in items:
-        if isinstance(it, dict) and it.get("type") in ("button", "shift") and it.get("name"):
-            out.append({"type": it["type"], "name": str(it["name"])})
-    return out
+
+    presets = []
+    if isinstance(data, dict) and isinstance(data.get("presets"), list):
+        for p in data["presets"]:
+            if isinstance(p, dict):
+                name = str(p.get("name") or "").strip() or "Preset %d" % (len(presets) + 1)
+                presets.append({"name": name, "favorites": clean(p.get("favorites"))})
+    if not presets:
+        items = data.get("favorites", []) if isinstance(data, dict) else data
+        presets = [{"name": "Preset 1", "favorites": clean(items)}]
+    try:
+        active = int(data.get("active", 0)) if isinstance(data, dict) else 0
+    except Exception:
+        active = 0
+    active = max(0, min(len(presets) - 1, active))
+    return {"active": active, "presets": presets}
 
 
-def save_favorites(favorites):
+def save_favorites(store):
+    """Save {"active", "presets"} to favorites.json (a plain list is saved as one preset)."""
+    if isinstance(store, list):
+        store = {"active": 0, "presets": [{"name": "Preset 1", "favorites": store}]}
     try:
         with open(FAVORITES_PATH, "w", encoding="utf-8") as f:
-            json.dump({"favorites": favorites}, f, indent=1)
+            json.dump(store, f, indent=1)
     except Exception:
         pass
 
@@ -3948,10 +3970,19 @@ class App:
         self._shift_hits = []
         self.shift_buttons = bool(_cfg.get("shift_buttons", True))
         self.favorites_panel = bool(_cfg.get("favorites_panel", True))
-        self.favorites = load_favorites()
-        if self.favorites is None:                 # first run: seed the recommended actions
-            self.favorites = [dict(f) for f in RECOMMENDED_FAVORITES]
-            save_favorites(self.favorites)
+        self.favorites_collapsed = bool(_cfg.get("favorites_collapsed", False))
+        self._fav_toggle_hit = None
+        self._fav_preset_hits = []
+        _fs = load_favorites()
+        if not isinstance(_fs, dict) or not _fs.get("presets"):
+            # New user: no favorites yet, one empty preset (add actions as needed).
+            _fs = {"active": 0, "presets": [{"name": "Preset 1", "favorites": []}]}
+        self.favorite_presets = _fs["presets"]
+        try:
+            self.favorite_preset = max(0, min(len(self.favorite_presets) - 1, int(_fs.get("active", 0) or 0)))
+        except Exception:
+            self.favorite_preset = 0
+        self.favorites = self.favorite_presets[self.favorite_preset].setdefault("favorites", [])
         self._qlink_drag = None
         self._qlink_preview = {}
         self._qlink_scale = {}
@@ -4942,7 +4973,7 @@ class App:
                     d.text(((x + w / 2) * R, ly * R), line, font=lfont,
                            fill=_lc + (255,), anchor="mm")
                 sub = b.get("sub")
-                if sub:
+                if sub and not getattr(self, "shift_buttons", False):
                     cx = (x + w / 2) * R
                     cy = (y + h + 9.6) * R
                     bbox = d.textbbox((0, 0), sub, font=lfont, anchor="mm")
@@ -6192,16 +6223,14 @@ class App:
             if one:
                 if b.get("label") is None:
                     continue
-                cx, cy = x + w / 2.0, y + h + 9.6
-                try:
-                    f = _panel_font(9.6 * R, True)
-                    bb = f.getbbox(txt)
-                    tw = (bb[2] - bb[0]) / float(R)
-                except Exception:
-                    tw = 6.4 * len(txt)
-                pill_w = min(80.0, max(24.0, tw + 9.0))
-                pill_h = 13.2
-                rect = (cx - pill_w / 2.0, cy - pill_h / 2.0, pill_w, pill_h)
+                # Same size as the normal cap, placed directly under it (tight rows get a
+                # smaller gap so the next row's label stays clear).
+                gap = 6.0
+                if str(b.get("name", "")).startswith("PAD-BANK-"):
+                    gap = 1.5
+                elif getattr(self, "layout_mode", "square") == "wide" and b.get("name") == "MENU":
+                    gap = 3.0
+                rect = (x, y + h + gap, w, h)
             else:
                 sp = b.get("sub_pos", "cap")
                 if sp == "below":
@@ -6243,13 +6272,16 @@ class App:
                 X1, Y1 = self._px(rx + rw, ry + rh)
                 sub = str(b.get("sub") or "")
                 if one:
-                    canvas.create_rectangle(X0, Y0, X1, Y1, fill="#2a0c10", outline="#d93a4b",
-                                            width=1, tags=("shift_btns",))
-                    fs = -max(6, int(round(min(9.0 * sc, max(7.0, (Y1 - Y0) * 0.78)))))
-                    txt = self._canvas_fit_text(sub.upper(), ("Segoe UI", fs, "bold"),
-                                                max(8.0, (X1 - X0) - 3.0))
-                    canvas.create_text((X0 + X1) / 2.0, (Y0 + Y1) / 2.0, text=txt,
-                                       fill="#ff6b6b", font=("Segoe UI", fs, "bold"),
+                    # A full-size button (same rect as the normal cap) carrying the Shift function:
+                    # light cap like the normal buttons, red rim + dark red bold text for contrast.
+                    canvas.create_rectangle(X0, Y0, X1, Y1, fill="#efe9df", outline="#b22c2c",
+                                            width=max(1, int(round(1.8 * sc))), tags=("shift_btns",))
+                    canvas.create_line(X0 + 2, Y0 + 2, X1 - 2, Y0 + 2, fill="#fbf7f0",
+                                       width=1, tags=("shift_btns",))
+                    fs = -max(7, int(round(min(10.0 * sc, max(7.0, (Y1 - Y0) * 0.42)))))
+                    canvas.create_text((X0 + X1) / 2.0, (Y0 + Y1) / 2.0, text=sub.upper(),
+                                       fill="#7a1414", font=("Segoe UI", fs, "bold"),
+                                       width=max(8.0, (X1 - X0) - 4.0), justify="center",
                                        anchor="center", tags=("shift_btns",))
                 else:
                     canvas.create_rectangle(X0, Y0, X1, Y1, outline="#ff5252", width=1,
@@ -6265,7 +6297,51 @@ class App:
             pass
 
     def _favorites_visible(self):
-        return bool(getattr(self, "favorites", None)) and bool(getattr(self, "favorites_panel", True))
+        return bool(getattr(self, "favorites_panel", False))
+
+    def _save_favorites_state(self):
+        """Persist the presets and the active preset (also works for a bare favorites list)."""
+        presets = getattr(self, "favorite_presets", None)
+        active = int(getattr(self, "favorite_preset", 0) or 0)
+        if not presets:
+            presets = [{"name": "Preset 1", "favorites": list(getattr(self, "favorites", []) or [])}]
+            active = 0
+        else:
+            try:
+                presets[active]["favorites"] = self.favorites
+            except Exception:
+                pass
+        active = max(0, min(len(presets) - 1, active))
+        save_favorites({"active": active, "presets": [
+            {"name": str(p.get("name") or "Preset"),
+             "favorites": [dict(f) for f in (p.get("favorites") or [])]}
+            for p in presets]})
+
+    def _favorite_preset_names(self):
+        return [str(p.get("name") or "Preset") for p in (getattr(self, "favorite_presets", None) or [])]
+
+    def _set_favorite_preset(self, idx):
+        """Make preset `idx` active (switching self.favorites to that preset's list)."""
+        presets = getattr(self, "favorite_presets", None) or []
+        if not presets:
+            return False
+        idx = max(0, min(len(presets) - 1, int(idx)))
+        self.favorite_preset = idx
+        self.favorite_presets[idx].setdefault("favorites", [])
+        self.favorites = self.favorite_presets[idx]["favorites"]
+        return True
+
+    def _favorite_preset_step(self, step):
+        """Previous/next Favorites preset (the left/right arrows in the Favorites card)."""
+        presets = getattr(self, "favorite_presets", None) or []
+        if len(presets) < 2:
+            return
+        cur = int(getattr(self, "favorite_preset", 0) or 0) % len(presets)
+        self._set_favorite_preset((cur + (1 if int(step) > 0 else -1)) % len(presets))
+        self._save_favorites_state()
+        name = str(presets[self.favorite_preset].get("name") or "Preset")
+        self.set_status("Favorites preset: %s (%d/%d)" % (name, self.favorite_preset + 1, len(presets)))
+        self._redraw_side_column()
 
     def _favorite_display(self, fav):
         """(title, caption) for one favorite: e.g. ("REDO", "SHIFT + UNDO") or ("UNDO", "button")."""
@@ -6297,7 +6373,13 @@ class App:
         return out
 
     def _favorites_hit_at(self, x, y):
-        for h in getattr(self, "_fav_hits", []) or []:
+        hits = []
+        th = getattr(self, "_fav_toggle_hit", None)
+        if th:
+            hits.append(th)
+        hits.extend(getattr(self, "_fav_preset_hits", []) or [])
+        hits.extend(getattr(self, "_fav_hits", []) or [])
+        for h in hits:
             try:
                 if h["x0"] <= x <= h["x1"] and h["y0"] <= y <= h["y1"]:
                     return h
@@ -6314,6 +6396,12 @@ class App:
             self.tap_button(fav.get("name"))
 
     def _fav_press(self, hit):
+        if hit.get("toggle"):
+            self._toggle_favorites_collapsed()
+            return
+        if hit.get("preset_step"):
+            self._favorite_preset_step(int(hit["preset_step"]))
+            return
         idx = int(hit.get("index", -1))
         favs = getattr(self, "favorites", []) or []
         if not (0 <= idx < len(favs)):
@@ -6322,6 +6410,17 @@ class App:
         title, caption = self._favorite_display(fav)
         self._run_favorite(fav)
         self.set_status("Favorites: %s (%s)" % (title, caption))
+
+    def _toggle_favorites_collapsed(self):
+        """Collapse / expand the Favorites card in the side column (click its header)."""
+        self.favorites_collapsed = not bool(getattr(self, "favorites_collapsed", False))
+        c = load_config()
+        c["favorites_collapsed"] = self.favorites_collapsed
+        save_config(c)
+        self.set_status("Favorites: %s (click the header to %s)" % (
+            "collapsed" if self.favorites_collapsed else "expanded",
+            "expand" if self.favorites_collapsed else "collapse"))
+        self._redraw_side_column()
 
     def _redraw_side_column(self):
         """Reflow the canvas after Favorites / side-panel changes."""
@@ -6383,49 +6482,125 @@ class App:
             self.favorites.append({"type": kind, "name": name})
             added += 1
         if added:
-            save_favorites(self.favorites)
+            self._save_favorites_state()
             self._redraw_side_column()
         return added
 
+    def _draw_favorites_preset_row(self, canvas, y_row, tx, rx, psz, tags, red):
+        """Quick preset switcher row inside the Favorites card: [\u25c0]  Name (i/N)  [\u25b6]."""
+        presets = getattr(self, "favorite_presets", None) or []
+        idx = int(getattr(self, "favorite_preset", 0) or 0)
+        cy = y_row + psz * 0.85
+        name = str(presets[idx].get("name") or "Preset") if 0 <= idx < len(presets) else "Preset"
+        canvas.create_text(tx + psz * 1.1, cy, text="\u25c0", fill="#c9ced6",
+                           font=("Segoe UI", psz, "bold"), anchor="w", tags=tags)
+        canvas.create_text(rx - psz * 1.1, cy, text="\u25b6", fill="#c9ced6",
+                           font=("Segoe UI", psz, "bold"), anchor="e", tags=tags)
+        label = "%s  (%d/%d)" % (name, idx + 1, len(presets))
+        label = self._canvas_fit_text(label, ("Segoe UI", psz, "bold"), max(30.0, (rx - tx) - psz * 5.6))
+        canvas.create_text((tx + rx) / 2.0, cy, text=label, fill=red,
+                           font=("Segoe UI", psz, "bold"), anchor="center", tags=tags)
+        self._fav_preset_hits = [
+            {"preset_step": -1, "x0": tx, "x1": tx + psz * 2.4, "y0": y_row, "y1": y_row + psz * 1.7},
+            {"preset_step": 1, "x0": rx - psz * 2.4, "x1": rx, "y0": y_row, "y1": y_row + psz * 1.7}]
+
     def _draw_favorites_card(self, canvas, x0, y0, x1, ymax, tags, stretch=False):
-        """Draw the Favorites card at the top of the side column; returns the height used (px)."""
+        """Draw the Favorites card at the top of the side column; returns the height used (px).
+
+        Header toggles collapsed/expanded (click it). With more than one Favorites preset the
+        card shows quick left/right arrows to switch presets. Expanded shows up to 16 tiles
+        when alone in the column, or up to 10 compact tiles when the Q-Link / crossfader cards
+        share it; "+N more" points to the Favorites editor.
+        """
         red = "#e83657"
         pw = x1 - x0
         pad = max(8.0, pw * 0.045)
         title_sz = max(10, min(18, int(round(pw * 0.068))))
         accent_w = max(2.0, pw * 0.016)
         favs_all = list(getattr(self, "favorites", []) or [])
-        # Alone in the column: show up to 16 tiles large. Sharing it with the Q-Link panel /
-        # crossfader card: keep the card compact (first 6 tiles by order; the dialog edits all).
-        favs = favs_all[:16 if stretch else 6]
+        presets = getattr(self, "favorite_presets", None) or []
+        multi = len(presets) > 1
+        collapsed = bool(getattr(self, "favorites_collapsed", False))
+        gap = 4.0 if not stretch else 5.0
+        head_h = pad * 0.8 + title_sz * 1.9
+        psz = max(8, min(title_sz - 2, int(round(pw * 0.044))))
+        preset_h = (psz * 1.75 + 2.0) if multi else 0.0
+        tx = x0 + pad + accent_w
+        rx = x1 - pad
+        head_cy = y0 + pad * 0.8 + title_sz * 0.62
+        content_top = y0 + head_h + preset_h
+        csz = max(6, min(9, int(round(pw * 0.030))))
+
+        if collapsed:
+            height = content_top - y0 + pad * 0.30
+            canvas.create_rectangle(x0, y0, x1, y0 + height, fill="#0c0d10", outline="#2b2d33",
+                                    width=1, tags=tags)
+            canvas.create_rectangle(x0, y0, x0 + accent_w, y0 + height, fill=red, outline="", tags=tags)
+            canvas.create_text(tx, head_cy, text="FAVORITES", fill="#f2f5fa",
+                               font=("Segoe UI", title_sz, "bold"), anchor="w", tags=tags)
+            canvas.create_text(rx - title_sz * 1.25, head_cy, text="%d" % len(favs_all),
+                               fill="#8d96a3", font=("Segoe UI", csz, "bold"), anchor="e", tags=tags)
+            canvas.create_text(rx, head_cy, text="\u25b8", fill="#f2f5fa",
+                               font=("Segoe UI", title_sz, "bold"), anchor="e", tags=tags)
+            self._fav_toggle_hit = {"toggle": True, "index": -1,
+                                    "x0": x0, "x1": x1, "y0": y0, "y1": y0 + head_h}
+            if multi:
+                self._draw_favorites_preset_row(canvas, y0 + head_h, tx, rx, psz, tags, red)
+            return height + gap
+
+        if not favs_all:
+            if stretch:
+                height = ymax - y0
+            else:
+                height = min(ymax - y0, content_top - y0 + csz * 6.2 + pad * 0.5)
+            canvas.create_rectangle(x0, y0, x1, y0 + height, fill="#0c0d10", outline="#2b2d33",
+                                    width=1, tags=tags)
+            canvas.create_rectangle(x0, y0, x0 + accent_w, y0 + height, fill=red, outline="", tags=tags)
+            canvas.create_text(tx, head_cy, text="FAVORITES", fill="#f2f5fa",
+                               font=("Segoe UI", title_sz, "bold"), anchor="w", tags=tags)
+            canvas.create_text(rx, head_cy, text="\u25be", fill="#f2f5fa",
+                               font=("Segoe UI", title_sz, "bold"), anchor="e", tags=tags)
+            self._fav_toggle_hit = {"toggle": True, "index": -1,
+                                    "x0": x0, "x1": x1, "y0": y0, "y1": y0 + head_h}
+            if multi:
+                self._draw_favorites_preset_row(canvas, y0 + head_h, tx, rx, psz, tags, red)
+            canvas.create_text(tx, content_top + 2.0,
+                               text="No favorites yet. Open the Favorites editor (toolbar Favorites) or right-click a "
+                                    "Shift button on the panel to add buttons / Shift functions here.",
+                               fill="#8d96a3", font=("Segoe UI", csz), anchor="nw",
+                               width=max(40.0, rx - tx), justify="left", tags=tags)
+            return height + gap
+
+        favs = favs_all[:16 if stretch else 10]
         more = len(favs_all) - len(favs)
         rows = max(1, (len(favs) + 1) // 2)
-        head_h = pad * 0.8 + title_sz * 1.9
         foot_h = (title_sz * 1.5) if more > 0 else 0.0
-        avail = max(0.0, ymax - y0 - head_h - foot_h - pad)
-        gap = 4.0 if not stretch else 5.0
+        avail = max(0.0, ymax - content_top - foot_h - pad)
         if stretch:
             tile_h = max(24.0, min(60.0, avail / rows - gap))
             height = ymax - y0
         else:
-            tile_h = max(18.0, min(28.0, avail / rows - gap))
-            height = min(ymax - y0, head_h + rows * (tile_h + gap) + foot_h + 2.0)
+            tile_h = max(18.0, min(26.0, avail / rows - gap))
+            height = min(ymax - y0, (content_top - y0) + rows * (tile_h + gap) + foot_h + 2.0)
         col_gap = max(5.0, pw * 0.03)
-        tx = x0 + pad + accent_w
-        rx = x1 - pad
         tile_w = max(30.0, (rx - tx - col_gap) / 2.0)
         canvas.create_rectangle(x0, y0, x1, y0 + height, fill="#0c0d10", outline="#2b2d33",
                                 width=1, tags=tags)
         canvas.create_rectangle(x0, y0, x0 + accent_w, y0 + height, fill=red, outline="", tags=tags)
-        canvas.create_text(tx, y0 + pad * 0.8, text="FAVORITES", fill="#f2f5fa",
-                           font=("Segoe UI", title_sz, "bold"), anchor="nw", tags=tags)
+        canvas.create_text(tx, head_cy, text="FAVORITES", fill="#f2f5fa",
+                           font=("Segoe UI", title_sz, "bold"), anchor="w", tags=tags)
+        canvas.create_text(rx, head_cy, text="\u25be", fill="#f2f5fa",
+                           font=("Segoe UI", title_sz, "bold"), anchor="e", tags=tags)
+        self._fav_toggle_hit = {"toggle": True, "index": -1,
+                                "x0": x0, "x1": x1, "y0": y0, "y1": y0 + head_h}
+        if multi:
+            self._draw_favorites_preset_row(canvas, y0 + head_h, tx, rx, psz, tags, red)
         tsz = max(7, min(10, int(round(pw * 0.034))))
-        csz = max(6, min(8, int(round(pw * 0.027))))
         for i, fav in enumerate(favs):
             r, c = divmod(i, 2)
             bx0 = tx + c * (tile_w + col_gap)
             bx1 = bx0 + tile_w
-            by0 = y0 + head_h + r * (tile_h + gap)
+            by0 = content_top + r * (tile_h + gap)
             by1 = by0 + tile_h
             title, caption = self._favorite_display(fav)
             is_shift = fav.get("type") == "shift"
@@ -6723,6 +6898,8 @@ class App:
             return
         self._qlink_hits = []
         self._fav_hits = []
+        self._fav_toggle_hit = None
+        self._fav_preset_hits = []
         try:
             canvas.delete("qlink_panel")
         except Exception:
@@ -6730,7 +6907,7 @@ class App:
         self._xfader_hit = None
         mode = getattr(self, "qlink_panel", "off")
         xf = bool(getattr(self, "xfader_panel", False))
-        fav = bool(getattr(self, "favorites", None)) and bool(getattr(self, "favorites_panel", True))
+        fav = bool(getattr(self, "favorites_panel", False))
         qon = mode in ("bank", "all")
         rect = getattr(self, "_qlink_side_rect", None)
         if (not qon and not xf and not fav) or not rect:
@@ -7917,7 +8094,8 @@ class App:
     def _canvas_right(self, event):
         favhit = self._favorites_hit_at(event.x, event.y)
         if favhit is not None:
-            self._favorite_remove_at(int(favhit.get("index", -1)))
+            if not favhit.get("toggle"):
+                self._favorite_remove_at(int(favhit.get("index", -1)))
             return
         bxby = self._canvas_base_xy(event)
         if not bxby:
@@ -8529,9 +8707,21 @@ class App:
         w, new = self._toplevel("all", "MPC buttons - full profile", "840x700")
         if not new:
             return
+        for child in w.winfo_children():
+            child.destroy()
         self._dialog_header(w, "Hardware profile", "All MPC buttons",
-                            "Every button in buttons.conf. Left-click sends a press; right-click holds/latches until released.")
+                            "Every button in buttons.conf. Left-click sends a press; right-click holds/latches "
+                            "until released. Use the search box to filter by name.")
         card, body = _ui_card(w, None, {"fill": "both", "expand": True, "padx": 18, "pady": (0, 16)})
+        srow = tk.Frame(body, bg=CARD_BG)
+        srow.pack(fill=tk.X, pady=(0, 8))
+        tk.Label(srow, text="Search", bg=CARD_BG, fg=FG, font=("Segoe UI", 9)).pack(side=tk.LEFT)
+        query_var = tk.StringVar()
+        search_ent = _ui_entry(srow, query_var, width=30, font=("Segoe UI", 10))
+        search_ent.pack(side=tk.LEFT, padx=(8, 0), ipady=4)
+        count_var = tk.StringVar()
+        tk.Label(srow, textvariable=count_var, bg=CARD_BG, fg=MUTED,
+                 font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=(10, 0))
         sf = ScrollFrame(body, bg=CARD_BG)
         sf.pack(fill=tk.BOTH, expand=True)
         grid = tk.Frame(sf.inner, bg=CARD_BG)
@@ -8539,17 +8729,41 @@ class App:
         cols = 3
         for c in range(cols):
             grid.grid_columnconfigure(c, weight=1, uniform="btn")
-        for i, name in enumerate(self.buttons):
-            b = RoundButton(grid, self.meta.get("buttons", {}).get(name, _pretty(name)),
-                            lambda n=name: self.tap_button(n), bg=CARD_BG,
+        items = []
+        for name in self.buttons:
+            text = self.meta.get("buttons", {}).get(name, _pretty(name))
+            b = RoundButton(grid, text, lambda n=name: self.tap_button(n), bg=CARD_BG,
                             width=250, height=44, wrap=230, accent=(name in self.latched))
             if name not in self.available:
                 b.set_enabled(False)
-            b.grid(row=i // cols, column=i % cols, sticky="ew", padx=4, pady=3)
             b.bind("<Button-3>", lambda e, n=name, ww=b: self.toggle_latch(n, ww))
             b.bind("<MouseWheel>", lambda e, sf=sf: sf.canvas.yview_scroll(int(-e.delta / 120), "units"))
+            items.append((name, str(text), b))
+
+        def apply_filter(*_a):
+            q = query_var.get().strip().lower()
+            row = col = shown = 0
+            for name, text, b in items:
+                hay = (name + " " + text).lower()
+                if q and q not in hay:
+                    b.grid_remove()
+                    continue
+                b.grid(row=row, column=col, sticky="ew", padx=4, pady=3)
+                shown += 1
+                col += 1
+                if col >= cols:
+                    col = 0
+                    row += 1
+            count_var.set("%d / %d buttons" % (shown, len(items)))
+
+        query_var.trace_add("write", apply_filter)
+        apply_filter()
         sf.canvas.bind("<MouseWheel>", lambda e: sf.canvas.yview_scroll(int(-e.delta / 120), "units"), add="+")
         grid.bind("<MouseWheel>", lambda e: sf.canvas.yview_scroll(int(-e.delta / 120), "units"), add="+")
+        try:
+            search_ent.focus_set()
+        except Exception:
+            pass
 
     def open_qlink_modes(self):
         w, new = self._toplevel("qlink", "MPC Q-Link modes", "740x390")
@@ -8602,33 +8816,60 @@ class App:
         return "%2d. %s%s" % (idx + 1, pre, desc)
 
     def open_favorites(self):
-        w, new = self._toplevel("favorites", "Favorites", "940x660")
+        w, new = self._toplevel("favorites", "Favorites", "980x700")
         if not new:
             return
         for child in w.winfo_children():
             child.destroy()
         self._dialog_header(w, "Panel", "Favorites",
-                            "Quick actions shown as tiles in the side column. Add recommended actions or pick "
-                            "buttons and Shift functions; click a tile to run it, right-click it to remove it.")
+                            "Quick actions shown as tiles in the side column, grouped into presets. Switch presets with "
+                            "the left/right arrows on the Favorites card; click a tile to run it, right-click it to remove it.")
         body = tk.Frame(w, bg=BG)
         body.pack(fill=tk.BOTH, expand=True, padx=18, pady=(0, 14))
-        left, lbody = _ui_card(body, "Favorites (side column)", {"side": tk.LEFT, "fill": tk.Y, "padx": (0, 10)})
-        left.configure(width=380)
+        left = tk.Frame(body, bg=BG)
+        left.configure(width=430)
+        left.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
         left.pack_propagate(False)
-        lwrap = tk.Frame(lbody, bg=CARD_BG)
-        lwrap.pack(fill=tk.BOTH, expand=True)
-        fav_lb = tk.Listbox(lwrap, bg=FIELD_BG, fg=FG, selectbackground=ACCENT,
+
+        # ---- Presets card
+        pc, pbody = _ui_card(left, "Presets", {"fill": "x", "pady": (0, 8)})
+        pw_ = tk.Frame(pbody, bg=CARD_BG)
+        pw_.pack(fill=tk.X)
+        preset_lb = tk.Listbox(pw_, bg=FIELD_BG, fg=FG, selectbackground=ACCENT,
+                               selectforeground="#ffffff", relief=tk.FLAT, font=("Segoe UI", 9),
+                               highlightthickness=1, highlightbackground=FIELD_EDGE,
+                               activestyle="none", exportselection=False, height=4)
+        preset_lb.pack(fill=tk.X)
+        pctl = tk.Frame(pbody, bg=CARD_BG)
+        pctl.pack(fill=tk.X, pady=(6, 0))
+        pname_var = tk.StringVar()
+        pname_ent = _ui_entry(pctl, pname_var, width=16, font=("Segoe UI", 9))
+        pname_ent.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3)
+        pbtns = tk.Frame(pbody, bg=CARD_BG)
+        pbtns.pack(fill=tk.X, pady=(6, 0))
+        for c in range(3):
+            pbtns.grid_columnconfigure(c, weight=1, uniform="pbtn")
+        tk.Label(pbody, text="Selecting a preset makes it the active one shown in the side column. Rename edits the "
+                             "selected preset's name.", bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=390,
+                 font=("Segoe UI", 8)).pack(anchor="w", pady=(6, 0))
+
+        # ---- Favorites in the active preset
+        fc, fbody = _ui_card(left, "Favorites in this preset", {"fill": "both", "expand": True})
+        fwrap = tk.Frame(fbody, bg=CARD_BG)
+        fwrap.pack(fill=tk.BOTH, expand=True)
+        fav_lb = tk.Listbox(fwrap, bg=FIELD_BG, fg=FG, selectbackground=ACCENT,
                             selectforeground="#ffffff", relief=tk.FLAT, font=("Segoe UI", 9),
                             highlightthickness=1, highlightbackground=FIELD_EDGE,
                             activestyle="none", exportselection=False)
-        lvs = DarkScrollbar(lwrap, command=fav_lb.yview, width=14, bg=FIELD_BG)
+        lvs = DarkScrollbar(fwrap, command=fav_lb.yview, width=14, bg=FIELD_BG)
         fav_lb.configure(yscrollcommand=lvs.set)
         fav_lb.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         lvs.pack(side=tk.RIGHT, fill=tk.Y, padx=(4, 0))
-        lbtns = tk.Frame(lbody, bg=CARD_BG)
+        lbtns = tk.Frame(fbody, bg=CARD_BG)
         lbtns.pack(fill=tk.X, pady=(8, 0))
         for c in range(4):
             lbtns.grid_columnconfigure(c, weight=1, uniform="favbtn")
+
         right, rbody = _ui_card(body, "Available actions", {"side": tk.LEFT, "fill": tk.BOTH, "expand": True})
         rwrap = tk.Frame(rbody, bg=CARD_BG)
         rwrap.pack(fill=tk.BOTH, expand=True)
@@ -8644,17 +8885,98 @@ class App:
         rbtns.pack(fill=tk.X, pady=(8, 0))
         cat_items = []
 
-        def refresh():
+        def select_preset(idx, save=True):
+            if self._set_favorite_preset(idx):
+                if save:
+                    self._save_favorites_state()
+                    self._redraw_side_column()
+
+        def refresh_presets():
+            preset_lb.delete(0, tk.END)
+            names = self._favorite_preset_names()
+            for i, name in enumerate(names):
+                preset_lb.insert(tk.END, "%d. %s" % (i + 1, name))
+            idx = int(getattr(self, "favorite_preset", 0) or 0)
+            if names:
+                idx = max(0, min(len(names) - 1, idx))
+                preset_lb.selection_set(idx)
+                preset_lb.see(idx)
+                pname_var.set(names[idx])
+
+        def refresh_favorites():
             fav_lb.delete(0, tk.END)
             for fav in self.favorites:
                 title, cap = self._favorite_display(fav)
                 fav_lb.insert(tk.END, "%s   (%s)" % (title, cap))
+
+        def refresh_actions():
             cat_lb.delete(0, tk.END)
             cat_items.clear()
             for kind, name, title, cap in self._favorite_catalog():
                 is_fav = any(f.get("type") == kind and f.get("name") == name for f in self.favorites)
                 cat_lb.insert(tk.END, ("\u2713 " if is_fav else "    ") + "%s   (%s)" % (title, cap))
                 cat_items.append((kind, name))
+
+        def refresh_all():
+            refresh_presets()
+            refresh_favorites()
+            refresh_actions()
+
+        def preset_selected(event=None):
+            cur = preset_lb.curselection()
+            if not cur:
+                return
+            idx = int(cur[0])
+            if idx != getattr(self, "favorite_preset", 0):
+                select_preset(idx)
+            pname_var.set(self._favorite_preset_names()[max(0, min(len(self._favorite_preset_names()) - 1, idx))])
+            refresh_favorites()
+            refresh_actions()
+
+        def preset_new():
+            names = self._favorite_preset_names()
+            n = len(names) + 1
+            used = {x.lower() for x in names}
+            while ("preset %d" % n).lower() in used:
+                n += 1
+            nm = "Preset %d" % n
+            self.favorite_presets.append({"name": nm, "favorites": []})
+            self._set_favorite_preset(len(self.favorite_presets) - 1)
+            self._save_favorites_state()
+            self._redraw_side_column()
+            self.set_status("Favorites preset added: %s" % nm)
+            refresh_all()
+
+        def preset_rename():
+            try:
+                idx = int(preset_lb.curselection()[0])
+            except Exception:
+                return
+            name = pname_var.get().strip()
+            if not name or not (0 <= idx < len(self.favorite_presets)):
+                return
+            self.favorite_presets[idx]["name"] = name
+            self._save_favorites_state()
+            self._redraw_side_column()
+            self.set_status("Favorites preset renamed: %s" % name)
+            refresh_presets()
+
+        def preset_delete():
+            presets = self.favorite_presets
+            if len(presets) <= 1:
+                self.set_status("Favorites: at least one preset is kept", error=True)
+                return
+            try:
+                idx = int(preset_lb.curselection()[0])
+            except Exception:
+                idx = int(getattr(self, "favorite_preset", 0) or 0)
+            idx = max(0, min(len(presets) - 1, idx))
+            removed = presets.pop(idx)
+            self._set_favorite_preset(min(idx, len(presets) - 1))
+            self._save_favorites_state()
+            self._redraw_side_column()
+            self.set_status("Favorites preset removed: %s" % removed.get("name", ""))
+            refresh_all()
 
         def add_selected(event=None):
             cur = cat_lb.curselection()
@@ -8663,10 +8985,11 @@ class App:
             kind, name = cat_items[int(cur[0])]
             if not any(f.get("type") == kind and f.get("name") == name for f in self.favorites):
                 self.favorites.append({"type": kind, "name": name})
-                save_favorites(self.favorites)
+                self._save_favorites_state()
                 self.set_status("Favorites: added %s" % self._favorite_display({"type": kind, "name": name})[0])
                 self._redraw_side_column()
-            refresh()
+            refresh_favorites()
+            refresh_actions()
             if self.favorites:
                 fav_lb.selection_clear(0, tk.END)
                 fav_lb.selection_set(len(self.favorites) - 1)
@@ -8679,12 +9002,12 @@ class App:
             idx = int(cur[0])
             if 0 <= idx < len(self.favorites):
                 self.favorites.pop(idx)
-                save_favorites(self.favorites)
+                self._save_favorites_state()
                 self._redraw_side_column()
-            refresh()
+            refresh_favorites()
+            refresh_actions()
             if self.favorites:
-                sel = min(idx, len(self.favorites) - 1)
-                fav_lb.selection_set(sel)
+                fav_lb.selection_set(min(idx, len(self.favorites) - 1))
 
         def move_selected(delta):
             cur = fav_lb.curselection()
@@ -8694,9 +9017,9 @@ class App:
             new_i = idx + delta
             if 0 <= new_i < len(self.favorites):
                 self.favorites[idx], self.favorites[new_i] = self.favorites[new_i], self.favorites[idx]
-                save_favorites(self.favorites)
+                self._save_favorites_state()
                 self._redraw_side_column()
-            refresh()
+            refresh_favorites()
             if 0 <= new_i < len(self.favorites):
                 fav_lb.selection_clear(0, tk.END)
                 fav_lb.selection_set(new_i)
@@ -8714,18 +9037,26 @@ class App:
 
         def add_recommended():
             n = self._favorites_add_recommended()
-            refresh()
+            refresh_favorites()
+            refresh_actions()
             self.set_status("Favorites: added %d recommended action(s)" % n if n else
                             "Favorites: all recommended actions are already listed")
 
         def clear_all():
             if self.favorites:
                 self.favorites.clear()
-                save_favorites(self.favorites)
+                self._save_favorites_state()
                 self._redraw_side_column()
-            refresh()
-            self.set_status("Favorites: cleared")
+            refresh_favorites()
+            refresh_actions()
+            self.set_status("Favorites: cleared this preset")
 
+        RoundButton(pbtns, "New preset", preset_new, accent=True, bg=CARD_BG, width=120, height=28).grid(
+            row=0, column=0, sticky="ew", padx=2)
+        RoundButton(pbtns, "Rename", preset_rename, bg=CARD_BG, width=110, height=28).grid(
+            row=0, column=1, sticky="ew", padx=2)
+        RoundButton(pbtns, "Delete", preset_delete, bg=CARD_BG, width=100, height=28).grid(
+            row=0, column=2, sticky="ew", padx=2)
         RoundButton(lbtns, "Run", run_selected, primary=True, bg=CARD_BG, width=70, height=28).grid(
             row=0, column=0, sticky="ew", padx=2, pady=2)
         RoundButton(lbtns, "Remove", remove_selected, bg=CARD_BG, width=70, height=28).grid(
@@ -8738,16 +9069,19 @@ class App:
             side=tk.LEFT, padx=(0, 6))
         RoundButton(rbtns, "Add recommended", add_recommended, bg=CARD_BG, width=130, height=28).pack(
             side=tk.LEFT, padx=(0, 6))
-        RoundButton(rbtns, "Clear all", clear_all, bg=CARD_BG, width=80, height=28).pack(side=tk.LEFT)
+        RoundButton(rbtns, "Clear all", clear_all, bg=CARD_BG, width=80, height=28).pack(
+            side=tk.LEFT, padx=(0, 6))
         RoundButton(rbtns, "Close", lambda: self._close_popup("favorites", w), bg=CARD_BG, width=70, height=28).pack(
             side=tk.RIGHT)
-        fav_lb.bind("<Double-Button-1>", run_selected)
-        cat_lb.bind("<Double-Button-1>", add_selected)
-        tk.Label(rbody, text="Double-click an action to add it. \u2713 marks actions already in Favorites. "
-                             "Shift functions are the red labels printed under each panel button.",
+        tk.Label(rbody, text="Double-click an action to add it to the selected preset. \u2713 marks actions already in "
+                             "it. Shift functions are the red labels printed under (or on) each panel button. New users "
+                             "start with no favorites; Add recommended fills the usual ones.",
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=440,
                  font=("Segoe UI", 8)).pack(anchor="w", pady=(6, 0))
-        refresh()
+        preset_lb.bind("<<ListboxSelect>>", preset_selected)
+        fav_lb.bind("<Double-Button-1>", run_selected)
+        cat_lb.bind("<Double-Button-1>", add_selected)
+        refresh_all()
 
     def open_macros(self):
         w, new = self._toplevel("macros", "Macros", "940x680")
@@ -9351,15 +9685,9 @@ class App:
         self._sync_expander_label()
         self.set_status("Layout: %s" % ("widescreen (expanded)" if mode == "wide" else "square panel"))
 
-    def apply_skin(self, key):
-        if key not in SKINS:
-            return
-        self.skin_key = key
-        self.skin = SKINS[key]
-        cfg = load_config()
-        cfg["skin"] = key
-        save_config(cfg)
-        if HAVE_PIL and self._panel_base_img is not None:
+    def _refresh_panel_image(self):
+        """Re-render the static panel image and refresh the dynamic layers (skin / Shift buttons)."""
+        if HAVE_PIL and getattr(self, "_panel_base_img", None) is not None:
             self._panel_base_img = self._render_panel_base()
             if self._scale:
                 pw = max(1, int(round(self.design_w * self._scale)))
@@ -9372,6 +9700,20 @@ class App:
                 self._layout_button_leds()
                 self._layout_dynamic()
                 self._update_screen_photo()
+        try:
+            self._draw_shift_buttons()
+        except Exception:
+            pass
+
+    def apply_skin(self, key):
+        if key not in SKINS:
+            return
+        self.skin_key = key
+        self.skin = SKINS[key]
+        cfg = load_config()
+        cfg["skin"] = key
+        save_config(cfg)
+        self._refresh_panel_image()
 
     def _audio_status_text(self):
         player = getattr(self, "audio_player", None)
@@ -9900,11 +10242,9 @@ class App:
             c = load_config()
             c["shift_buttons"] = self.shift_buttons
             save_config(c)
-            self.set_status("Shift buttons: %s" % ("shown" if self.shift_buttons else "hidden (printed labels only)"))
-            try:
-                self._draw_shift_buttons()
-            except Exception:
-                pass
+            self.set_status("Shift buttons: %s" % ("shown (same size as buttons)" if self.shift_buttons
+                                                   else "hidden (printed labels only)"))
+            self._refresh_panel_image()
 
         RoundCheck(body, "Show clickable Shift buttons under each panel button", shift_btn_var,
                    shift_btn_changed, bg=CARD_BG).pack(anchor="w")
@@ -9923,9 +10263,10 @@ class App:
         RoundButton(body, "Edit Favorites\u2026", self.open_favorites, bg=CARD_BG, width=150,
                     height=28).pack(anchor="w", pady=(6, 2))
         tk.Label(body, text="Favorites holds quick actions (buttons like UNDO or Shift functions like REDO, SAVE, "
-                            "PAD MUTE) shown as tiles beside the panel: click a tile to run it, right-click to "
-                            "remove it. Right-click a Shift button on the panel to add/remove it, or open Edit "
-                            "Favorites to add any button/Shift function and put in the recommended set.",
+                            "PAD MUTE) shown as tiles beside the panel, grouped into presets (switch presets with "
+                            "the left/right arrows on the card). New users start with none: click a tile to run it, "
+                            "right-click to remove it, right-click a Shift button to add/remove it, or open Edit "
+                            "Favorites to add buttons/Shift functions, add the recommended set, and manage presets.",
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                  font=("Segoe UI", 8)).pack(anchor="w")
 
