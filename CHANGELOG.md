@@ -20,7 +20,12 @@
   `Direct tap live (32 ch): mix -12.0 dBFS · loudest Out 7/8 -0.9 dBFS`, `no signal on any
   pair` or `no data` when the direct tap is not running. Peaks are collected in
   `MpcTapAudio._emit` only while the Mixer window is open (`metering` flag, `_update_meters`,
-  `meters()`), so there is no cost when it is closed.
+  `meters()`), so there is no cost when it is closed. The meters also follow the active USB
+  audio source (`UsbCaptureBridge.meters()`): the stereo USB capture peak is shown on the
+  Out 1/2 strip and the master strip with a `USB audio capture (stereo): peak … dBFS` status
+  line (USB carries only Out 1/2 + In 1/2), so the bars work in USB mode too. Mixer footer
+  is packed before the strips card and the window is 630 px tall so Reset mixer / Close are
+  no longer cropped.
 
 ## 1.2.0 - 2026-12-24
 

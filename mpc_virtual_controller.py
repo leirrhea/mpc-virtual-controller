@@ -2800,6 +2800,22 @@ class UsbCaptureBridge:
         self._thread = None
         self._lock = threading.Lock()
         self._subs = set()                      # queues of LA PCM records for DesktopAudioPlayer
+        self.metering = False                   # set by the Mixer window for signal bars
+        self.meter_peak = 0.0
+        self.meter_time = 0.0
+
+    def meters(self):
+        """(per_pair_peaks[16], mixed_peak, live) for the Mixer window when USB audio plays.
+
+        The USB capture is stereo (MPC Out 1/2), so only pair 0 carries signal.
+        """
+        age = time.monotonic() - self.meter_time if self.meter_time else 999.0
+        if age > 0.6:
+            return [0.0] * MIXER_PAIRS, 0.0, False
+        pk = float(self.meter_peak or 0.0)
+        peaks = [0.0] * MIXER_PAIRS
+        peaks[0] = pk
+        return peaks, pk, True
 
     def subscribe(self):
         q = queue.Queue(maxsize=256)
@@ -3059,6 +3075,9 @@ class UsbCaptureBridge:
                     out[0::32] = blk[0::2]
                     out[1::32] = blk[1::2]
                     self.peak = max(max(blk), -min(blk)) / 32768.0
+                    if self.metering:
+                        self.meter_peak = self.peak
+                        self.meter_time = time.monotonic()
                     if self.share:
                         try:
                             self.publisher.publish(32, 128, rate, out.tobytes())
@@ -9968,7 +9987,7 @@ class App:
         return "%2d. %s%s" % (idx + 1, pre, desc)
 
     def open_mixer(self):
-        w, new = self._toplevel("mixer", "Mixer", "980x600")
+        w, new = self._toplevel("mixer", "Mixer", "980x630")
         if not new:
             return
         for child in w.winfo_children():
@@ -9991,6 +10010,10 @@ class App:
             c = load_config()
             c["mixer"] = mixer.snapshot()
             save_config(c)
+
+        # Footer first: pack(side=BOTTOM) after the tall card got squeezed and cropped.
+        foot = tk.Frame(w, bg=BG)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=18, pady=(0, 14))
 
         card, body = _ui_card(w, "Output pairs  (MPC Out 1/2 .. Out 31/32)",
                               {"fill": "x", "padx": 18, "pady": (0, 10)})
@@ -10018,15 +10041,16 @@ class App:
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=900,
                  font=("Segoe UI", 8)).pack(anchor="w", pady=(8, 0))
 
-        foot = tk.Frame(w, bg=BG)
-        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=18, pady=(0, 14))
+        def set_metering(on):
+            for name in ("tap_audio", "usb_audio"):
+                obj = getattr(self, name, None)
+                if obj is not None:
+                    try:
+                        obj.metering = bool(on)
+                    except Exception:
+                        pass
 
-        ta = getattr(self, "tap_audio", None)
-        if ta is not None:
-            try:
-                ta.metering = True
-            except Exception:
-                pass
+        set_metering(True)
         poll = {"job": None, "alive": True}
 
         def tick():
@@ -10041,30 +10065,68 @@ class App:
                 return
             now = time.monotonic()
             peaks, mixpk, live = ([0.0] * MIXER_PAIRS, 0.0, False)
+            src = getattr(self, "audio", None)
             ta_ = getattr(self, "tap_audio", None)
-            if ta_ is not None and hasattr(ta_, "meters"):
+            ua_ = getattr(self, "usb_audio", None)
+            mode = "tap" if (src is ta_ and ta_ is not None) else ("usb" if (src is ua_ and ua_ is not None) else "other")
+            # The mixer's own meters (tap: per-pair peaks; USB: stereo Out 1/2 on pair 0)
+            if mode == "usb" and ua_ is not None and hasattr(ua_, "meters"):
+                try:
+                    peaks, mixpk, live = ua_.meters()
+                except Exception:
+                    pass
+            elif mode == "tap" and ta_ is not None and hasattr(ta_, "meters"):
                 try:
                     peaks, mixpk, live = ta_.meters()
                 except Exception:
                     pass
+            else:
+                # Auto/other source: use whichever receiver has live meter data
+                for name, obj in (("tap", ta_), ("usb", ua_)):
+                    if obj is not None and hasattr(obj, "meters"):
+                        try:
+                            p_, x_, l_ = obj.meters()
+                        except Exception:
+                            continue
+                        if l_:
+                            peaks, mixpk, live, mode = p_, x_, True, name
+                            break
             for i in range(MIXER_PAIRS):
                 strips[i].update_meter(peaks[i], now)
             strips[MIXER_PAIRS].update_meter(mixpk, now)
-            if live:
-                top = max(range(MIXER_PAIRS), key=lambda k: peaks[k])
-                loud = max(peaks[top] if peaks else 0.0, mixpk)
-                if loud > 0.0006:
-                    top_txt = ("%d/%d %.1f dBFS" % (2 * top + 1, 2 * top + 2, 20 * math.log10(peaks[top]))
-                               if peaks and peaks[top] > 0.0006 else "%d/%d silent" % (2 * top + 1, 2 * top + 2))
-                    meter_var.set("Direct tap live (32 ch): mix %+.1f dBFS  ·  loudest Out %s"
-                                  % (20 * math.log10(mixpk) if mixpk > 0.0006 else -120.0, top_txt))
-                    meter_label.configure(fg=GREEN)
+            if mode == "usb":
+                if live:
+                    loud = max(peaks[0] if peaks else 0.0, mixpk)
+                    if loud > 0.0006:
+                        meter_var.set("USB audio capture (stereo): peak %+.1f dBFS  ·  meter shows Out 1/2 "
+                                      "(USB carries only Out 1/2 + In 1/2)" % (20 * math.log10(loud)))
+                        meter_label.configure(fg=GREEN)
+                    else:
+                        meter_var.set("USB audio capture (stereo): no signal")
+                        meter_label.configure(fg=MUTED)
                 else:
-                    meter_var.set("Direct tap live (32 ch): no signal on any pair")
-                    meter_label.configure(fg=MUTED)
+                    meter_var.set("USB audio capture: no data yet - check MPC USB Audio capture / Output device")
+                    meter_label.configure(fg=ACCENT)
+            elif mode == "tap":
+                if live:
+                    top = max(range(MIXER_PAIRS), key=lambda k: peaks[k])
+                    loud = max(peaks[top] if peaks else 0.0, mixpk)
+                    if loud > 0.0006:
+                        top_txt = ("%d/%d %.1f dBFS" % (2 * top + 1, 2 * top + 2, 20 * math.log10(peaks[top]))
+                                   if peaks and peaks[top] > 0.0006 else "%d/%d silent" % (2 * top + 1, 2 * top + 2))
+                        meter_var.set("Direct tap live (32 ch): mix %+.1f dBFS  ·  loudest Out %s"
+                                      % (20 * math.log10(mixpk) if mixpk > 0.0006 else -120.0, top_txt))
+                        meter_label.configure(fg=GREEN)
+                    else:
+                        meter_var.set("Direct tap live (32 ch): no signal on any pair")
+                        meter_label.configure(fg=MUTED)
+                else:
+                    meter_var.set("Direct tap: no data - use MPC audio source = MPC outputs (direct tap, SSH) "
+                                  "with playback on")
+                    meter_label.configure(fg=ACCENT)
             else:
-                meter_var.set("Direct tap: no data - use MPC audio source = MPC outputs (direct tap, SSH) "
-                              "with playback on")
+                meter_var.set("Audio source is a stereo link (Link Audio / Remote Screen): pair meters need "
+                              "direct tap or USB audio")
                 meter_label.configure(fg=ACCENT)
             try:
                 poll["job"] = w.after(60, tick)
@@ -10078,12 +10140,7 @@ class App:
                     w.after_cancel(poll["job"])
             except Exception:
                 pass
-            ta_ = getattr(self, "tap_audio", None)
-            if ta_ is not None:
-                try:
-                    ta_.metering = False
-                except Exception:
-                    pass
+            set_metering(False)
             self._close_popup("mixer", w)
 
         def reset():

@@ -561,6 +561,24 @@ class MpcTapAudioTests(unittest.TestCase):
         r2._emit(4, 2, 44100, payload, "all")
         del q
 
+    def test_usb_capture_meters(self):
+        b = m.UsbCaptureBridge()
+        self.assertFalse(b.metering)
+        self.assertFalse(b.meters()[2])                         # never updated -> not live
+        b.metering = True
+        b.meter_peak = 0.25
+        b.meter_time = time.monotonic()
+        peaks, mixpk, live = b.meters()
+        self.assertTrue(live)
+        self.assertEqual(peaks[0], 0.25)
+        self.assertEqual(peaks[1:], [0.0] * 15)
+        self.assertEqual(mixpk, 0.25)
+        b.meter_time = time.monotonic() - 5.0                  # stale > 0.6 s
+        peaks, mixpk, live = b.meters()
+        self.assertFalse(live)
+        self.assertEqual(peaks[0], 0.0)
+        self.assertEqual(mixpk, 0.0)
+
     @unittest.skipUnless(os.name == "nt", "shared memory ring is Windows-only")
     def test_shared_publisher_ring(self):
         import ctypes

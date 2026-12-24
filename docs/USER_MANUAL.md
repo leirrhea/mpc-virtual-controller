@@ -240,11 +240,14 @@ set all three at once. Colours save to `config.json`.
   before the fader (so they move even when a channel is muted or its fader is down); the
   master bar shows the mixed stereo output; a status line above the strips names the live
   mix peak and loudest pair (or says no signal / no data when the direct tap is not running).
-  Changes apply live when MPC audio source plays the direct tap and MPC output pair = Mixer
-  (all outputs); saved as `mixer` in `config.json`. Default: Out 1/2 at 100%, everything else
-  at 0. Soloed channels play alone (mute overrides solo on that channel); the stereo mix
-  clips at full scale. The MPC Virtual ASIO ring still receives the raw 32 channels; USB
-  audio and Link Audio are stereo links and cannot be split by this mixer.
+  With **USB audio** as the active MPC audio source the status line shows the stereo USB
+  capture peak (`USB audio capture (stereo): peak … dBFS`) and the Out 1/2 strip and master
+  strip show it (USB carries only Out 1/2 + In 1/2). Changes apply live when MPC audio
+  source plays the direct tap and MPC output pair = Mixer (all outputs); saved as `mixer` in
+  `config.json`. Default: Out 1/2 at 100%, everything else at 0. Soloed channels play alone
+  (mute overrides solo on that channel); the stereo mix clips at full scale. The MPC Virtual
+  ASIO ring still receives the raw 32 channels; Link Audio / Remote Screen are stereo links
+  with no per-pair meters.
 - **Q-Link modes** - one-click buttons for the panel's Q-Link mode buttons (Screen, Program,
   Project, Pad Scene, Pad Param) and Q-LINK bank; the 4 LEDs above the panel's Q-LINK button
   show the current bank.
