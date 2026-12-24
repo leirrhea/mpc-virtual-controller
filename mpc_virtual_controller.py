@@ -5303,6 +5303,11 @@ class App:
                                            fg=MUTED, font=("Segoe UI", 8), anchor="e",
                                            padx=10, pady=3)
         self.audio_status_label.pack(side=tk.RIGHT)
+        self.info_status_var = tk.StringVar(value="")
+        self.info_status_label = tk.Label(bar, textvariable=self.info_status_var, bg="#0a0a0c",
+                                          fg=MUTED, font=("Segoe UI", 8), anchor="e",
+                                          padx=10, pady=3)
+        self.info_status_label.pack(side=tk.RIGHT)
 
     # ------------------------------------------------------- panel renderer
     def _render_panel_base(self):
@@ -10407,11 +10412,38 @@ class App:
             return "audio: waiting for samples", ACCENT
         return "audio: connected", ACCENT
 
+    def _info_status_text(self):
+        """Footer info: active audio sample rate and screen stream fps."""
+        parts = []
+        rate = 0
+        try:
+            player = getattr(self, "audio_player", None)
+            rec = getattr(self, "audio", None)
+            st = player.status() if player is not None else {}
+            rs = rec.status() if rec is not None else {}
+            rate = int(st.get("rate") or rs.get("rate") or 0)
+        except Exception:
+            rate = 0
+        if rate > 0:
+            parts.append("%d Hz" % rate)
+        try:
+            _half, fps = self._screen_stream_params()
+            parts.append("screen %d fps" % int(fps))
+        except Exception:
+            pass
+        return " · ".join(parts)
+
     def _update_audio_badge(self):
         try:
             text, color = self._audio_badge()
             self.audio_status_var.set(text)
             self.audio_status_label.configure(fg=color)
+        except Exception:
+            pass
+        try:
+            info = self._info_status_text()
+            if info and info != self.info_status_var.get():
+                self.info_status_var.set(info)
         except Exception:
             pass
 
