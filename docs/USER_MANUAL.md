@@ -6,7 +6,7 @@ click the hardware buttons and drag the Q-Link knobs / data dial, mirrors pads a
 and can carry MPC audio to your PC (and desktop audio into the MPC) over USB or Wi-Fi.
 
 Unofficial companion tool; not affiliated with or endorsed by Akai Professional / inMusic.
-Current release: **1.1.0**.
+Current release: **1.2.0**.
 
 ---
 

@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 - 2026-12-24
+
+Desktop companion for Akai MPC One / One+ / MPC Live III / Akai Force / other MPC OS 3.x units
+with a compatible button profile. Adds the USB audio signal path (no Wi-Fi audio: desktop audio
+into MPC inputs 1/2 through the MPC USB Audio gadget, MPC Out 1/2 back to the PC and the MPC
+Virtual ASIO ring), event-driven WASAPI capture for the desktop loopback and the USB capture,
+an MMCSS Pro Audio USB sender with a waveOut cushion, the `asio_out.exe` stdin read fix, a
+status-bar footer with sample rate / ASIO buffer / screen fps, the `screen_fps` preview load
+cap, Settings controls for USB audio, USB desktop input, screen fps cap and the MPC Virtual
+ASIO feed, and the User Manual (`docs/USER_MANUAL.md`). Verified on an MPC One+ (Gen1, MPC OS
+3.11.0.12) with a UMC 1820 ASIO output; a 365 s 1 kHz USB-chain soak was clean apart from one
+0.4 ms dropout and two short additive bursts in the first 40 s, with zero new MPC input
+underruns during the capture.
 
 - **MPC Virtual ASIO feed selector + USB publish toggle:** the MPC Virtual ASIO driver card
   has a **MPC Virtual ASIO feed** dropdown choosing the `Local\MPCVC-Tap` ring source

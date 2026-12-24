@@ -8,7 +8,7 @@ and LEDs, while the MPC keeps running standalone.
 Unofficial companion tool; not affiliated with or endorsed by Akai Professional /
 inMusic.
 
-Current release: **1.1.0** ([v1.1.0](https://github.com/leirrhea/mpc-virtual-controller/releases/tag/v1.1.0)). See [CHANGELOG.md](CHANGELOG.md) for what changed.
+Current release: **1.2.0** ([v1.2.0](https://github.com/leirrhea/mpc-virtual-controller/releases/tag/v1.2.0)). See [CHANGELOG.md](CHANGELOG.md) for what changed.
 
 **New here?** See the [User Manual](docs/USER_MANUAL.md) for setup, every Settings option, audio routing (USB / Wi-Fi / Link Audio / none) and troubleshooting.
 
@@ -338,7 +338,7 @@ bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the butt
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
 button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode, screen-cap Diagnostics warning, live screen-loop mode switching/reconnect, Link Audio relay auto-reconnect, waveOut/ASIO device selection, expander button state/visibility and Fast-screen toolbar visibility, audio backlog trimming, Live III/Force
-device layouts/profiles/light maps, direct-mode connection liveness, Remote Screen screen sharing/audio and MP4 recording, the on-screen stream status notices, the audio/video sync delay, the Force data-wheel touch mapping, and the virtual Q-Link panel + A/B crossfader card / on-screen widget detection/mapping/CC bridge, double-click reset, crossfader screen read-back, the saved Remote Screen source preference, the restart-relaunch helper, the Big screen right-click close, and the side-panel Q-Link twist hit-test/CC send/per-slot state updates. 111 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+device layouts/profiles/light maps, direct-mode connection liveness, Remote Screen screen sharing/audio and MP4 recording, the on-screen stream status notices, the audio/video sync delay, the Force data-wheel touch mapping, and the virtual Q-Link panel + A/B crossfader card / on-screen widget detection/mapping/CC bridge, double-click reset, crossfader screen read-back, the saved Remote Screen source preference, the restart-relaunch helper, the Big screen right-click close, and the side-panel Q-Link twist hit-test/CC send/per-slot state updates, the USB audio source / MPC inputs USB / screen fps cap / Virtual ASIO feed settings, and the USB capture bridge / tap feed toggles. 158 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).
