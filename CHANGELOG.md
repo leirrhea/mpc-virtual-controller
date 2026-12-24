@@ -2,17 +2,17 @@
 
 ## Unreleased
 
-- **Direct engine audio tap (Out 1/2..7/8):** a new armv7 LD_PRELOAD library
+- **Direct engine audio tap (all 16 pairs, Out 1/2..31/32):** a new armv7 LD_PRELOAD library
   (`mvc_audiotap.so`, `tools/audiotap/mvc_audiotap.c`) is prepended to the MPC app's
   `LD_PRELOAD` by the add-in loader. It hooks `snd_pcm_writei` and copies the engine's
   32-channel output buffer (rendered by `MpcJuceFilter::processBlock`) to a local TCP
   port; the app's new `MpcTapAudio` receiver pulls it over SSH (`nc`) and plays the
-  chosen stereo pair (Out 1/2, Out 3/4, Out 5/6, Out 7/8) or a mix of all four through
+  chosen stereo pair (Out 1/2 .. Out 31/32) or a mix of all pairs through
   the existing desktop player / OBS / recorder. Settings > Audio has "MPC audio source"
   (Auto / direct tap / Link Audio / Remote Screen audio) and "MPC output pair".
 - **Adaptive add-in loader + reconnect watchdog:** the loader now writes
   `/data/mpc-addins/remote/mvc_launch.sh` (prepends the add-ins to the live
-  `LD_PRELOAD` and execs the MPC launcher) instead of snapshotting the HAKAI preload
+  `LD_PRELOAD` and execs the MPC launcher) instead of snapshotting the hakai preload
   list, so driver/preload changes are picked up at every MPC start; the app watches
   `/info` and SSH tunnel, re-runs the loader and reconnects by itself when the MPC app
   restarts after a driver/mode change.

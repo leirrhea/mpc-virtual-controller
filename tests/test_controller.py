@@ -378,6 +378,24 @@ class MpcTapAudioTests(unittest.TestCase):
         pcm2 = struct.unpack("<4h", rec2[16:24])
         self.assertEqual(pcm2, (20, 30, 21, 31))
 
+    def test_emit_all_16_pairs(self):
+        r = m.MpcTapAudio(remote_host="mpc")
+        q = r.subscribe()
+        nch = 32
+        vals = []
+        for f in range(2):
+            for ch in range(nch):
+                vals.append((ch + 1) * (1 if f == 0 else -1))
+        r._emit(nch, 2, 44100, struct.pack("<%dh" % len(vals), *vals), "15")
+        rec = q.get_nowait()
+        pcm = struct.unpack("<4h", rec[16:24])
+        self.assertEqual(pcm, (31, 32, -31, -32))
+        r._emit(nch, 2, 44100, struct.pack("<%dh" % len(vals), *vals), "all")
+        rec = q.get_nowait()
+        pcm = struct.unpack("<4h", rec[16:24])
+        self.assertEqual(pcm, (16, 17, -16, -17))
+        self.assertEqual(m.TAP_PAIR_LABELS[-1], ("15", "Out 31/32"))
+
     def test_parse_mvt_packet_in_read_audio(self):
         r = m.MpcTapAudio(remote_host="mpc")
         r._pair = "0"

@@ -2255,8 +2255,8 @@ class _AsioStream:
 
 
 TAP_PORT = 9105
-TAP_PAIR_LABELS = [("all", "Mix all outputs"), ("0", "Out 1/2"), ("1", "Out 3/4"),
-                   ("2", "Out 5/6"), ("3", "Out 7/8")]
+TAP_PAIR_LABELS = [("all", "Mix all outputs")] + [
+    (str(i), "Out %d/%d" % (2 * i + 1, 2 * i + 2)) for i in range(16)]
 
 
 class MpcTapAudio:
@@ -2331,7 +2331,7 @@ class MpcTapAudio:
             running = p is not None and p.poll() is None
             err = self.remote_error
         return {"running": running, "peers": self.peers, "source": self.source,
-                "channels": 4 if self.tap_ch else 0, "rate": self.rate, "nch": self.nch,
+                "channels": (self.tap_ch // 2) if self.tap_ch else 0, "rate": self.rate, "nch": self.nch,
                 "via": "tap", "remote_error": err, "tap_ch": self.tap_ch}
 
     def _ensure_started_locked(self):

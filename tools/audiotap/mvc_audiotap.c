@@ -4,7 +4,7 @@
  * device thread calls it once per period, right after MpcJuceFilter::processBlock
  * rendered the 32-channel "fixed maximum IO" output buffer). At that moment the
  * per-output float buffers hold the freshly rendered block, so we copy the first
- * N channels (Out 1/2, Out 3/4, ...) and fan them out as int16 interleaved
+ * N channels (all 16 pairs: Out 1/2 .. Out 31/32 by default) and fan them out as int16 interleaved
  * packets over a local TCP socket (127.0.0.1:<port>, default 9105).
  *
  * Packet: "MVT1" | u8 nch | u8 flags | u16 frames | u32 seq | u32 rate | payload
@@ -44,7 +44,7 @@
 #define RING_SLOTS 32
 #define MAX_CLIENTS 4
 
-static int g_tap_ch = 8;
+static int g_tap_ch = 32;
 static int g_port = 9105;
 static uint32_t g_base = 0;
 static uint32_t g_impl = 0;
@@ -274,7 +274,7 @@ __attribute__((constructor)) static void tap_init(void) {
     if (!check_exe_is_mpc()) return;
     const char *e = getenv("MVC_TAP_CH"); if (e) g_tap_ch = atoi(e);
     e = getenv("MVC_TAP_PORT"); if (e) g_port = atoi(e);
-    if (g_tap_ch < 1) g_tap_ch = 8;
+    if (g_tap_ch < 1) g_tap_ch = 32;
     if (g_tap_ch > MAX_CH) g_tap_ch = MAX_CH;
     if (g_port < 1 || g_port > 65535) g_port = 9105;
     g_log = fopen("/tmp/mvc-audiotap.log", "a");
