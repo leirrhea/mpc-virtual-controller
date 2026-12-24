@@ -1473,9 +1473,17 @@ class QLinkPanelTests(unittest.TestCase):
         app._xfader_save_job = None
         app._drag = None
         app._xfader_pending = None
+        app._qlink_hits = []
+        app._qlink_drag = None
+        app._ops = []
+        app.qlink_op = lambda op: app._ops.append(op)
         app._closing = False
         app._last_frame_pil = None
         app.set_status = lambda *a, **k: None
+        app._qlink_panel_hit_at = lambda x, y: m.App._qlink_panel_hit_at(app, x, y)
+        app._qlink_panel_press = lambda hit, y: m.App._qlink_panel_press(app, hit, y)
+        app._qlink_panel_turn = lambda idx, delta: m.App._qlink_panel_turn(app, idx, delta)
+        app._xfader_hit_at = lambda x, y: m.App._xfader_hit_at(app, x, y)
         app._qlink_panel_rows = lambda mode=None: m.App._qlink_panel_rows(app, mode)
         app._canvas_fit_text = lambda text, font, max_width: text
         app._draw_qlink_ring = lambda canvas, cx, cy, r, value, tags: m.App._draw_qlink_ring(
@@ -1605,6 +1613,55 @@ class QLinkPanelTests(unittest.TestCase):
         self.assertTrue(m.App._xfader_hit_at(app, g["x0"] + 2, g["y0"] + 2))
         self.assertFalse(m.App._xfader_hit_at(app, g["x0"] - 5, g["y0"] + 2))
 
+    def test_qlink_side_panel_hits_and_twists(self):
+        app = self._app("bank")
+        m.App._draw_qlink_panel(app)
+        self.assertEqual([h["index"] for h in app._qlink_hits], [4, 5, 6, 7])
+        h = app._qlink_hits[1]                   # bank 2, row 2 -> Q-Link index 5
+        cx, cy = (h["x0"] + h["x1"]) / 2.0, (h["y0"] + h["y1"]) / 2.0
+        self.assertEqual(m.App._qlink_panel_hit_at(app, cx, cy)["index"], 5)
+        self.assertIsNone(m.App._qlink_panel_hit_at(app, 0.0, 0.0))
+        ev = types.SimpleNamespace(x=cx, y=cy)
+        m.App._canvas_press(app, ev)
+        self.assertEqual(app._drag, "qlink_panel")
+        self.assertEqual(app._qlink_drag["index"], 5)
+        before = app.qlink_values[5]["position"]
+        m.App._canvas_drag(app, types.SimpleNamespace(x=cx, y=cy - 12.0))
+        self.assertEqual(app._ops[-1], ("panel_twist", 5, 2))
+        self.assertEqual(app.qlink_values[5]["position"], before + 2)
+        m.App._canvas_release(app, types.SimpleNamespace(x=cx, y=cy - 12.0))
+        self.assertIsNone(app._drag)
+        self.assertIsNone(app._qlink_drag)
+        # all-16 view exposes every Q-Link slot
+        app2 = self._app("all")
+        m.App._draw_qlink_panel(app2)
+        self.assertEqual(sorted(h["index"] for h in app2._qlink_hits), list(range(16)))
+
+    def test_qlink_side_panel_send_chunks_cc(self):
+        app = self._app("all")
+
+        class Conn:
+            def __init__(self):
+                self.calls = []
+
+            def mcp_call(self, tool, args, timeout=15.0):
+                self.calls.append((tool, dict(args)))
+                return "Sent"
+
+        app.conn = Conn()
+        m.App._qlink_panel_send(app, 7, 100)
+        self.assertEqual([(a["controller"], a["value"]) for _, a in app.conn.calls],
+                         [(47, 127), (47, 101)])
+        self.assertEqual([a["channel"] for _, a in app.conn.calls], [16, 16])
+        self.assertEqual([tool for tool, _ in app.conn.calls], ["send_midi", "send_midi"])
+        app.conn.calls.clear()
+        m.App._qlink_panel_send(app, 0, -70)
+        self.assertEqual([(a["controller"], a["value"]) for _, a in app.conn.calls],
+                         [(40, 1), (40, 57)])
+        app.conn.calls.clear()
+        m.App._qlink_panel_send(app, 16, 5)      # out of range: ignored
+        self.assertEqual(app.conn.calls, [])
+
     def test_xfader_double_click_resets_to_center(self):
         app = self._app("off", xfader=True)
         app._draw_qlink_panel()
@@ -1715,6 +1772,11 @@ class QLinkPanelTests(unittest.TestCase):
         self.assertIn("Move(value / 127.0)", lua)
         self.assertIn("AddCCToScript", lua)
         self.assertIn("MVC_XFADER", lua)
+        self.assertIn("QLINK_CC_BASE = 40", lua)
+        self.assertIn("MVC_QLINK_TWIST_READY", lua)
+        self.assertIn("MVC_QLINK_TWIST ", lua)
+        self.assertIn("q.Touch()", lua)
+        self.assertIn("q.Twist(delta)", lua)
 
 
 class DirectConnectionTests(unittest.TestCase):

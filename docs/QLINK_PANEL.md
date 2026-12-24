@@ -12,6 +12,13 @@ screen; the app narrows the panel area slightly while the column is shown).
   `GetPosition()` 0-127). The all-16 view fits all 16 Q-Links in the column as two columns
   of eight compact knobs (banks 1-2 on the left, banks 3-4 on the right), each ring with its
   target name and value beside it.
+  The side-panel knobs are also **interactive**: drag any Q-Link ring/row up or down to twist
+  that Q-Link (up increases, down decreases), in both Current bank and All 16 views. All 16
+  slots can be turned independently without changing the MPC's selected Q-Link bank. The app
+  sends CC 40..55 on channel 16 (value 64 = no change, 64 + delta = twist delta) through the
+  add-in's MCP `send_midi` to `mvcQlinks.lua`, which calls `mpc.controlSurface.qlinks[i].Touch()`
+  + `.Twist(delta)`. Reinstall the helper (Settings > Q-Link panel > Install Q-Link helper on
+  MPC) and reload scripts after updating so the helper registers the new CCs.
 - **Project A/B crossfader in the side column** (optional, `xfader_panel` in `config.json`,
   default off): a draggable card in the side column styled after the MPC's Project
   Crossfader screen (Crossfader 1):
@@ -51,6 +58,11 @@ The helper `mvcQlinks.lua`:
   <value>` when it changes. The app sends that CC through the add-in's MCP `send_midi` tool
   (same SSH tunnel, no extra command per move); the add-in plays it into MPC on
   `MPC Remote Out`.
+- Maps **CC 40..55 on channel 16** to Q-Links 0..15 for the side-panel knobs: in `HandleMIDICC`,
+  value `64 + delta` (delta -63..+63) calls `mpc.controlSurface.qlinks[index].Touch()` then
+  `.Twist(delta)`, printing `MVC_QLINK_TWIST <index> <delta>` (or `MVC_QLINK_TWIST_ERROR ...`).
+  On load it prints `MVC_QLINK_TWIST_READY base=40 count=16`. This works even when the MPC's
+  physical bank is on a different group.
 
 Requirements and one-time setup:
 
@@ -73,7 +85,8 @@ helper..." message. If the helper stops or the SSH journal stream drops, the app
   `MPC Remote In`, exported all 16 Q-Link targets/values/positions without opening the Q-Link
   panel, and CC 20 values 0/32/64/96/127 moved the Project Crossfader linearly (A end / 25 % /
   centre / 75 % / B end). The app's side-card drag, the on-screen A/B widget drag and the MCP
-  `send_midi` bridge were verified live too.
+  `send_midi` bridge were verified live too. The side-panel Q-Link twist uses the same bridge:
+  CC 40..55 reach `qlinks[index].Touch()` + `.Twist(delta)` (reinstall/reload the helper first).
 - The A/B card and the on-screen drag send values while dragging; the last value is saved in
   `config.json` (`xfader_value`). Whenever the MPC shows the Q-Link Edit > Crossfader page,
   the app reads the handle position from the screen frames and re-syncs with changes made

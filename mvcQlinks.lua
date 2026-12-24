@@ -10,6 +10,10 @@
 -- the app through the MCP send_midi tool) to mpc.force.crossfader.Move(value / 127.0),
 -- moving the MPC 3 Project Crossfader (A/B, Crossfader 1). 0 = all A, 127 = all B.
 -- The Lua API takes the position normalised (0.0-1.0), not 0-127.
+--
+-- Side-panel Q-Link twisting: CC 40..55 on channel 16 address Q-Links 0..15 (all 16
+-- slots, regardless of the selected bank). Value 64 = no move; 64 + delta twists the
+-- Q-Link by delta (-63..+63) with qlinks[index].Touch() + qlinks[index].Twist(delta).
 
 local deviceName = "mvcQlinks"
 local intervalMs = 250
@@ -20,6 +24,12 @@ local heartbeatMs = 1000
 local XFADER_CH = 15
 local XFADER_CC = 20
 local lastXfader = nil
+
+-- Side-panel Q-Link twist commands: CC 40..55 on channel 16 address Q-Links 0..15.
+-- Value 64 is zero; 64 + delta twists by delta (-63..63).
+local QLINK_CC_BASE = 40
+local QLINK_CC_COUNT = 16
+local QLINK_CC_CH = 15
 
 local lastBody = nil
 local lastPrint = 0
@@ -91,9 +101,38 @@ local function moveXfader(value)
     end
 end
 
+local function twistQlink(idx, delta)
+    local ok, err = pcall(function()
+        local qs = mpc.controlSurface.qlinks
+        local n = qs.GetNumQLinks()
+        if idx < 0 or idx >= n then
+            error("Q-Link index " .. tostring(idx) .. " out of range (num=" .. tostring(n) .. ")")
+        end
+        local q = qs[idx]
+        if type(q.Touch) == "function" then
+            q.Touch()
+        end
+        if type(q.Twist) ~= "function" then
+            error("qlinks[" .. tostring(idx) .. "].Twist is not available")
+        end
+        q.Twist(delta)
+    end)
+    if ok then
+        print("MVC_QLINK_TWIST " .. tostring(idx) .. " " .. tostring(delta))
+    else
+        print("MVC_QLINK_TWIST_ERROR " .. tostring(err))
+    end
+end
+
 function mvcQlinks.HandleMIDICC(channel, cc, value)
     if channel == XFADER_CH and cc == XFADER_CC then
         moveXfader(value)
+    elseif channel == QLINK_CC_CH and cc >= QLINK_CC_BASE
+            and cc < QLINK_CC_BASE + QLINK_CC_COUNT then
+        local delta = math.floor(tonumber(value) or 64) - 64
+        if delta ~= 0 then
+            twistQlink(cc - QLINK_CC_BASE, delta)
+        end
     end
 end
 
@@ -120,6 +159,23 @@ function mvcQlinks.OnLoad()
     else
         print("MVC_XFADER_MAP_ERROR " .. tostring(err))
     end
+    local qmapped, qerr = 0, nil
+    for i = 0, QLINK_CC_COUNT - 1 do
+        local ok2, err2 = pcall(function()
+            mvcQlinks.mappings.script.AddCCToScript(QLINK_CC_CH, QLINK_CC_BASE + i)
+        end)
+        if ok2 then
+            qmapped = qmapped + 1
+        else
+            qerr = err2
+        end
+    end
+    if qmapped == QLINK_CC_COUNT then
+        print("MVC_QLINK_TWIST_READY base=" .. QLINK_CC_BASE .. " count=" .. QLINK_CC_COUNT)
+    else
+        print("MVC_QLINK_TWIST_MAP_ERROR mapped=" .. qmapped .. "/" .. QLINK_CC_COUNT ..
+              " err=" .. tostring(qerr))
+    end
 end
 
 function mvcQlinks.OnUnload()
@@ -127,5 +183,10 @@ function mvcQlinks.OnUnload()
     pcall(function()
         mvcQlinks.mappings.script.RemoveCCToScript(XFADER_CH, XFADER_CC)
     end)
+    for i = 0, QLINK_CC_COUNT - 1 do
+        pcall(function()
+            mvcQlinks.mappings.script.RemoveCCToScript(QLINK_CC_CH, QLINK_CC_BASE + i)
+        end)
+    end
     print("MVC_QLINK_UNLOADED")
 end

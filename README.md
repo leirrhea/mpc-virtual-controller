@@ -72,7 +72,11 @@ Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader 
   Q-Link Edit > Crossfader page is also draggable in the virtual screen. Both send MIDI
   CC 20 on channel 16 through the add-in's MCP `send_midi` to the helper, which calls
   `mpc.force.crossfader.Move(value / 127)`; a double-click on the crossfader resets it to
-  the middle (64). The same Project Crossfader control is also available as a standalone
+  the middle (64). The side-panel Q-Link knobs can be dragged up/down to twist that Q-Link in
+  both Current bank and All 16 views; CC 40..55 on channel 16 drive
+  `mpc.controlSurface.qlinks[i].Touch()` + `.Twist(delta)` in `mvcQlinks.lua`, so any of the 16
+  slots can be turned without switching the MPC's bank (reinstall/reload the helper once after
+  updating). The same Project Crossfader control is also available as a standalone
   generator/script for any MIDI controller (no add-in needed):
   https://github.com/leirrhea/mpc-crossfader. See [docs/QLINK_PANEL.md](docs/QLINK_PANEL.md).
 - **First-run MPC discovery:** the first-run dialog scans the local /24 network(s)
@@ -287,7 +291,7 @@ bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the butt
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
 button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode, screen-cap Diagnostics warning, live screen-loop mode switching/reconnect, Link Audio relay auto-reconnect, waveOut/ASIO device selection, expander button state/visibility and Fast-screen toolbar visibility, audio backlog trimming, Live III/Force
-device layouts/profiles/light maps, direct-mode connection liveness, Remote Screen screen sharing/audio and MP4 recording, the on-screen stream status notices, the audio/video sync delay, the Force data-wheel touch mapping, and the virtual Q-Link panel + A/B crossfader card / on-screen widget detection/mapping/CC bridge, double-click reset, crossfader screen read-back, the saved Remote Screen source preference, the restart-relaunch helper, and the Big screen right-click close. 108 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+device layouts/profiles/light maps, direct-mode connection liveness, Remote Screen screen sharing/audio and MP4 recording, the on-screen stream status notices, the audio/video sync delay, the Force data-wheel touch mapping, and the virtual Q-Link panel + A/B crossfader card / on-screen widget detection/mapping/CC bridge, double-click reset, crossfader screen read-back, the saved Remote Screen source preference, the restart-relaunch helper, the Big screen right-click close, and the side-panel Q-Link twist hit-test/CC send. 110 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).

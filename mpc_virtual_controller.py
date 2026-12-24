@@ -77,6 +77,7 @@ QLINK_HELPER_DIR = "/storage/MPC Documents/Devices"
 # MIDI bridge from the app to mvcQlinks.lua (moves the MPC 3 Project Crossfader via Lua).
 XFADER_CHANNEL = 16     # MIDI channel 16 (1-based for the add-in's MCP send_midi tool)
 XFADER_CC = 20          # CC 20 on channel 16
+QLINK_CC_BASE = 40      # CC 40..55 on channel 16: side-panel Q-Link twist (value 64+d)
 META_PATH = _res("profile_meta.json")
 ICON_PATH = _res("mpc_icon.ico")
 USBMON_BIN_PATH = _res("usbmon_reader")
@@ -698,8 +699,10 @@ def build_mvc_qlinks_ini(port_name=None):
     """The controller-script profile for mvcQlinks.lua.
 
     It listens on the add-in's MIDI port (MPC Remote Out) so the app can send CC 20 on
-    channel 16 via the add-in MCP send_midi tool; the helper then moves the MPC 3
-    Project Crossfader with mpc.force.crossfader.Move(). It keeps exporting Q-Link state.
+    channel 16 (Project Crossfader) and CC 40..55 (side-panel Q-Link twist commands)
+    via the add-in MCP send_midi tool. The helper moves the MPC 3 Project Crossfader
+    with mpc.force.crossfader.Move(), twists Q-Links with qlinks[i].Touch()/Twist() and
+    keeps exporting Q-Link state.
     (port_name is accepted for backwards compatibility and ignored.)
     """
     return ("[info]\n"
@@ -3286,6 +3289,8 @@ class App:
         self._xfader_sent_at = 0.0
         self._xfader_save_job = None
         self._xfader_pending = None
+        self._qlink_hits = []
+        self._qlink_drag = None
         self._qlink_side_rect = None
         self._qlink_proc = None
         self._led_proc = None
@@ -5310,6 +5315,54 @@ class App:
             return [{"bank": b, "rows": rows_for(b)} for b in range(1, 5)]
         return []
 
+    def _qlink_panel_hit_at(self, x, y):
+        """The side-panel Q-Link row under canvas point (x, y), or None."""
+        for h in getattr(self, "_qlink_hits", []) or []:
+            try:
+                if h["x0"] <= x <= h["x1"] and h["y0"] <= y <= h["y1"]:
+                    return h
+            except Exception:
+                continue
+        return None
+
+    def _qlink_panel_press(self, hit, y):
+        idx = int(hit["index"])
+        self._drag = "qlink_panel"
+        self._qlink_drag = {"index": idx, "last_y": float(y), "accum": 0.0}
+        self._xfader_last_click = 0.0
+        tgt = str(hit.get("target") or "\u2014")
+        self.set_status("Q-Link %d (%s): hold and drag up/down" % (idx + 1, tgt))
+        try:
+            self.canvas.configure(cursor="hand2")
+        except Exception:
+            pass
+
+    def _qlink_panel_turn(self, idx, delta):
+        """Twist one Q-Link from the side panel via mvcQlinks.lua (all 16 slots)."""
+        if not delta:
+            return
+        idx, delta = int(idx), int(delta)
+        if idx < 0 or idx >= 16:
+            return
+        for row in getattr(self, "qlink_values", []) or []:
+            if not isinstance(row, dict):
+                continue
+            try:
+                if int(row.get("index", -1)) != idx:
+                    continue
+                pos = int(row.get("position", 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            row["position"] = max(0, min(127, pos + delta))
+            break
+        try:
+            self._draw_qlink_panel()
+        except Exception:
+            pass
+        self.qlink_op(("panel_twist", idx, delta))
+        self.set_status("Q-Link %d: %s%d  (hold and drag up/down)" % (
+            idx + 1, "+" if delta > 0 else "", delta))
+
     def _canvas_fit_text(self, text, font, max_width):
         text = str(text or "")
         try:
@@ -5425,6 +5478,7 @@ class App:
         canvas = getattr(self, "canvas", None)
         if canvas is None:
             return
+        self._qlink_hits = []
         try:
             canvas.delete("qlink_panel")
         except Exception:
@@ -5503,6 +5557,10 @@ class App:
                         val = self._canvas_fit_text(row["value"], ("Segoe UI", value_sz), pw - 2 * pad)
                         canvas.create_text(cx, ty + small_sz * 1.9, text=val, fill="#f2f2f4",
                                            font=("Segoe UI", value_sz), anchor="n", tags=tags)
+                        self._qlink_hits.append({
+                            "index": (bank - 1) * 4 + n, "x0": tx, "x1": rx,
+                            "y0": body_top + n * row_h, "y1": body_top + (n + 1) * row_h,
+                            "cx": cx, "cy": cy, "r": ring_r, "target": row["target"]})
                     canvas.create_text(tx, y1_q - pad * 0.45, text="BANK %d  \u00b7  MPC Q-Link state" % bank,
                                        fill="#6a7684", font=("Segoe UI", small_sz), anchor="sw", tags=tags)
                 else:
@@ -5531,7 +5589,7 @@ class App:
                             canvas.create_text(cx0, y + head_h * 0.55, text="BANK %d" % grp["bank"],
                                                fill=red, font=head_font, anchor="w", tags=tags)
                             y += head_h
-                            for row in grp["rows"]:
+                            for n, row in enumerate(grp["rows"]):
                                 cy = y + row_h * 0.5
                                 self._draw_qlink_ring(canvas, ring_x, cy, ring_r,
                                                       row["position"], tags)
@@ -5545,6 +5603,11 @@ class App:
                                                        text=row["value"], fill="#f2f2f4",
                                                        font=val_font, anchor="sw", width=text_w,
                                                        justify="left", tags=tags)
+                                self._qlink_hits.append({
+                                    "index": (grp["bank"] - 1) * 4 + n,
+                                    "x0": cx0, "x1": cx1, "y0": y, "y1": y + row_h,
+                                    "cx": ring_x, "cy": cy, "r": ring_r,
+                                    "target": row["target"]})
                                 y += row_h
                     canvas.create_line(tx + col_w + col_gap / 2.0, body_top + 1.0,
                                        tx + col_w + col_gap / 2.0, body_top + avail - 1.0,
@@ -6351,6 +6414,11 @@ class App:
         if getattr(self, "xfader_panel", False) and self._xfader_hit_at(event.x, event.y):
             self._xfader_press("card", lambda: self._xfader_set_from_x(event.x, force=True))
             return
+        if getattr(self, "qlink_panel", "off") in ("bank", "all"):
+            qhit = self._qlink_panel_hit_at(event.x, event.y)
+            if qhit is not None:
+                self._qlink_panel_press(qhit, event.y)
+                return
         bxby = self._canvas_base_xy(event)
         if not bxby:
             self._xfader_last_click = 0.0
@@ -6413,6 +6481,16 @@ class App:
                 self.set_status("Button: %s" % b["name"])
 
     def _canvas_drag(self, event):
+        if self._drag == "qlink_panel" and getattr(self, "_qlink_drag", None):
+            d = self._qlink_drag
+            dy = d["last_y"] - event.y
+            d["last_y"] = event.y
+            d["accum"] += dy
+            steps = int(d["accum"] / 6.0)
+            if steps:
+                d["accum"] -= steps * 6.0
+                self._qlink_panel_turn(d["index"], steps)
+            return
         if self._drag == "xfader_card":
             self._xfader_set_from_x(event.x)
             return
@@ -6468,7 +6546,9 @@ class App:
     def _canvas_release(self, event):
         drag = self._drag
         self._drag = None
-        if drag == "screen":
+        if drag == "qlink_panel":
+            self._qlink_drag = None
+        elif drag == "screen":
             self._touch_up()
         elif drag == "strip":
             self.canvas.delete("strip")
@@ -6504,6 +6584,13 @@ class App:
         if self._drag:
             return
         if getattr(self, "xfader_panel", False) and self._xfader_hit_at(event.x, event.y):
+            try:
+                self.canvas.configure(cursor="hand2")
+            except Exception:
+                pass
+            return
+        if getattr(self, "qlink_panel", "off") in ("bank", "all") and \
+                self._qlink_panel_hit_at(event.x, event.y) is not None:
             try:
                 self.canvas.configure(cursor="hand2")
             except Exception:
@@ -6699,6 +6786,12 @@ class App:
                     while self._ql_ops and self._ql_ops[0][0] == "turn" and self._ql_ops[0][1] == idx:
                         total += self._ql_ops.popleft()[2]
                     op = ("turn", idx, total)
+                elif op[0] == "panel_twist":
+                    idx, total = op[1], op[2]
+                    while (self._ql_ops and self._ql_ops[0][0] == "panel_twist"
+                           and self._ql_ops[0][1] == idx):
+                        total += self._ql_ops.popleft()[2]
+                    op = ("panel_twist", idx, total)
             try:
                 kind = op[0]
                 if kind == "down":
@@ -6719,8 +6812,22 @@ class App:
                     idx = op[1]
                     self.conn.button(self.touch_names[idx], action="up")
                     self._ql_sent_touch.discard(idx)
+                elif kind == "panel_twist":
+                    self._qlink_panel_send(op[1], op[2])
             except Exception as e:
                 self.post(lambda e=e: self.set_status("Q-Link failed: %s" % e, error=True))
+
+    def _qlink_panel_send(self, idx, total):
+        """Send a side-panel Q-Link twist to mvcQlinks.lua as CC 40+idx (64=0, 64+d)."""
+        idx, total = int(idx), int(total)
+        if idx < 0 or idx >= 16:
+            return
+        while total:
+            step = max(-63, min(63, total))
+            self.conn.mcp_call("send_midi", {"type": "cc", "channel": XFADER_CHANNEL,
+                                             "controller": QLINK_CC_BASE + idx,
+                                             "value": 64 + step}, timeout=4.0)
+            total -= step
 
     def do_dial(self, delta):
         if not delta:
