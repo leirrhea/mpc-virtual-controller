@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Desktop loopback: event-driven capture + smaller startup backlog:**
+  `DesktopLoopbackSource` opens the default render loopback with
+  `AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK` and blocks in
+  `WaitForSingleObject` (20 ms cap) instead of polling every 2-4 ms (packets measured
+  arriving every ~10.2 ms, 448 frames; polling fallback kept). `start()` (which polls
+  for up to 50 ms) now trims packets queued during startup to the newest 2 (~20 ms)
+  instead of leaving up to 4 (~40 ms); reader queue then stays at 1-2 packets
+  (max 2, avg 1.1 in a 10 s read test, 0 short reads).
 - **UsbCaptureBridge: event-driven WASAPI capture:** the MPC USB capture endpoint is
   opened with `AUDCLNT_STREAMFLAGS_EVENTCALLBACK` + `SetEventHandle` and the thread
   blocks in `WaitForSingleObject` (20 ms cap) instead of re-polling

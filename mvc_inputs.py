@@ -430,6 +430,16 @@ class DesktopLoopbackSource:
             if self.running or self.error:
                 break
             time.sleep(0.05)
+        if self.running:
+            # The poll interval above (up to 50 ms) can leave several loopback packets
+            # queued before the reader starts; keep only the newest ~2 (~20 ms) so the
+            # stream starts with little latency while still having a little cushion.
+            with self._lock:
+                while self._q.qsize() > 2:
+                    try:
+                        self._q.get_nowait()
+                    except queue.Empty:
+                        break
         return bool(self.running)
 
     def stop(self):
@@ -443,6 +453,15 @@ class DesktopLoopbackSource:
         self.running = False
 
     def _run(self, stop):
+        k32 = ctypes.windll.kernel32
+        k32.CreateEventW.restype = wintypes.HANDLE
+        k32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+        k32.WaitForSingleObject.restype = wintypes.DWORD
+        k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        k32.CloseHandle.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        ev = None
+        use_events = False
         try:
             ole32 = ctypes.windll.ole32
             ole32.CoInitializeEx(None, 0)
@@ -475,10 +494,19 @@ class DesktopLoopbackSource:
             if tag == 0xFFFE:                       # WAVE_FORMAT_EXTENSIBLE: SubFormat at offset 24
                 sub = ctypes.string_at(ctypes.cast(pfmt, ctypes.c_void_p).value + 24, 16)
                 is_float = (bytes(sub) == bytes(_guid(_SUBTYPE_FLOAT)))
-            hr = _com_call(client, 3, ctypes.c_long, [ctypes.c_int, ctypes.c_uint32, ctypes.c_longlong, ctypes.c_longlong, ctypes.c_void_p, ctypes.c_void_p], 0, 0x20000, 1000000, 0, pfmt, None)
-            if hr != 0:
-                self.error = "IAudioClient.Initialize(loopback) failed 0x%08x" % (hr & 0xFFFFFFFF)
-                return
+            # Event-driven loopback: block in WaitForSingleObject until the engine has a
+            # packet instead of polling every 2-4 ms; fall back to the polling buffer.
+            ev = k32.CreateEventW(None, False, False, None)
+            if ev:
+                hr = _com_call(client, 3, ctypes.c_long, [ctypes.c_int, ctypes.c_uint32, ctypes.c_longlong, ctypes.c_longlong, ctypes.c_void_p, ctypes.c_void_p], 0, 0x60000, 1000000, 0, pfmt, None)
+                if hr == 0:
+                    hr = _com_call(client, 13, ctypes.c_long, [wintypes.HANDLE], ev)
+                    use_events = (hr == 0)
+            if not use_events:
+                hr = _com_call(client, 3, ctypes.c_long, [ctypes.c_int, ctypes.c_uint32, ctypes.c_longlong, ctypes.c_longlong, ctypes.c_void_p, ctypes.c_void_p], 0, 0x20000, 1000000, 0, pfmt, None)
+                if hr != 0:
+                    self.error = "IAudioClient.Initialize(loopback) failed 0x%08x" % (hr & 0xFFFFFFFF)
+                    return
             cap = ctypes.c_void_p()
             iid = _guid(_IID_IAUDIO_CAPTURE)
             hr = _com_call(client, 14, ctypes.c_long, [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(iid), ctypes.byref(cap))
@@ -490,6 +518,8 @@ class DesktopLoopbackSource:
             frames_per = 1024 if rate > 48000 else 512
             while not stop.is_set():
                 got = 0
+                if use_events:
+                    k32.WaitForSingleObject(ev, 20)
                 for _ in range(50):
                     n = wintypes.UINT(0)
                     _com_call(cap, 5, ctypes.c_long, [ctypes.POINTER(wintypes.UINT)], ctypes.byref(n))
@@ -511,13 +541,19 @@ class DesktopLoopbackSource:
                             self._push(data.value, nf.value, nch, rate, bps, is_float)
                         got += nf.value
                     _com_call(cap, 4, ctypes.c_long, [wintypes.UINT], nf.value)
-                # Always yield a little: polling GetNextPacketSize in a tight loop burned a core
-                # between device periods and starved the sender thread (dropped/crackly audio).
-                time.sleep(0.002 if got else 0.004)
+                # Polling fallback only: always yield a little (a tight GetNextPacketSize loop
+                # burned a core between device periods and starved the sender thread).
+                if not use_events:
+                    time.sleep(0.002 if got else 0.004)
             _com_call(client, 11, ctypes.c_long, [])     # Stop
         except Exception as e:
             self.error = str(e)
         finally:
+            if ev:
+                try:
+                    k32.CloseHandle(ev)
+                except Exception:
+                    pass
             self.running = False
 
     def _put_pcm(self, pcm):
