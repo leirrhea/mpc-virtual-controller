@@ -5399,12 +5399,19 @@ class App:
             if dp != 0:
                 sc = dp / float(d)
                 if 0.2 <= abs(sc) <= 4.0:
-                    scales[idx] = max(0.2, min(4.0, sc))
+                    old_sc = scales.get(idx, 1.0)
+                    scales[idx] = max(0.2, min(4.0, 0.5 * old_sc + 0.5 * sc))
+            elif abs(d) >= 2:
+                scales[idx] = max(0.25, scales.get(idx, 1.0) * 0.6)
         sent[idx] = 0
         last[idx] = pos
         drag = getattr(self, "_qlink_drag", None)
         if drag is not None and int(drag.get("index", -1)) == idx:
-            preview[idx] = pos
+            pv = preview.get(idx)
+            if pv is None or abs(float(pv) - float(pos)) > 3.0:
+                preview[idx] = pos
+            # otherwise keep the smooth preview led by the drag; it is reconciled
+            # when the gesture ends or diverges by more than a few steps
         else:
             preview.pop(idx, None)
 
