@@ -10331,15 +10331,19 @@ class App:
             return "audio: off", MUTED
         if st.get("error"):
             return "audio: device error", ERR
-        if st.get("playing"):
-            return ("audio: playing (MPC relay)" if rs.get("via") == "remote" else "audio: playing"), GREEN
-        if rs.get("via") == "usb":
+        via = rs.get("via")
+        if via == "usb":
+            out = audio_device_label(getattr(self, "audio_device", "") or "")
+            if out.startswith("ASIO ") and "ASIO" in out[5:]:
+                out = out[5:]                    # "UMC ASIO Driver", not "ASIO UMC ASIO Driver"
             if st.get("playing"):
-                return "audio: playing (USB)", GREEN
+                return "audio: playing (USB → %s)" % out, GREEN
             if rs.get("error"):
                 return "audio: USB capture unavailable", ACCENT
-            return "audio: waiting for USB capture", ACCENT
-        if rs.get("via") == "tap":
+            return "audio: waiting for USB capture → %s" % out, ACCENT
+        if st.get("playing"):
+            return ("audio: playing (MPC relay)" if via == "remote" else "audio: playing"), GREEN
+        if via == "tap":
             if st.get("playing"):
                 return "audio: playing (tap)", GREEN
             if rs.get("remote_error"):

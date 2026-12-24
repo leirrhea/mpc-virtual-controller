@@ -24,6 +24,38 @@ from ctypes import wintypes
 BLOCK_FRAMES = 128
 RATE = 44100
 BLOCK_BYTES = BLOCK_FRAMES * 2 * 2          # stereo int16
+
+
+def mmcss_enter(task="Pro Audio"):
+    """Enter a Windows MMCSS task on the calling thread; returns a token or None.
+
+    The USB sender feeds waveOut in 2.9 ms ticks / 11.6 ms buffers; under CPU load
+    (video decode, builds, tools) normal-priority threads can be delayed past the
+    tiny 256-frame gadget buffer and the MPC input underruns (audible ticks). The
+    "Pro Audio" profile raises that one thread ahead of ordinary work.
+    """
+    if os.name != "nt":
+        return None
+    try:
+        avrt = ctypes.WinDLL("avrt")
+        avrt.AvSetMmThreadCharacteristicsW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+        avrt.AvSetMmThreadCharacteristicsW.restype = wintypes.HANDLE
+        avrt.AvRevertMmThreadCharacteristics.argtypes = [wintypes.HANDLE]
+        avrt.AvRevertMmThreadCharacteristics.restype = wintypes.BOOL
+        idx = wintypes.DWORD(0)
+        h = avrt.AvSetMmThreadCharacteristicsW(str(task), ctypes.byref(idx))
+        return (avrt, h) if h else None
+    except Exception:
+        return None
+
+
+def mmcss_leave(tok):
+    if not tok:
+        return
+    try:
+        tok[0].AvRevertMmThreadCharacteristics(tok[1])
+    except Exception:
+        pass
 PACKET_HDR = 16
 SSH_TARGET_FMT = "%s@%s"
 _IN_PORT = 9106
@@ -1218,6 +1250,7 @@ class MpcInputSender:
         nxt = time.monotonic()
         acc = bytearray()
         sink = None
+        mmcss = mmcss_enter("Pro Audio")
         while not stop.is_set():
             if sink is None:
                 sink = WaveOutSink(self.usb_device)
@@ -1269,6 +1302,7 @@ class MpcInputSender:
                 nxt = time.monotonic()
         if sink is not None:
             sink.close()
+        mmcss_leave(mmcss)
 
     # --- recording of what is sent (6-ch WAV) ---
     def start_record(self, path):

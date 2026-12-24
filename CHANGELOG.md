@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **USB sender: MMCSS "Pro Audio" priority + status badge says USB and output:**
+  `MpcInputSender._run_usb` enters the Windows MMCSS "Pro Audio" task for its thread
+  (`mmcss_enter`/`mmcss_leave` in `mvc_inputs.py`), so the 2.9 ms waveOut feed is
+  scheduled ahead of ordinary CPU load. Under a stress load of CPU-bound Python
+  burners the MPC-side `input underruns` counter went from +17 / +19 (4 burners,
+  30 s) and +31 (6 burners, 20 s) before to mostly +0..+4 after. Audio status badge
+  now reads `audio: playing (USB → UMC ASIO Driver)` (USB source + output device)
+  instead of `audio: playing`.
 - **ASIO output helper: read stdin without stdio buffering:** `asio_out.c` used
   `fread(buf, 1, 8192, stdin)`, which on a pipe waits for the full 8192 bytes
   (2048 frames = 46 ms) before returning; the app writes 128-frame records as they
