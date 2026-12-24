@@ -35,6 +35,10 @@ asio_out.exe <CLSID> <sample-rate>
   network source (MPC Remote Screen audio arrives in ~10 ms blocks with an initial
   burst) does not starve it. Excess frames are dropped to keep latency bounded, and
   underruns are zero-filled.
+- stdin is read with `_read`, not stdio `fread`: `fread(8192)` on a pipe waits until
+  the whole 8192 bytes (2048 frames = 46 ms) have arrived before returning, which
+  buffered that much audio in the CRT and starved the ring while the app writes its
+  128-frame records as they arrive (`_read` returns whatever is available).
 
 ## Build
 

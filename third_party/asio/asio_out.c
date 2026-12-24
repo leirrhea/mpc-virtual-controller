@@ -439,9 +439,14 @@ int main(int argc, char **argv)
     int16_t frame_l[4096], frame_r[4096];
     int started = 0;
     for (;;) {
-        size_t n = fread(buf, 1, sizeof buf, stdin);
-        if (n == 0)
+        /* _read, not fread: stdio fread() on a pipe waits for the full 8192 bytes (2048
+           frames = 46 ms) before returning, holding that much of the stream in the CRT
+           buffer (latency) and letting the ring starve while it waits - the app writes
+           128-frame records as they arrive. _read returns whatever is available. */
+        int rdn = _read(_fileno(stdin), buf, (unsigned)sizeof buf);
+        if (rdn <= 0)
             break;
+        size_t n = (size_t)rdn;
         unsigned char tmp[4 + 8192];
         size_t total = carry_len + n;
         if (carry_len)

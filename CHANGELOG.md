@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **ASIO output helper: read stdin without stdio buffering:** `asio_out.c` used
+  `fread(buf, 1, 8192, stdin)`, which on a pipe waits for the full 8192 bytes
+  (2048 frames = 46 ms) before returning; the app writes 128-frame records as they
+  arrive, so that much audio sat in the CRT buffer and the ring ran empty between
+  reads. Now `_read()` returns whatever is available. A/B of the same 9 s feed
+  (128-frame records in ~10 ms bursts, i.e. the app's USB capture cadence): old
+  12 underruns / 0 overruns, new **0 / 0**; a 30 ms feeder pause: 13 → 3 underruns;
+  50 ms: 21 → 11. Also removes the up-to-46 ms CRT buffering from the playback
+  latency. (This is the only change kept from the latency/crackle attempt; the
+  sender/bridge rewrites were reverted — the waveOut `in_flight()` pacing gated the
+  render stream and are not in the tree.)
 - **USB audio path (no Wi-Fi audio):** config keys make the MPC USB Audio gadget carry
   the audio in both directions while Windows' default output stays on the normal speakers:
   `input_usb_device: "MPC USB Audio"` makes `MpcInputSender` play the desktop loopback
