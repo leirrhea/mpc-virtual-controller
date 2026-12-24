@@ -18,6 +18,12 @@ Real app screenshots from v1.1.0 and v1.0.0 (MPC One+ live screen embedded in th
 
 ![MPC Virtual Controller - Q-Link Edit Crossfader 1 page moved by MIDI CC](screenshots/controller-crossfader.png)
 
+Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader card:
+
+![MPC Virtual Controller - collapsed layout with Q-Link side panel and Project A/B crossfader card](screenshots/controller-qlinks-square.png)
+
+![MPC Virtual Controller - collapsed layout on the Q-Link Edit Crossfader 1 page](screenshots/controller-crossfader-square.png)
+
 ![MPC Virtual Controller - wide Expander layout](screenshots/controller-wide.png)
 
 ![MPC Virtual Controller - square hardware panel layout](screenshots/controller-square.png)
