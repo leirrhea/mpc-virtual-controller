@@ -6829,7 +6829,7 @@ class App:
             # The hardware transport LEDs sit above the black housing that holds the five transport
             # buttons (and their labels), not inside it.
             hr = getattr(self, "housing_rect", None)
-            led_y = (hr[1] - 6.0) if hr else (y - 27.0)
+            led_y = (hr[1] - 16.0) if hr else (y - 27.0)
             cx, cy = self._px(x + w / 2.0, led_y)
             r = max(2.0, 3.2 * sc)
             try:
