@@ -13082,15 +13082,16 @@ class App:
                 dev = "MPC USB Audio" if on else ""
                 ins.configure(usb_device=dev)
                 _save_in(input_usb_device=dev)
-                self.set_status("MPC inputs: %s" % ("desktop over USB (MPC inputs 1/2)" if on
+                self.set_status("MPC inputs: %s" % ("over USB (MPC inputs 3/4, 5/6, 7/8)" if on
                                                     else "Wi-Fi/SSH stream (inputs 3/4, 5/6, 7/8)"))
 
-            RoundCheck(body, "Send Desktop audio over USB (MPC USB Audio \u2192 MPC inputs 1/2)", usb_send_var,
+            RoundCheck(body, "Send MPC inputs over USB (MPC USB Audio \u2192 MPC inputs 3/4, 5/6, 7/8)", usb_send_var,
                        in_usb_toggle, bg=CARD_BG).pack(anchor="w", pady=(8, 0))
-            tk.Label(body, text="Plays the desktop loopback through the MPC USB Audio playback device into the MPC's "
-                                "inputs 1/2 instead of the Wi-Fi/SSH stream; the Windows default output stays the "
-                                "normal speakers. In USB mode only Desktop audio is sent (Input 3/4 and 7/8 need "
-                                "Wi-Fi/SSH). Takes effect immediately.",
+            tk.Label(body, text="With the 32-channel USB audio add-in the three sources above (Windows input device, "
+                                "desktop loopback, WAV file) are sent over the 6-channel MPC USB Audio playback "
+                                "endpoint to MPC inputs 3/4, 5/6 and 7/8; MPC inputs 1/2 stay the hardware inputs. "
+                                "With an older 2-channel gadget only Desktop audio is sent (to inputs 1/2). Takes "
+                                "effect immediately.",
                      bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                      font=("Segoe UI", 8)).pack(anchor="w")
 

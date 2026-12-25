@@ -168,10 +168,13 @@ Sends audio from the PC into the MPC's inputs. Three independent sources:
 - **Input 5/6 — Desktop audio (system loopback)** (`input_desktop_on`): captures the Windows
   default playback device. If the Output device above is ASIO, the MPC audio the app plays
   through ASIO is mixed in as well (WASAPI loopback cannot hear ASIO output directly).
-- **Send Desktop audio over USB (MPC USB Audio → MPC inputs 1/2)** (`input_usb_device`):
-  plays the desktop loopback through the MPC USB Audio playback device into MPC inputs 1/2
-  instead of the Wi-Fi/SSH stream; the Windows default output stays the normal speakers.
-  In USB mode only Desktop audio is sent (Input 3/4 and 7/8 need Wi-Fi/SSH). Takes effect
+- **Send MPC inputs over USB (MPC USB Audio → MPC inputs 3/4, 5/6, 7/8)**
+  (`input_usb_device`): sends the three sources above through the MPC USB Audio playback
+  endpoint instead of the Wi-Fi/SSH stream; the Windows default output stays the normal
+  speakers. With the 32-channel USB audio add-in the playback endpoint carries 6 channels
+  (Windows input device → 3/4, desktop loopback → 5/6, WAV file → 7/8) into
+  the MPC engine's inputs 3/4, 5/6, 7/8; inputs 1/2 stay the hardware inputs. With a
+  standard 2-channel gadget only Desktop audio is sent (to inputs 1/2). Takes effect
   immediately. Requires the MPC USB Audio device in Windows.
 - **Input 7/8 — WAV file (looping)** (`input_file_on`, `input_file`): **Browse…** picks a
   16-bit WAV file to loop into the MPC.
@@ -179,9 +182,10 @@ Sends audio from the PC into the MPC's inputs. Three independent sources:
 - **Record what is sent** writes the three source streams to a WAV file you choose (click
   again to stop).
 
-With Wi-Fi/SSH mode the MPC sees the sources as inputs 3/4, 5/6, 7/8 (set the MPC audio
-track's AUDIO IN accordingly); inputs 1/2 stay the hardware capture unless USB desktop
-audio is enabled, in which case desktop audio lands on inputs 1/2.
+With Wi-Fi/SSH mode and USB mode (32-channel add-in) the MPC sees the sources as inputs
+3/4, 5/6, 7/8 (set the MPC audio track's AUDIO IN accordingly); inputs 1/2 stay the
+hardware capture. With a standard 2-channel gadget in USB mode only Desktop audio is sent
+and lands on inputs 1/2.
 
 ### 4.5 Live screen
 
@@ -304,7 +308,7 @@ toolbar button switches panels and runs the old panel's cleanup), and the header
 | MPC audio to PC over Link Audio (LAN) | **MPC audio source** = *Link Audio (MPC Main, LAN)*; enable MPC LINK AUDIO on the MPC. |
 | MPC audio from Remote Screen | **MPC audio source** = *Remote Screen audio (screen sharing)*; enable Remote Screen + Share Audio on the MPC, Settings → Live screen → *Use MPC Remote Screen*. |
 | No MPC audio on the PC | Untick **Play MPC audio on this PC** (none). |
-| Desktop audio into the MPC over USB | Settings → MPC inputs → tick **Input 5/6 — Desktop audio** and **Send Desktop audio over USB (MPC USB Audio → MPC inputs 1/2)**. |
+| Desktop audio into the MPC over USB | Settings → MPC inputs → tick **Input 5/6 — Desktop audio** and **Send MPC inputs over USB (MPC USB Audio → MPC inputs 3/4, 5/6, 7/8)**. |
 | Desktop audio into the MPC over Wi-Fi/SSH | Untick the USB option; tick **Input 5/6 — Desktop audio**; the MPC sees it on inputs 5/6 (select Input 5/6 as AUDIO IN). |
 | Cap the screen stream rate | Settings → Live screen → **Screen fps cap** = 12, press **Save**. |
 | Feed MPC Virtual ASIO (DAW) | Settings → MPC Virtual ASIO driver → **MPC Virtual ASIO feed**: *SSH/LAN engine tap (all 32 channels)* or *USB audio capture (MPC Out 1/2)*, or **Off**. |
@@ -337,8 +341,10 @@ Example configuration (`config.json` next to the exe):
 Signal flow:
 
 1. Windows default playback (e.g. Edge/desktop audio) → app's WASAPI loopback.
-2. App `MpcInputSender` → waveOut **MPC USB Audio** playback endpoint → MPC inputs 1/2
-   (set the MPC audio track's monitor/input accordingly; the transport can stay stopped).
+2. App `MpcInputSender` → WASAPI render **MPC USB Audio** 6-channel playback endpoint
+   (32-channel add-in) → MPC inputs 3/4, 5/6, 7/8 (Windows input device / desktop loopback /
+   WAV file); with a standard 2-channel gadget only desktop loopback → MPC inputs 1/2.
+   Set the MPC audio track's monitor/input accordingly; the transport can stay stopped.
 3. MPC engine outputs → **MPC USB Audio** capture endpoint (standard gadget: channels 1/2 =
    MPC Out 1/2; 32-channel USB audio add-in: `MPC USB Audio` = Out 1/2..15/16 plus
    `MPC USB Audio 2` = Out 17/18..31/32).
@@ -355,7 +361,8 @@ Notes:
   device; the app retries opening the endpoints automatically and reopens them when the
   capture stream stalls (MPC restart, USB re-enumeration). With the 32-channel add-in,
   Windows must enumerate both `MPC USB Audio` and `MPC USB Audio 2`; the add-in uses a
-  distinct USB serial (`usb32p2`) so Windows does not reuse stale endpoint formats.
+  distinct USB serial (`usb32p3`) so Windows does not reuse stale endpoint formats; the
+  primary playback endpoint is 6-channel for the USB MPC inputs (inputs 3/4, 5/6, 7/8).
 - On an MPC with the USB audio add-in, the gadget can use larger USB buffers if needed
   (`usbaudio.conf` on the MPC); the app needs no change for that.
 
@@ -380,7 +387,7 @@ Notes:
 | `input_desktop_on` | send desktop loopback to the MPC |
 | `input_device_on` / `input_device_index` / `input_device_name` | send a Windows input device |
 | `input_file_on` / `input_file` | send a looping WAV file |
-| `input_usb_device` | waveOut device for desktop → MPC over USB (e.g. `"MPC USB Audio"`; empty = Wi-Fi/SSH) |
+| `input_usb_device` | WASAPI render device for MPC inputs over USB (e.g. `"MPC USB Audio"`; empty = Wi-Fi/SSH) |
 | `input_playback_bridge` | also mix the app's own MPC playback into the desktop input (default false; can feed the MPC's output back into its inputs) |
 | `screen_source` | `addin` (default) or `akai` (Remote Screen) |
 | `screen_fast` | half-resolution 640×400 stream (true/false) |
@@ -408,8 +415,9 @@ Notes:
 - **`audio: waiting for tap`** — the MPC-side `mvc_audiotap.so` helper is not answering; the
   add-in loader normally uploads it. Try Auto or USB audio.
 - **USB audio not reaching the MPC** — check the MPC's input routing/monitor (Audio track
-  AUDIO IN should use inputs 1/2 in USB mode) and that "Send Desktop audio over USB" is ticked;
-  the MPC's inputs 1/2 are otherwise the hardware capture.
+  AUDIO IN should use inputs 3/4, 5/6 or 7/8 with the 32-channel add-in; with a standard
+  2-channel gadget only desktop audio on inputs 1/2 works) and that "Send MPC inputs over
+  USB" is ticked; the MPC's inputs 1/2 are otherwise the hardware capture.
 - **No MPC audio in a DAW** — register **MPC Virtual ASIO** (Settings → MPC Virtual ASIO
   driver), pick "MPC Virtual ASIO" as the ASIO driver in the DAW, keep the app running, and
   enable `usb_capture_publish` (for USB: MPC Out 1/2, or all 32 channels with the

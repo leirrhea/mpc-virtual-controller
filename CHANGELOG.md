@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **MPC inputs over USB (32-channel add-in):** the three PC→MPC sources (Windows input
+  device, desktop loopback, looping WAV) now travel over USB instead of the Wi-Fi/SSH stream.
+  The 32-channel USB audio add-in's primary UAC2 playback endpoint is now 6 channels
+  (serial `usb32p3`, so Windows enumerates a fresh endpoint) carrying `L34,R34,L56,R56,L78,R78`
+  into MPC inputs 3/4, 5/6, 7/8; inputs 1/2 stay the hardware capture. `libmpc_usb32.so` also
+  patches `MpcJuceFilter::processBlock` and injects a lock-free 6-channel ring into engine IO
+  channels 2..7 (the codec-capture injection is off, `input_mode=off`). `MpcInputSender._run_usb`
+  mixes all enabled sources and writes them through a new shared-mode WASAPI render sink
+  (`WasapiRenderSink`, faster than waveOut); standard 2-channel gadgets keep the old
+  desktop-only → inputs 1/2 fallback. Settings label updated to **Send MPC inputs over USB
+  (MPC USB Audio → MPC inputs 3/4, 5/6, 7/8)**. Verified on the MPC: desktop audio is heard
+  on MPC Input 5/6 over USB and the add-in runs at 44.1 kfr/s with no input underruns.
 - **Startup foreground/taskbar fix:** the frameless window could open behind the current window and
   its taskbar button only appeared after the app was focused, because `WS_EX_APPWINDOW` was applied
   after the window had already been shown. The Tk root now stays hidden until the UI is built,

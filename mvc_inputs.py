@@ -18,6 +18,10 @@ import subprocess
 import threading
 import time
 import uuid
+try:
+    import numpy as _np
+except Exception:
+    _np = None
 import wave
 from ctypes import wintypes
 
@@ -378,6 +382,7 @@ _CLSID_MMDEVICE_ENUM = "BCDE0395-E52F-467C-8E3D-C4579291692E"
 _IID_MMDEVICE_ENUM = "A95664D2-9614-4F35-A746-DE8DB63617E6"
 _IID_IAUDIO_CLIENT = "1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"
 _IID_IAUDIO_CAPTURE = "C8ADBD64-E71E-48a0-A4DE-185C395CD317"
+_IID_IAUDIO_RENDER = "F294ACFC-3146-4483-A7BF-ADDCA7C260E2"
 _SUBTYPE_FLOAT = "00000003-0000-0010-8000-00aa00389b71"
 _SUBTYPE_PCM = "00000001-0000-0010-8000-00aa00389b71"
 
@@ -890,6 +895,257 @@ class _WAVEOUTCAPSW(ctypes.Structure):
                 ("wReserved1", wintypes.WORD), ("dwSupport", wintypes.DWORD)]
 
 
+def _find_render_endpoint(name_hint):
+    """Active WASAPI render endpoint matching name_hint (registry lookup), primary endpoint first."""
+    import winreg
+    root = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render"
+    try:
+        k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, root)
+    except Exception:
+        return None
+    hint = (name_hint or "").lower()
+    prim, sec = [], []
+    try:
+        n = winreg.QueryInfoKey(k)[0]
+    except Exception:
+        return None
+    for i in range(n):
+        g = winreg.EnumKey(k, i)
+        try:
+            with winreg.OpenKey(k, g) as ek:
+                state = winreg.QueryValueEx(ek, "DeviceState")[0]
+            if state != 1:
+                continue
+            with winreg.OpenKey(k, g + r"\Properties") as pk:
+                desc = winreg.QueryValueEx(pk, "{b3f8fa53-0004-438e-9003-51a46e139bfc},6")[0]
+                nm = winreg.QueryValueEx(pk, "{a45c254e-df1c-4efd-8020-67d146a850e0},2")[0]
+            dl = str(desc).lower()
+            nl = str(nm).lower()
+            if hint and hint not in dl and hint not in nl:
+                continue
+            ep = {"devid": "{0.0.0.00000000}.%s" % g, "name": nm, "desc": desc}
+            if "audio 2" in dl or " 2)" in dl:
+                sec.append(ep)
+            else:
+                prim.append(ep)
+        except Exception:
+            continue
+    if prim:
+        return prim[0]
+    if sec:
+        return sec[0]
+    return None
+
+
+class WasapiRenderSink:
+    """Send interleaved int16 PCM (channels x 44.1 kHz) to a Windows WASAPI render endpoint.
+
+    The 32-channel USB audio add-in exposes a 6-channel playback endpoint; those six channels are
+    the virtual MPC inputs 3/4, 5/6, 7/8 (same order as the old MVI1 stream: L34,R34,L56,R56,L78,R78).
+    Shared-mode WASAPI; the endpoint's own mix format (usually float32) is written directly.
+    """
+
+    def __init__(self, name_hint="MPC USB Audio", channels=6, rate=44100):
+        self.name_hint = name_hint
+        self.channels = int(channels)
+        self.rate = int(rate)
+        self.device = ""
+        self.error = ""
+        self.running = False
+        self._client = None
+        self._render = None
+        self._bufsize = 0
+        self._nch = 0
+        self._rate = 0
+        self._is_float = False
+        self._bps = 32
+        self._block_align = 0
+        self._frame_bytes = self.channels * 2
+        self._pending = bytearray()
+        self._lock = threading.Lock()
+        self._max_backlog_bytes = 0
+
+    def open(self):
+        if os.name != "nt":
+            self.error = "WASAPI render needs Windows"
+            return False
+        ep = _find_render_endpoint(self.name_hint)
+        if not ep:
+            self.error = "render device %r not found" % self.name_hint
+            return False
+        try:
+            ole32 = ctypes.windll.ole32
+            ole32.CoInitializeEx(None, 0)
+            enum = ctypes.c_void_p()
+            hr = ole32.CoCreateInstance(ctypes.byref(_guid(_CLSID_MMDEVICE_ENUM)), None, 23,
+                                        ctypes.byref(_guid(_IID_MMDEVICE_ENUM)), ctypes.byref(enum))
+            if hr != 0 or not enum.value:
+                self.error = "CoCreateInstance failed 0x%08x" % (hr & 0xffffffff)
+                return False
+            dev = ctypes.c_void_p()
+            hr = _com_call(enum, 5, ctypes.c_long, [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_void_p)],
+                           ep["devid"], ctypes.byref(dev))
+            if hr != 0 or not dev.value:
+                self.error = "GetDevice failed 0x%08x" % (hr & 0xffffffff)
+                return False
+            client = ctypes.c_void_p()
+            hr = _com_call(dev, 3, ctypes.c_long,
+                           [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                           ctypes.byref(_guid(_IID_IAUDIO_CLIENT)), 23, None, ctypes.byref(client))
+            if hr != 0 or not client.value:
+                self.error = "Activate(IAudioClient) failed 0x%08x" % (hr & 0xffffffff)
+                return False
+            pfmt = ctypes.c_void_p()
+            hr = _com_call(client, 8, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(pfmt))
+            if hr != 0 or not pfmt.value:
+                self.error = "GetMixFormat failed 0x%08x" % (hr & 0xffffffff)
+                return False
+            wf = ctypes.cast(pfmt, ctypes.POINTER(_WAVEFORMATEX)).contents
+            tag, nch, rate, bps = wf.wFormatTag, int(wf.nChannels), int(wf.nSamplesPerSec), int(wf.wBitsPerSample)
+            is_float = (tag == 3)
+            if tag == 0xFFFE:
+                sub = ctypes.string_at(ctypes.cast(pfmt, ctypes.c_void_p).value + 24, 16)
+                is_float = (bytes(sub) == bytes(_guid(_SUBTYPE_FLOAT)))
+            if nch < self.channels:
+                self.error = "endpoint %r has %d channels, need %d (update the MPC USB input gadget)" % (
+                    ep["desc"], nch, self.channels)
+                return False
+            if rate != self.rate:
+                self.error = "endpoint %r runs at %d Hz, need %d" % (ep["desc"], rate, self.rate)
+                return False
+            hr = _com_call(client, 3, ctypes.c_long,
+                           [ctypes.c_int, ctypes.c_uint32, ctypes.c_longlong, ctypes.c_longlong,
+                            ctypes.c_void_p, ctypes.c_void_p], 0, 0, 0, 0, pfmt, None)
+            if hr != 0:
+                hr = _com_call(client, 3, ctypes.c_long,
+                               [ctypes.c_int, ctypes.c_uint32, ctypes.c_longlong, ctypes.c_longlong,
+                                ctypes.c_void_p, ctypes.c_void_p], 0, 0, 100000, 0, pfmt, None)
+            if hr != 0:
+                self.error = "IAudioClient.Initialize(render) failed 0x%08x" % (hr & 0xffffffff)
+                return False
+            bufsize = ctypes.c_uint32(0)
+            hr = _com_call(client, 4, ctypes.c_long, [ctypes.POINTER(ctypes.c_uint32)], ctypes.byref(bufsize))
+            if hr != 0 or bufsize.value < 32:
+                self.error = "GetBufferSize failed 0x%08x" % (hr & 0xffffffff)
+                return False
+            render = ctypes.c_void_p()
+            hr = _com_call(client, 14, ctypes.c_long, [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                           ctypes.byref(_guid(_IID_IAUDIO_RENDER)), ctypes.byref(render))
+            if hr != 0 or not render.value:
+                self.error = "GetService(IAudioRenderClient) failed 0x%08x" % (hr & 0xffffffff)
+                return False
+            hr = _com_call(client, 10, ctypes.c_long, [])       # Start
+            if hr != 0:
+                self.error = "IAudioClient.Start failed 0x%08x" % (hr & 0xffffffff)
+                return False
+            self._client, self._render = client, render
+            self._bufsize = int(bufsize.value)
+            self._nch, self._rate, self._is_float, self._bps = nch, rate, is_float, bps
+            self._block_align = self._nch * (bps // 8)
+            self._max_backlog_bytes = int(self.rate * self._frame_bytes * 0.15)
+            self.device = "%s (%s)" % (ep["name"], ep["desc"])
+            self.error = ""
+            self.running = True
+            return True
+        except Exception as e:
+            self.error = str(e)
+            return False
+
+    def close(self):
+        self.running = False
+        client, render = self._client, self._render
+        self._client = self._render = None
+        try:
+            if client:
+                _com_call(client, 11, ctypes.c_long, [])       # Stop
+        except Exception:
+            pass
+        for obj in (render, client):
+            try:
+                if obj:
+                    _com_call(obj, 2, ctypes.c_long, [])       # Release
+            except Exception:
+                pass
+        with self._lock:
+            self._pending.clear()
+
+    def _convert(self, data, frames):
+        """int16 interleaved (self.channels) -> endpoint mix format bytes."""
+        if self._is_float and self._bps == 32:
+            if _np is not None:
+                x = _np.frombuffer(data, dtype="<i2").astype(_np.float32)
+                x *= (1.0 / 32768.0)
+                if self._nch == self.channels:
+                    return x.reshape(frames, self._nch).tobytes()
+                out = _np.zeros((frames, self._nch), dtype=_np.float32)
+                out[:, :self.channels] = x.reshape(frames, self.channels)
+                return out.tobytes()
+            a = array.array("h")
+            a.frombytes(data)
+            vals = [v / 32768.0 for v in a]
+            if self._nch > self.channels:
+                rows = []
+                for i in range(frames):
+                    row = vals[i * self.channels:(i + 1) * self.channels]
+                    rows.extend(row + [0.0] * (self._nch - self.channels))
+                vals = rows
+            return array.array("f", vals).tobytes()
+        if self._bps == 16 and not self._is_float:
+            if self._nch == self.channels:
+                return bytes(data)
+            a = array.array("h")
+            a.frombytes(data)
+            out = array.array("h", bytes(frames * self._nch * 2))
+            for i in range(frames):
+                out[i * self._nch:i * self._nch + self.channels] = a[i * self.channels:(i + 1) * self.channels]
+            return out.tobytes()
+        return None
+
+    def write(self, pcm):
+        client, render = self._client, self._render
+        if not self.running or not client or not render or not pcm:
+            return bool(self.running)
+        try:
+            with self._lock:
+                self._pending.extend(pcm)
+                if len(self._pending) > self._max_backlog_bytes:
+                    # stalled: keep only the newest ~30 ms
+                    keep = int(self.rate * self._frame_bytes * 0.03)
+                    del self._pending[:len(self._pending) - keep]
+            # drain what the shared-mode endpoint has room for
+            for _ in range(8):
+                pad = wintypes.UINT(0)
+                hr = _com_call(client, 6, ctypes.c_long, [ctypes.POINTER(wintypes.UINT)], ctypes.byref(pad))
+                if hr != 0:
+                    return False
+                free = self._bufsize - int(pad.value)
+                with self._lock:
+                    have = len(self._pending) // self._frame_bytes
+                    if free <= 0 or have <= 0:
+                        break
+                    n = min(free, have, 2048)
+                    take = n * self._frame_bytes
+                    data = bytes(self._pending[:take])
+                    del self._pending[:take]
+                ptr = ctypes.c_void_p()
+                hr = _com_call(render, 3, ctypes.c_long, [wintypes.UINT, ctypes.POINTER(ctypes.c_void_p)],
+                               n, ctypes.byref(ptr))
+                if hr != 0 or not ptr.value:
+                    break
+                raw = self._convert(data, n)
+                if raw is None:
+                    break
+                nbytes = min(len(raw), n * self._block_align)
+                ctypes.memmove(ptr.value, raw, nbytes)
+                hr = _com_call(render, 4, ctypes.c_long, [wintypes.UINT, wintypes.DWORD], n, 0)
+                if hr != 0:
+                    break
+            return True
+        except Exception as e:
+            self.error = str(e)
+            return False
+
+
 class WaveOutSink:
     """Play stereo 44.1 kHz int16 PCM to a Windows waveOut device found by name hint.
 
@@ -1284,7 +1540,105 @@ class MpcInputSender:
         except Exception:
             pass
 
+    def _source_stereo(self, name, en, gain):
+        """One 128-frame stereo block (int16 bytes) for a source, applying its gain."""
+        src = {"device": self.device, "desktop": self.desktop, "file": self.file}[name]
+        data = None
+        if en.get(name):
+            try:
+                data = src.read(BLOCK_BYTES)
+            except Exception:
+                data = None
+        if data is None or len(data) != BLOCK_BYTES:
+            self.levels[name] = 0.0
+            return bytes(BLOCK_BYTES)
+        try:
+            g = float(gain.get(name, 1.0))
+            if g == 1.0:
+                vals = struct.unpack("<%dh" % (len(data) // 2), data)
+            else:
+                vals = [max(-32768, min(32767, int(v * g)))
+                        for v in struct.unpack("<%dh" % (len(data) // 2), data)]
+                data = struct.pack("<%dh" % len(vals), *vals)
+            mv = max(max(vals), -min(vals))
+            self.levels[name] = mv / 32768.0
+        except Exception:
+            self.levels[name] = 0.0
+        return data
+
+    @staticmethod
+    def _interleave6(parts):
+        """[device L/R][desktop L/R][file L/R] stereo blocks -> 6-ch interleaved block."""
+        nf = BLOCK_FRAMES
+        if _np is not None:
+            cols = [_np.frombuffer(p, dtype="<i2").reshape(nf, 2) for p in parts]
+            return _np.column_stack(cols).astype("<i2").tobytes()
+        arrs = []
+        for p in parts:
+            a = array.array("h")
+            a.frombytes(p)
+            arrs.append(a)
+        out = array.array("h", bytes(nf * 6 * 2))
+        for i in range(nf):
+            o = i * 6
+            for s_i, a in enumerate(arrs):
+                out[o + s_i * 2] = a[i * 2]
+                out[o + s_i * 2 + 1] = a[i * 2 + 1]
+        return out.tobytes()
+
     def _run_usb(self, stop):
+        """USB virtual inputs 3/4, 5/6, 7/8: 6-channel WASAPI render to the 32-ch USB gadget.
+
+        Channels: L34,R34 (Windows input device), L56,R56 (desktop loopback), L78,R78 (WAV file).
+        Falls back to the old 2-channel waveOut desktop->inputs 1/2 path for stock 2-ch gadgets.
+        """
+        dt = BLOCK_FRAMES / float(RATE)
+        nxt = time.monotonic()
+        sink = None
+        mmcss = mmcss_enter("Pro Audio")
+        while not stop.is_set():
+            if sink is None:
+                sink = WasapiRenderSink(self.usb_device, channels=6, rate=RATE)
+                if not sink.open():
+                    err = sink.error or "cannot open"
+                    sink = None
+                    if "channels" in err.lower():
+                        # legacy 2-channel gadget: only desktop loopback -> MPC inputs 1/2
+                        mmcss_leave(mmcss)
+                        return self._run_usb_legacy(stop)
+                    self.error = "USB audio: " + err
+                    stop.wait(1.0)
+                    continue
+                self.error = ""
+            with self._lock:
+                en = dict(self._enabled)
+                gain = dict(self._gain)
+            parts = [self._source_stereo(n, en, gain) for n in ("device", "desktop", "file")]
+            block6 = self._interleave6(parts)
+            if not sink.write(block6):
+                self.error = "USB audio: " + (sink.error or "write failed")
+                try:
+                    sink.close()
+                except Exception:
+                    pass
+                sink = None
+            else:
+                self.error = ""
+            self.sent += 1
+            nxt += dt
+            wait = nxt - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            elif wait < -0.05:
+                nxt = time.monotonic()
+        if sink is not None:
+            try:
+                sink.close()
+            except Exception:
+                pass
+        mmcss_leave(mmcss)
+
+    def _run_usb_legacy(self, stop):
         """USB audio path: desktop loopback -> waveOut "MPC USB Audio" (MPC inputs 1/2).
 
         No SSH stream is opened: the MPC USB Audio gadget's playback endpoint feeds the

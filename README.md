@@ -73,7 +73,11 @@ Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader 
   the wire format frame-interleaved `L34,R34,L56,R56,L78,R78` (set the MPC audio track's
   AUDIO IN to match: Input 5/6 for Desktop audio, Input 3/4 for the Windows device, Input
   7/8 for the WAV file), with
-  live level readouts and "Record what is sent". The source queues keep only the newest
+  live level readouts and "Record what is sent". In USB audio mode the same three
+  sources go over the 32-channel USB audio add-in's 6-channel `MPC USB Audio` playback
+  endpoint into MPC inputs 3/4, 5/6, 7/8 (no Wi-Fi/SSH stream needed; inputs 1/2 stay the
+  hardware capture; a standard 2-channel gadget still only sends desktop audio to inputs
+  1/2). The source queues keep only the newest
   40-90 ms (WASAPI: at most 4 packets, ~100 ms client buffer; waveIn: newest 2 buffers), so
   a stall can never leave a permanent seconds-long delay: measured desktop loopback -> MPC
   input (tap) lag is ~0.5 s with a click-pattern test (it was 2.6-5.4 s when the queues
@@ -150,9 +154,10 @@ Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader 
   two capture endpoints exist, `MPC USB Audio` + `MPC USB Audio 2`; the app merges them
   into all 32 engine output channels for the MPC Virtual ASIO ring and the Mixer's USB
   meters), and Settings > MPC inputs has
-  **Send Desktop audio over USB (MPC USB Audio → MPC inputs 1/2)** (`"input_usb_device":
-  "MPC USB Audio"`, no Wi-Fi/SSH audio; the Windows default output stays the normal
-  speakers). The bottom status bar shows
+  **Send MPC inputs over USB (MPC USB Audio → MPC inputs 3/4, 5/6, 7/8)**
+  (`"input_usb_device": "MPC USB Audio"`, no Wi-Fi/SSH audio; the Windows default output
+  stays the normal speakers; with a standard 2-channel gadget only desktop audio goes to
+  inputs 1/2). The bottom status bar shows
   `audio: playing`, `audio: no Link Audio peers`, or `audio: device error`.
   **Sound in OBS/browser:** the `/obs` page plays the same stream through Web Audio.
   On the MPC enable **MPC LINK AUDIO**; the app bundles the separate GPL
