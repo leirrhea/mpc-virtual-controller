@@ -267,8 +267,11 @@ toolbar button switches panels and runs the old panel's cleanup), and the header
   count, mix peak and loudest pair (`USB audio live (32 ch): mix -12.0 dBFS · loudest
   Out 1/2 -0.5 dBFS`); all 16 strips show their raw pair levels when the 32-channel USB
   gadget is present, and with the standard 2/4-channel MPC USB Audio only the Out 1/2 strip
-  and master strip show signal (`USB audio live (2 ch): ...`). Changes apply live when MPC audio
-  source plays the direct tap and MPC output pair = Mixer (all outputs); saved as `mixer` in
+  and master strip show signal (`USB audio live (2 ch): ...`). The mixer applies live to the
+  stereo playback of both the direct tap (when MPC audio source plays the direct tap and MPC
+  output pair = Mixer (all outputs)) and **USB audio** (the 16 USB output pairs are mixed with the
+  same faders/balance/M/S/master before desktop playback/OBS/recording; other pairs need the
+  32-channel USB gadget and the default Out 1/2 at 100% is unchanged). Saved as `mixer` in
   `config.json`. Default: Out 1/2 at 100%, everything else at 0. Soloed channels play alone
   (mute overrides solo on that channel); the stereo mix clips at full scale. The MPC Virtual
   ASIO ring still receives the raw 32 channels; Link Audio / Remote Screen are stereo links
@@ -305,7 +308,7 @@ toolbar button switches panels and runs the old panel's cleanup), and the header
 | Desktop audio into the MPC over Wi-Fi/SSH | Untick the USB option; tick **Input 5/6 — Desktop audio**; the MPC sees it on inputs 5/6 (select Input 5/6 as AUDIO IN). |
 | Cap the screen stream rate | Settings → Live screen → **Screen fps cap** = 12, press **Save**. |
 | Feed MPC Virtual ASIO (DAW) | Settings → MPC Virtual ASIO driver → **MPC Virtual ASIO feed**: *SSH/LAN engine tap (all 32 channels)* or *USB audio capture (MPC Out 1/2)*, or **Off**. |
-| Mix the 16 MPC output pairs (direct tap) | Toolbar → **Mixer** (faders, balance, mute/solo, master); Settings → Audio → MPC audio source = *MPC outputs (direct tap, SSH)* and MPC output pair = **Mixer (all outputs)**. |
+| Mix the 16 MPC output pairs | Toolbar → **Mixer** (faders, balance, mute/solo, master). Works in **USB audio** mode (32-channel USB gadget) and in direct-tap mode with MPC audio source = *MPC outputs (direct tap, SSH)* and MPC output pair = **Mixer (all outputs)**. |
 
 The status bar footer always shows the active rate/buffer/fps and the audio badge shows the
 live state, e.g. `audio: playing (USB → UMC ASIO Driver)`, `audio: playing`, `audio: off`,

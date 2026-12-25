@@ -448,7 +448,7 @@ class DesktopLoopbackSource:
         self._thread = None
         if st is not None:
             st.set()
-        if t is not None and t is not threading.current_thread():
+        if t is not None and t.ident is not None and t is not threading.current_thread():
             t.join(timeout=2.0)
         self.running = False
 
@@ -1305,7 +1305,10 @@ class MpcInputSender:
                 # WASAPI loopback can fail to start if the app launches while audio endpoints are
                 # changing (e.g. the MPC USB gadget re-enumerating); retry so the source recovers
                 # without restarting the app.
-                self.desktop.start()
+                try:
+                    self.desktop.start()
+                except Exception as e:
+                    self.error = "desktop audio: %s" % e
                 desk_retry = time.monotonic() + 2.0
             if sink is None:
                 sink = WaveOutSink(self.usb_device)

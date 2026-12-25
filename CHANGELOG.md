@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- **USB audio quality fixes (32-channel capture path):** the 32-channel USB capture was dropping
+  large parts of the stream when the MPC project was playing. Profile: `UsbCaptureBridge` converted
+  WASAPI float32 samples to int16 in a pure-Python per-sample loop (~43 % of a core for the two
+  16-channel endpoints) and the UI thread spent ~30-45 % of a core redrawing the live screen
+  (`canvas.tag_raise` on four tags every frame plus a fresh Lanczos-resized `PhotoImage` every
+  frame). The capture thread fell behind, Windows' USB capture demand slowed to ~35 kfr/s, the MPC
+  forwarder's engine ring overflowed and the tap truncated blocks, so the audio was full of gaps
+  (worse on channels with continuous content). Fixes: numpy-vectorised float32→int16 conversion in
+  `conv_packet` (fallback to the pure-Python path if numpy is missing), MMCSS "Pro Audio" on the
+  capture thread, the screen image item is raised only when created and its object/coords updated
+  only when they change, bilinear resize and one reused `PhotoImage` (`paste`) per frame. App CPU
+  while playing dropped from ~60-75 % to ~20 %, and the USB endpoints run at the full 44.1 kfr/s.
+  `mvc_inputs.DesktopLoopbackSource.stop` also guards against joining a thread that never started
+  (rare crash in the USB desktop sender's loopback retry).
+- **Mixer now applies to USB audio playback too:** `UsbCaptureBridge` builds the stereo stream for
+  the desktop player / OBS / recorder with `OutputMixer` + `mix_tap_outputs` over the 16 USB output
+  pairs, exactly like the direct tap. The default state (Out 1/2 at 100 %, others 0) still passes
+  Out 1/2 unchanged; moving faders, balance, M/S or Master in the **Mixer** window now changes what
+  is heard in USB mode as well (Out 3/4..31/32 need the 32-channel USB gadget). Raw 32 channels to
+  the MPC Virtual ASIO ring and the pre-fader signal bars are unchanged.
+- **MPC USB add-in forwarder fixes (prototype add-in):** the forwarder thread was SCHED_OTHER on the
+  same CPU 0 as the MPC app; during project playback the MPC audio thread saturates CPU 0, starving
+  the forwarder so the gadget ALSA buffer underran (to-computer fell to ~35 kfr/s and the engine
+  tap ring dropped ~20 % of the frames). It now moves itself to a free online CPU (CPU 2/3 on the
+  MPC One+) with SCHED_FIFO priority 1, pulls from the engine ring on the primary card's demand
+  only (the old `max(avail1, avail2)` piled frames into the pending queues and truncated them),
+  includes pending frames in the drift fill (the pitch control no longer sits at its clamp) and its
+  `test_tone` sends the same 1 kHz frames to both UAC2 functions. `max_ppm` raised to 3000.
 - **In-app panels and custom window chrome:** the app now uses one frameless window with its own
   title bar drawn in-app (app name, link dot, minimise / maximise-restore / close buttons,
   drag the title bar to move, double-click to maximise, resize grips on every edge/corner;

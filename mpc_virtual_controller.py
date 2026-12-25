@@ -56,6 +56,11 @@ try:                         # MPC screen sharing (Remote Screen) and MP4 record
 except Exception:
     rscreen = recorder = None
 
+try:
+    import numpy as _np          # fast WASAPI float32 -> int16 conversion
+except Exception:
+    _np = None
+
 try:                         # virtual MPC inputs (computer -> MPC input 3/4, 5/6, 7/8)
     import mvc_inputs
 except Exception:
@@ -3031,6 +3036,7 @@ class UsbCaptureBridge:
         self.meter_peak = 0.0
         self.meter_peaks = [0.0] * MIXER_PAIRS
         self.meter_time = 0.0
+        self.mixer = None           # OutputMixer: stereo playback mix of the 16 USB output pairs
 
     def meters(self):
         """(per_pair_peaks[16], mix_peak, live) for the Mixer window when USB audio plays."""
@@ -3235,6 +3241,20 @@ class UsbCaptureBridge:
             nch = c["nch"]
             bps_b = c["bps"] // 8
             try:
+                if _np is not None:
+                    # Vectorised conversion (the pure-Python per-sample loop took ~43% of a core
+                    # for two 16-channel endpoints and starved this thread -> USB capture throttled).
+                    if c["is_float"] and bps_b == 4:
+                        a = _np.frombuffer(raw, dtype="<f4")
+                        h = _np.nan_to_num(a, nan=0.0, posinf=1.0, neginf=-1.0)
+                        h = _np.clip(h, -1.0, 1.0) * 32767.0
+                        c["pend"].frombytes(h.astype("<i2").tobytes())
+                    elif bps_b == 2:
+                        c["pend"].frombytes(raw)
+                    elif bps_b == 4:
+                        a = _np.frombuffer(raw, dtype="<i4")
+                        c["pend"].frombytes((a >> 16).astype("<i2").tobytes())
+                    return
                 if c["is_float"] and bps_b == 4:
                     a = array.array("f")
                     a.frombytes(raw)
@@ -3284,6 +3304,12 @@ class UsbCaptureBridge:
             n_ev = len(ev_list)
             handles = (wintypes.HANDLE * max(1, n_ev))(*ev_list) if n_ev else None
             idle_ms = 0
+            mmcss = None
+            try:
+                if mvc_inputs is not None and hasattr(mvc_inputs, "mmcss_enter"):
+                    mmcss = mvc_inputs.mmcss_enter("Pro Audio")
+            except Exception:
+                mmcss = None
             try:
                 while not self._stop.is_set():
                     got = 0
@@ -3366,6 +3392,18 @@ class UsbCaptureBridge:
                             for ch in range(16):
                                 out[16 + ch::32] = p1[ch::16]
                         self.peak = max(max(blk), -min(blk)) / 32768.0
+                        # The stereo playback stream (DesktopAudioPlayer / OBS / recorder) is the
+                        # OutputMixer mix of the 16 USB output pairs, same as the direct tap: the
+                        # default state (Out 1/2 at 100%, others 0) passes Out 1/2 unchanged; move
+                        # faders / mute / solo / master in the Mixer window to change what plays.
+                        mix = self.mixer
+                        if mix is not None:
+                            try:
+                                gains = mix.gains()
+                                if not (len(gains) == 1 and gains[0] == (0, 32768, 32768)):
+                                    blk = mix_tap_outputs(out, 32, 128, gains)
+                            except Exception:
+                                pass
                         if self.metering:
                             peaks = [0.0] * MIXER_PAIRS
                             for k in range(MIXER_PAIRS):
@@ -3399,6 +3437,11 @@ class UsbCaptureBridge:
                     if not n_ev:
                         time.sleep(0.002 if got else 0.004)
             finally:
+                try:
+                    if mmcss is not None and mvc_inputs is not None:
+                        mvc_inputs.mmcss_leave(mmcss)
+                except Exception:
+                    pass
                 for c in clients:
                     try:
                         mi_._com_call(c["client"], 11, ctypes.c_long, [])   # Stop
@@ -5269,6 +5312,8 @@ class App:
                                      pair=str(_cfg.get("tap_pair", "all") or "all"),
                                      mixer=self.mixer)
         self.usb_audio = UsbCaptureBridge() if os.name == "nt" else None
+        if self.usb_audio is not None:
+            self.usb_audio.mixer = self.mixer
         self.audio_source_pref = str(_cfg.get("audio_source", "auto") or "auto")
         self.tap_pair = str(_cfg.get("tap_pair", "all") or "all")
         # MPC Virtual ASIO feed (exclusive): USB capture publishing wins when both keys are
@@ -9140,20 +9185,32 @@ class App:
         if not self._scale or self._screen_photo is None:
             return
         sx, sy = self._px(self.screen_rect[0], self.screen_rect[1])
+        created = False
         if self._screen_item is None:
             self._screen_item = self.canvas.create_image(sx, sy, anchor="nw", image=self._screen_photo,
                                                          tags=("screen",))
+            created = True
         else:
-            self.canvas.itemconfigure(self._screen_item, image=self._screen_photo)
-            self.canvas.coords(self._screen_item, sx, sy)
-        # keep screen above panel background but below dynamic outlines and click trail
-        try:
-            self.canvas.tag_raise("screen")
-            self.canvas.tag_raise("trail")
-            self.canvas.tag_raise("qlink_panel")
-            self.canvas.tag_raise("screen_notice")
-        except Exception:
-            pass
+            if getattr(self, "_screen_item_image", None) is not self._screen_photo:
+                self.canvas.itemconfigure(self._screen_item, image=self._screen_photo)
+                self._screen_item_image = self._screen_photo
+            if getattr(self, "_screen_item_pos", None) != (sx, sy):
+                self.canvas.coords(self._screen_item, sx, sy)
+                self._screen_item_pos = (sx, sy)
+        if created:
+            self._screen_item_image = self._screen_photo
+            self._screen_item_pos = (sx, sy)
+            # Only raise when the item is first created: raising the layers every frame made Tk
+            # redraw the whole canvas and cost ~20% of a core while the screen stream was live.
+            try:
+                self.canvas.tag_raise("screen")
+                self.canvas.tag_raise("trail")
+                self.canvas.tag_raise("qlink_panel")
+                self.canvas.tag_raise("screen_notice")
+            except Exception:
+                pass
+
+    _SCREEN_RESAMPLE = None
 
     def _update_screen_photo(self):
         if not HAVE_PIL or not self._scale:
@@ -9163,8 +9220,23 @@ class App:
         w = max(1, int(round(self.screen_rect[2] * self._scale)))
         h = max(1, int(round(self.screen_rect[3] * self._scale)))
         im = self._last_frame_pil
-        small = im.resize((w, h), _LANCZOS) if im.size != (w, h) else im
-        self._screen_photo = ImageTk.PhotoImage(small)
+        if self._SCREEN_RESAMPLE is None:
+            try:
+                self.__class__._SCREEN_RESAMPLE = getattr(Image, "Resampling", Image).BILINEAR
+            except Exception:
+                self.__class__._SCREEN_RESAMPLE = 2
+        small = im.resize((w, h), self._SCREEN_RESAMPLE) if im.size != (w, h) else im
+        ph = getattr(self, "_screen_photo", None)
+        if ph is not None and getattr(self, "_screen_photo_size", None) == (w, h):
+            # Reuse the existing Tk photo: paste() updates it in place instead of creating and
+            # destroying a PhotoImage every screen frame.
+            try:
+                ph.paste(small)
+            except Exception:
+                ph = None
+        if ph is None or getattr(self, "_screen_photo_size", None) != (w, h):
+            self._screen_photo = ImageTk.PhotoImage(small)
+            self._screen_photo_size = (w, h)
         self._update_screen_item()
 
     def _update_big_screen(self, im):
