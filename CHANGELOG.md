@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **USB capture watchdog (automatic recovery):** the MPC→PC USB Audio capture stream could
+  wedge on the Windows side (the app stayed on `audio: waiting for USB capture` and the
+  endpoints delivered no frames, e.g. after the 03:11 UTC stall until the USB device was
+  reattached). `UsbCaptureBridge` now runs a watchdog: if no capture block arrives for 3 s
+  while an MPC USB Audio capture endpoint is present, it abandons/restarts the WASAPI capture
+  clients (generation-safe: an old thread stuck inside a COM call can no longer clobber the
+  new stream's state, and WASAPI interfaces are released); if frames still do not flow 4 s
+  later, it rebinds the MPC's USB audio gadget over SSH (`/sys/kernel/config/usb_gadget/
+  mpcusbaudio` UDC unbind/rebind), which makes Windows re-enumerate the device and the
+  add-in restart its ALSA session automatically. Resets are rate-limited (90 s cooldown, max
+  2 per stall), then a 180 s backoff reports a reattach hint; missing endpoints (MPC reboot
+  or unplugged USB) are never reset. The status bar shows the recovery step (`audio:
+  reopening USB capture → …`, `audio: resetting MPC USB audio → …`, `audio: waiting
+  for the MPC USB device → …`) and `audio` status exposes `recovery`. 9 new watchdog
+  tests (176 total).
 - **MPC inputs over USB (32-channel add-in):** the three PC→MPC sources (Windows input
   device, desktop loopback, looping WAV) now travel over USB instead of the Wi-Fi/SSH stream.
   The 32-channel USB audio add-in's primary UAC2 playback endpoint is now 6 channels

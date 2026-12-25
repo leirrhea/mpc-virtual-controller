@@ -359,7 +359,15 @@ Notes:
 - `screen_fps: 12` cuts MPC CPU load (screen PNG capture/encode is the heaviest MPC task).
 - If Windows does not show **MPC USB Audio** after an MPC reboot, reconnect/re-add the USB
   device; the app retries opening the endpoints automatically and reopens them when the
-  capture stream stalls (MPC restart, USB re-enumeration). With the 32-channel add-in,
+  capture stream stalls (MPC restart, USB re-enumeration). A watchdog also recovers a wedged
+  Windows USB capture stream: after 3 s without capture blocks it reopens the capture
+  streams, and if frames still do not flow after 4 s it rebinds the MPC's USB audio gadget
+  over SSH (same effect as unplugging/replugging the device). Windows may take up to a
+  minute to re-enumerate the device; the status bar shows the recovery step
+  (`audio: reopening USB capture`, `audio: resetting MPC USB audio`, `audio: waiting for
+  the MPC USB device`). After 2 resets it backs off for 3 minutes and suggests reattaching
+  the MPC USB device. Missing endpoints (MPC reboot, USB unplugged) are not reset. With the
+  32-channel add-in,
   Windows must enumerate both `MPC USB Audio` and `MPC USB Audio 2`; the add-in uses a
   distinct USB serial (`usb32p3`) so Windows does not reuse stale endpoint formats; the
   primary playback endpoint is 6-channel for the USB MPC inputs (inputs 3/4, 5/6, 7/8).
@@ -408,7 +416,11 @@ Notes:
   false). Tick it in Settings → Audio.
 - **`audio: waiting for USB capture` / `audio: USB capture unavailable`** — the MPC USB Audio
   capture device is missing in Windows. Reconnect/re-add the MPC USB Audio device (after an
-  MPC reboot Windows may need it re-added); the app retries every second.
+  MPC reboot Windows may need it re-added); the app retries every second. If the device is
+  present but the capture stream stalls, the watchdog recovers it automatically: it first
+  reopens the capture streams, then rebinds the MPC's USB audio gadget over SSH (status
+  shows `audio: reopening USB capture` / `audio: resetting MPC USB audio`). If the device
+  does not come back within ~1 minute, reattach the MPC USB audio device.
 - **`audio: no Link Audio peers`** — MPC LINK AUDIO is not running or LAN multicast is blocked;
   allow `linkaudio-rx` through Windows Firewall on Private networks, or use the direct tap /
   USB audio.

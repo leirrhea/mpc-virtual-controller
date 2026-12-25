@@ -157,8 +157,11 @@ Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader 
   **Send MPC inputs over USB (MPC USB Audio → MPC inputs 3/4, 5/6, 7/8)**
   (`"input_usb_device": "MPC USB Audio"`, no Wi-Fi/SSH audio; the Windows default output
   stays the normal speakers; with a standard 2-channel gadget only desktop audio goes to
-  inputs 1/2). The bottom status bar shows
-  `audio: playing`, `audio: no Link Audio peers`, or `audio: device error`.
+  inputs 1/2). A USB capture watchdog recovers stalls automatically: if capture frames stop
+  for >3 s it reopens the WASAPI capture streams, and if they still do not flow it rebinds
+  the MPC's USB audio gadget over SSH (Windows re-enumerates the device; the status bar
+  shows `audio: reopening USB capture` / `audio: resetting MPC USB audio`). The bottom
+  status bar shows `audio: playing`, `audio: no Link Audio peers`, or `audio: device error`.
   **Sound in OBS/browser:** the `/obs` page plays the same stream through Web Audio.
   On the MPC enable **MPC LINK AUDIO**; the app bundles the separate GPL
   `linkaudio-rx` receiver and auto-selects the `MPC Main` channel. For OBS tick
@@ -356,7 +359,7 @@ bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the butt
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
 button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode, screen-cap Diagnostics warning, live screen-loop mode switching/reconnect, Link Audio relay auto-reconnect, waveOut/ASIO device selection, expander button state/visibility and Fast-screen toolbar visibility, audio backlog trimming, Live III/Force
-device layouts/profiles/light maps, direct-mode connection liveness, Remote Screen screen sharing/audio and MP4 recording, the on-screen stream status notices, the audio/video sync delay, the Force data-wheel touch mapping, and the virtual Q-Link panel + A/B crossfader card / on-screen widget detection/mapping/CC bridge, double-click reset, crossfader screen read-back, the saved Remote Screen source preference, the restart-relaunch helper, the Big screen right-click close, and the side-panel Q-Link twist hit-test/CC send/per-slot state updates, the USB audio source / MPC inputs USB / screen fps cap / Virtual ASIO feed settings, the USB capture bridge / tap feed toggles, the in-app file-browser helpers and the no-native-dialogs guard. 167 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+device layouts/profiles/light maps, direct-mode connection liveness, Remote Screen screen sharing/audio and MP4 recording, the on-screen stream status notices, the audio/video sync delay, the Force data-wheel touch mapping, and the virtual Q-Link panel + A/B crossfader card / on-screen widget detection/mapping/CC bridge, double-click reset, crossfader screen read-back, the saved Remote Screen source preference, the restart-relaunch helper, the Big screen right-click close, and the side-panel Q-Link twist hit-test/CC send/per-slot state updates, the USB audio source / MPC inputs USB / screen fps cap / Virtual ASIO feed settings, the USB capture bridge / tap feed toggles, the in-app file-browser helpers, the no-native-dialogs guard and the USB capture watchdog (stall detection, capture reopen, MPC USB gadget reset, cooldown/backoff). 176 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).

@@ -3048,6 +3048,15 @@ class UsbCaptureBridge:
     gadget carries out1,out2,in1,in2: only its first two channels are used).
     """
 
+    # USB capture watchdog: reopen the WASAPI streams after a stall, then (if the Windows
+    # capture endpoint is still dead but present) rebind the MPC's USB gadget over SSH.
+    WATCH_STALL = 3.0
+    WATCH_RESTART_WAIT = 4.0
+    WATCH_RESET_COOLDOWN = 90.0
+    WATCH_RESET_GRACE = 8.0
+    WATCH_MAX_RESETS = 2
+    WATCH_BACKOFF = 180.0
+
     def __init__(self):
         self.running = False
         self.error = ""
@@ -3067,6 +3076,18 @@ class UsbCaptureBridge:
         self.meter_peaks = [0.0] * MIXER_PAIRS
         self.meter_time = 0.0
         self.mixer = None           # OutputMixer: stereo playback mix of the 16 USB output pairs
+        self.gadget_reset = None    # callable: rebind the MPC USB gadget (SSH), set by the App
+        self.recovery = ""          # status text while the capture watchdog is recovering
+        self.last_block_time = 0.0
+        self._started_at = 0.0
+        self._life_lock = threading.Lock()
+        self._watch_stop = threading.Event()
+        self._watch_thread = None
+        self._rec_state = "idle"
+        self._rec_t0 = 0.0
+        self._last_restart = 0.0
+        self._last_gadget_reset = 0.0
+        self._gadget_resets = 0
 
     def meters(self):
         """(per_pair_peaks[16], mix_peak, live) for the Mixer window when USB audio plays."""
@@ -3120,18 +3141,153 @@ class UsbCaptureBridge:
         return False
 
     def start(self):
-        if self._thread is not None and self._thread.is_alive():
+        with self._life_lock:
+            if self._thread is not None and self._thread.is_alive():
+                self._ensure_watchdog_locked()
+                return
+            self._stop = threading.Event()
+            self._started_at = time.monotonic()
+            self._thread = threading.Thread(target=self._run, args=(self._stop,), daemon=True)
+            self._thread.start()
+            self._ensure_watchdog_locked()
+
+    def _ensure_watchdog_locked(self):
+        if self._watch_thread is not None and self._watch_thread.is_alive():
             return
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
+        self._watch_stop = threading.Event()
+        self._watch_thread = threading.Thread(target=self._watchdog_loop,
+                                              args=(self._watch_stop,), daemon=True)
+        self._watch_thread.start()
 
     def stop(self):
+        self._watch_stop.set()
         self._stop.set()
         t, self._thread = self._thread, None
         if t is not None and t is not threading.current_thread():
             t.join(timeout=1.5)
+        w, self._watch_thread = self._watch_thread, None
+        if w is not None and w is not threading.current_thread():
+            w.join(timeout=1.5)
         self.running = False
+        self.recovery = ""
+        self._rec_state = "idle"
+
+    def _restart_capture(self):
+        """Abandon the current capture thread (it may be stuck in a WASAPI COM call) and
+        start a fresh one. The old thread exits when its call returns (its stop event is set)."""
+        with self._life_lock:
+            old_stop, old_thread = self._stop, self._thread
+            old_stop.set()
+            if old_thread is not None and old_thread is not threading.current_thread():
+                old_thread.join(timeout=1.0)
+            self._stop = threading.Event()
+            if self.blocks == 0:
+                self._started_at = time.monotonic()
+            self.running = False
+            self._thread = threading.Thread(target=self._run, args=(self._stop,), daemon=True)
+            self._thread.start()
+
+    def _watchdog_expected(self):
+        if self.share:
+            return True
+        with self._lock:
+            return bool(self._subs)
+
+    def _watchdog_loop(self, stop):
+        while not stop.is_set():
+            stop.wait(1.0)
+            if stop.is_set():
+                break
+            try:
+                self._watchdog_tick(time.monotonic())
+            except Exception:
+                pass
+
+    def _watchdog_tick(self, now):
+        """One USB capture watchdog step; returns the action name (exposed for tests).
+
+        When WASAPI capture frames stop while an MPC USB Audio capture endpoint is present:
+        1) restart the capture streams in-process;
+        2) if they are still dead, rebind the MPC's USB audio gadget over SSH (same effect as
+           unplugging/replugging the MPC USB audio device), then let the retry loop reopen.
+        Missing endpoints (MPC reboot, USB detached) are not reset; the capture loop retries.
+        """
+        if not self._watchdog_expected():
+            self._rec_state = "idle"
+            self.recovery = ""
+            return ""
+        last = self.last_block_time or self._started_at or now
+        if now - last <= self.WATCH_STALL:
+            # frames are flowing (or still within the startup grace)
+            if self.blocks > 0 and (self._rec_state != "idle" or self.recovery):
+                self._rec_state = "idle"
+                self.recovery = ""
+                self._gadget_resets = 0
+                if self.error and "capture" in self.error.lower():
+                    self.error = ""
+            return ""
+        # stalled: no capture block for more than WATCH_STALL seconds
+        if self._rec_state == "idle":
+            if not self._find_endpoints():
+                self.recovery = "waiting for the MPC USB device"
+                return ""
+            self._rec_state = "restart_wait"
+            self._rec_t0 = now
+            self._last_restart = now
+            self.recovery = "reopening USB capture"
+            self._restart_capture()
+            return "restart"
+        if self._rec_state == "restart_wait":
+            if now - self._rec_t0 < self.WATCH_RESTART_WAIT:
+                return ""
+            if not self._find_endpoints():
+                self._rec_state = "reset_wait"
+                self._rec_t0 = now
+                self.recovery = "waiting for the MPC USB device"
+                return ""
+            can_reset = (callable(self.gadget_reset)
+                         and self._gadget_resets < self.WATCH_MAX_RESETS
+                         and now - self._last_gadget_reset >= self.WATCH_RESET_COOLDOWN)
+            if can_reset:
+                self._gadget_resets += 1
+                self._last_gadget_reset = now
+                self._rec_state = "reset_wait"
+                self._rec_t0 = now
+                self.recovery = "resetting MPC USB audio"
+                try:
+                    self.gadget_reset()
+                except Exception as e:
+                    self.recovery = "USB audio reset failed: %s" % e
+                return "gadget_reset"
+            self._rec_state = "backoff"
+            self._rec_t0 = now
+            if self._gadget_resets >= self.WATCH_MAX_RESETS:
+                self.recovery = "USB capture stalled - reattach the MPC USB device"
+                self.error = "MPC USB Audio capture stalled"
+            else:
+                self.recovery = "USB capture stalled"
+            return "backoff"
+        if self._rec_state == "reset_wait":
+            # Give the USB device time to re-enumerate and the capture streams to restart.
+            if now - self._rec_t0 < self.WATCH_RESET_GRACE:
+                return ""
+            if not self._find_endpoints():
+                self.recovery = "waiting for the MPC USB device"
+                if now - self._rec_t0 >= self.WATCH_RESET_COOLDOWN:
+                    self._rec_state = "idle"
+                return ""
+            self._restart_capture()
+            self._rec_state = "restart_wait"
+            self._rec_t0 = now
+            self.recovery = "reopening USB capture"
+            return "restart"
+        if self._rec_state == "backoff":
+            if now - self._rec_t0 >= self.WATCH_BACKOFF:
+                self._rec_state = "idle"
+                self._gadget_resets = 0
+                self.recovery = ""
+            return ""
+        return ""
 
     def status(self):
         return {"running": self.running, "error": self.error, "blocks": self.blocks,
@@ -3139,7 +3295,8 @@ class UsbCaptureBridge:
                 "device": self.device, "via": "usb",
                 "source": "MPC USB Audio capture (MPC outputs over USB)",
                 "nch": 2, "peers": 1 if self.running else 0,
-                "remote_error": self.error}
+                "remote_error": self.error,
+                "recovery": self.recovery}
 
     @staticmethod
     def _find_endpoints():
@@ -3180,19 +3337,23 @@ class UsbCaptureBridge:
             out.append(sec[0])
         return out
 
-    def _run(self):
-        while not self._stop.is_set():
+    def _run(self, stop):
+        while not stop.is_set():
             try:
-                if self._capture_loop():
+                if self._capture_loop(stop):
                     break
             except Exception as e:
-                self.error = str(e)
-            if not self._stop.is_set():
-                self._stop.wait(1.0)
-        self.running = False
+                if not stop.is_set():
+                    self.error = str(e)
+            if not stop.is_set():
+                stop.wait(1.0)
+        if self._stop is stop:
+            self.running = False
 
-    def _capture_loop(self):
+    def _capture_loop(self, stop=None):
         """Returns True when stopped normally (or device missing is a retry: returns False)."""
+        if stop is None:
+            stop = self._stop
         eps = self._find_endpoints()
         if not eps:
             self.error = "MPC USB Audio capture endpoint not found"
@@ -3267,6 +3428,25 @@ class UsbCaptureBridge:
                     "use_events": use_events, "nch": int(nch), "rate": int(rate),
                     "bps": int(bps), "is_float": is_float, "pend": array.array("h")}
 
+        def close_clients(cl):
+            for c in cl:
+                try:
+                    mi_._com_call(c["client"], 11, ctypes.c_long, [])   # Stop
+                except Exception:
+                    pass
+                if c.get("ev"):
+                    try:
+                        k32.CloseHandle(c["ev"])
+                    except Exception:
+                        pass
+                for key in ("cap", "client", "dev"):
+                    obj = c.get(key)
+                    if obj:
+                        try:
+                            mi_._com_call(obj, 2, ctypes.c_long, [])        # Release
+                        except Exception:
+                            pass
+
         def conv_packet(c, raw):
             nch = c["nch"]
             bps_b = c["bps"] // 8
@@ -3320,6 +3500,8 @@ class UsbCaptureBridge:
                     self.error = str(e)     # second function unavailable: carry on with primary
             if not clients:
                 raise RuntimeError(self.error or "no capture endpoint")
+            if stop.is_set() or self._stop is not stop:
+                return True
             prim = clients[0]
             sec = clients[1] if len(clients) > 1 else None
             pn0, sn0 = prim["nch"], (sec["nch"] if sec else 0)
@@ -3341,7 +3523,9 @@ class UsbCaptureBridge:
             except Exception:
                 mmcss = None
             try:
-                while not self._stop.is_set():
+                while not stop.is_set():
+                    if self._stop is not stop:
+                        break
                     got = 0
                     if n_ev:
                         k32.WaitForMultipleObjects(n_ev, handles, False, 20)
@@ -3449,7 +3633,9 @@ class UsbCaptureBridge:
                                 self.publisher.publish(32, 128, prim["rate"], out.tobytes())
                             except Exception as e:
                                 self.error = str(e)
-                        self.blocks += 1
+                        if self._stop is stop:
+                            self.last_block_time = time.monotonic()
+                            self.blocks += 1
                         with self._lock:
                             subs = list(self._subs)
                         if subs:
@@ -3472,28 +3658,8 @@ class UsbCaptureBridge:
                         mvc_inputs.mmcss_leave(mmcss)
                 except Exception:
                     pass
-                for c in clients:
-                    try:
-                        mi_._com_call(c["client"], 11, ctypes.c_long, [])   # Stop
-                    except Exception:
-                        pass
-                    if c.get("ev"):
-                        try:
-                            k32.CloseHandle(c["ev"])
-                        except Exception:
-                            pass
-        except Exception:
-            for c in clients:
-                try:
-                    mi_._com_call(c["client"], 11, ctypes.c_long, [])
-                except Exception:
-                    pass
-                if c.get("ev"):
-                    try:
-                        k32.CloseHandle(c["ev"])
-                    except Exception:
-                        pass
-            raise
+        finally:
+            close_clients(clients)
         return True
 
 
@@ -5344,6 +5510,7 @@ class App:
         self.usb_audio = UsbCaptureBridge() if os.name == "nt" else None
         if self.usb_audio is not None:
             self.usb_audio.mixer = self.mixer
+            self.usb_audio.gadget_reset = self._reset_mpc_usb_gadget
         self.audio_source_pref = str(_cfg.get("audio_source", "auto") or "auto")
         self.tap_pair = str(_cfg.get("tap_pair", "all") or "all")
         # MPC Virtual ASIO feed (exclusive): USB capture publishing wins when both keys are
@@ -5641,6 +5808,21 @@ class App:
         save_config(c)
         self._apply_asio_feed_runtime(mode == "tap", mode == "usb")
         self.set_status("MPC Virtual ASIO feed: %s" % ASIO_FEED_LABELS[mode])
+
+    def _reset_mpc_usb_gadget(self):
+        """Rebind the MPC's USB audio gadget (recovery for a wedged Windows USB capture
+        stream). Unbinding/rebinding the UDC makes Windows re-enumerate the device; the
+        add-in detects the recreated gadget and restarts its ALSA session automatically."""
+        if not getattr(self.conn, "host", ""):
+            raise RuntimeError("MPC connection not available")
+        cmd = ("G=/sys/kernel/config/usb_gadget/mpcusbaudio; "
+               "if [ -d \"$G\" ]; then U=$(cat \"$G/UDC\" 2>/dev/null); "
+               "if [ -n \"$U\" ]; then echo '' > \"$G/UDC\" && sleep 1 && echo \"$U\" > \"$G/UDC\" && echo reset:$U; "
+               "else echo no-udc; exit 3; fi; else echo no-gadget; exit 3; fi")
+        out = self.conn.ssh_run(cmd, timeout=15.0)
+        if "reset:" not in (out or ""):
+            raise RuntimeError((out or "no output").strip()[:160])
+        return out.strip()
 
     def _addin_watchdog_loop(self):
         """Recover the add-in / SSH tunnel when the MPC restarts or its preload changes
@@ -12631,8 +12813,11 @@ class App:
             out = audio_device_label(getattr(self, "audio_device", "") or "")
             if out.startswith("ASIO ") and "ASIO" in out[5:]:
                 out = out[5:]                    # "UMC ASIO Driver", not "ASIO UMC ASIO Driver"
+            recov = rs.get("recovery") or ""
             if st.get("playing"):
                 return "audio: playing (USB → %s)" % out, GREEN
+            if recov:
+                return "audio: %s → %s" % (recov, out), ACCENT
             if rs.get("error"):
                 return "audio: USB capture unavailable", ACCENT
             return "audio: waiting for USB capture → %s" % out, ACCENT
