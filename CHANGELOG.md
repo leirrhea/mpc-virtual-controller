@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- **In-app panels and custom window chrome:** the app now uses one frameless window with its own
+  title bar drawn in-app (app name, link dot, minimise / maximise-restore / close buttons,
+  drag the title bar to move, double-click to maximise, resize grips on every edge/corner;
+  `WS_EX_APPWINDOW` keeps the taskbar button). The native OS title bar is gone. Settings,
+  Mixer, Big screen, All buttons, Q-Link modes, Macros, Favorites, OBS output, Diagnostics and
+  the new Record panel open **inside the main window**: they cover the content area below the
+  toolbar (the toolbar stays visible), one panel at a time, with a header showing a `← Back`
+  button (return to the main screen) and the panel title; Esc also goes back. Switching to
+  another toolbar panel runs the previous panel's cleanup (Mixer metering, Macros recording).
+  Big screen now fits its 16:10 aspect inside the panel instead of opening a 1280x800 OS
+  window; right-clicking the remote screen still opens it and right-click still closes it.
+- **In-app dialogs (no native OS dialogs):** confirmations and errors (reload add-in, restart,
+  delete macro, upload profile, OBS server error, Settings validation), the macro step editor,
+  the trail-colour picker (palette + hex field) and the file/folder pickers (WAV file Browse,
+  "Record what is sent" save dialog, recording folder) are drawn inside the app in the same
+  dark card style. The file picker has Places (Home/Desktop/Documents/Downloads/Videos and
+  drives), an editable path bar, Up/Home/Go, folder/file list, WAV filter checkbox, filename
+  entry and Open/Save/Select folder buttons. The startup dialogs (first-run MPC chooser,
+  add-in reload prompt/loading note, Remote Screen password prompt, connect error, remember
+  password) are frameless app-styled cards. `messagebox`, `filedialog`, `colorchooser` and
+  `simpledialog` are no longer used.
+- **Record panel:** the toolbar Record button now opens an in-app **Record** panel instead of
+  starting silently: recording status with elapsed time, output folder with **Change…** (in-app
+  folder picker, saved as `record_dir`), **Start recording** / **Stop & save**, and the output
+  path. Recording continues if the panel is closed; closing the app while recording still
+  finishes and saves the file.
 - **32-channel USB capture (dual-function MPC USB Audio add-in):** `UsbCaptureBridge` now opens
   both capture endpoints of the 32-channel USB gadget (`MPC USB Audio` = engine Out 1/2..15/16
   and `MPC USB Audio 2` = Out 17/18..31/32, 16 ch each) and merges them into 32 interleaved

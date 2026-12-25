@@ -15,6 +15,7 @@ import argparse
 import base64
 import collections
 import ctypes
+import fnmatch
 from ctypes import wintypes
 import datetime
 import hashlib
@@ -39,7 +40,7 @@ import urllib.parse
 import urllib.request
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
-from tkinter import colorchooser, filedialog, font as tkfont, messagebox
+from tkinter import font as tkfont
 
 try:
     from PIL import Image, ImageDraw, ImageFont, ImageTk
@@ -316,6 +317,64 @@ COLORBLIND_TRAIL_COLORS = {
 }
 
 
+def _file_places():
+    """Quick places for the in-app file dialog: common folders then drive roots."""
+    home = os.path.expanduser("~")
+    out = []
+    for label, path in (("Home", home),
+                        ("Desktop", os.path.join(home, "Desktop")),
+                        ("Documents", os.path.join(home, "Documents")),
+                        ("Downloads", os.path.join(home, "Downloads")),
+                        ("Videos", os.path.join(home, "Videos"))):
+        if os.path.isdir(path):
+            out.append((label, path))
+    for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        root = letter + ":\\"
+        if os.path.exists(root):
+            out.append((root, root))
+    return out
+
+
+def _file_glob_patterns(filetypes):
+    """Lower-case glob patterns from tkinter-style filetypes (ignoring *.* / *)."""
+    pats = []
+    for entry in (filetypes or []):
+        try:
+            _label, pattern = entry[0], entry[1]
+        except Exception:
+            continue
+        for part in str(pattern).replace(";", " ").split():
+            part = part.lower()
+            if part and part not in ("*.*", "*"):
+                pats.append(part)
+    return pats
+
+
+def _file_list(directory, patterns=None, include_files=True):
+    """(dirs, files, error) for a directory; dirs first; sorted case-insensitively."""
+    dirs, files = [], []
+    try:
+        names = os.listdir(directory)
+    except Exception as e:
+        return [], [], str(e)
+    want_all = not patterns
+    for name in names:
+        if name.startswith("."):
+            continue
+        full = os.path.join(directory, name)
+        try:
+            isdir = os.path.isdir(full)
+        except Exception:
+            isdir = False
+        if isdir:
+            dirs.append(name)
+        elif include_files and (want_all or any(fnmatch.fnmatch(name.lower(), p) for p in patterns)):
+            files.append(name)
+    dirs.sort(key=str.lower)
+    files.sort(key=str.lower)
+    return dirs, files, ""
+
+
 def _work_area(root=None):
     """Desktop work area in pixels (excludes the Windows taskbar), falling back to the full screen."""
     try:
@@ -341,7 +400,8 @@ def _main_window_geometry(root, wide=False):
         w, h = min(1900, max(760, ww - 40)), min(920, max(640, wh - 90))
     else:
         w, h = min(1120, max(760, ww - 40)), min(1040, max(680, wh - 70))
-    outer_w, outer_h = w + 16, h + 34
+    # Frameless window (custom title bar): client size is the whole window.
+    outer_w, outer_h = w, h
     x = wl + max(0, (ww - outer_w) // 2)
     y = wt + max(0, (wh - outer_h) // 2)
     return "%dx%d+%d+%d" % (w, h, x, y)
@@ -567,14 +627,193 @@ def discover_mpcs(progress=None):
     return found
 
 
+def _standalone_card(root, title, on_close=None):
+    """Frameless app-styled window for dialogs shown before the main App exists."""
+    win = tk.Toplevel(root)
+    try:
+        win.withdraw()
+    except Exception:
+        pass
+    try:
+        win.overrideredirect(True)
+    except Exception:
+        pass
+    win.configure(bg=BG)
+    outer = tk.Frame(win, bg=BG, highlightbackground=CARD_EDGE, highlightthickness=1)
+    outer.pack(fill=tk.BOTH, expand=True)
+    head = tk.Frame(outer, bg=TOOLBAR_BG)
+    head.pack(fill=tk.X, side=tk.TOP)
+    tk.Frame(outer, bg=CARD_EDGE, height=1).pack(fill=tk.X, side=tk.TOP)
+    tk.Label(head, text=title, bg=TOOLBAR_BG, fg=FG,
+             font=("Segoe UI", 10, "bold")).pack(side=tk.LEFT, padx=12, pady=7)
+    content = tk.Frame(outer, bg=BG)
+    content.pack(fill=tk.BOTH, expand=True)
+    state = {"win": win, "closed": False, "result": None}
+
+    def close(result=None):
+        if state["closed"]:
+            return "break"
+        state["closed"] = True
+        state["result"] = result
+        if on_close is not None:
+            try:
+                on_close()
+            except Exception:
+                pass
+        try:
+            win.grab_release()
+        except Exception:
+            pass
+        try:
+            win.destroy()
+        except Exception:
+            pass
+        v = state.get("var")
+        if v is not None:
+            try:
+                v.set(1)
+            except Exception:
+                pass
+        return "break"
+    state["close"] = close
+    xbtn = TitleBarButton(head, "close", lambda: close(None), bg=TOOLBAR_BG)
+    xbtn.pack(side=tk.RIGHT, padx=(0, 4), pady=4)
+    drag = {}
+
+    def on_press(e):
+        drag["dx"] = e.x_root - win.winfo_x()
+        drag["dy"] = e.y_root - win.winfo_y()
+
+    def on_move(e):
+        if "dx" in drag:
+            try:
+                win.geometry("+%d+%d" % (e.x_root - drag["dx"], e.y_root - drag["dy"]))
+            except Exception:
+                pass
+    head.bind("<ButtonPress-1>", on_press)
+    head.bind("<B1-Motion>", on_move)
+    for ch in head.winfo_children():
+        if not isinstance(ch, TitleBarButton):
+            try:
+                ch.bind("<ButtonPress-1>", on_press)
+                ch.bind("<B1-Motion>", on_move)
+            except Exception:
+                pass
+    win.bind("<Escape>", lambda e: close(None))
+    return win, head, content, state
+
+
+def _standalone_center(win, root, maxw=860, maxh=900):
+    try:
+        win.update_idletasks()
+        w = max(240, min(int(win.winfo_reqwidth()), maxw))
+        h = max(80, min(int(win.winfo_reqheight()), maxh))
+        wl, wt, ww, wh = _work_area(root)
+        w = min(w, ww - 24)
+        h = min(h, wh - 24)
+        win.geometry("%dx%d+%d+%d" % (w, h, wl + max(0, (ww - w) // 2), wt + max(0, (wh - h) // 3)))
+    except Exception:
+        pass
+
+
+def _standalone_show(win, root):
+    try:
+        _standalone_center(win, root)
+        win.deiconify()
+        win.lift()
+        try:
+            win.attributes("-topmost", True)
+        except Exception:
+            pass
+
+        def top_off():
+            try:
+                win.attributes("-topmost", False)
+            except Exception:
+                pass
+        try:
+            win.after(150, top_off)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+def standalone_message(root, title, message, error=False, confirm=False, yes="Yes", no="No"):
+    """Frameless Yes/No or OK dialog for startup/connection paths (before the App exists)."""
+    win, head, content, state = _standalone_card(root, title)
+    var = tk.IntVar(master=win, value=0)
+    state["var"] = var
+    tk.Label(content, text=message, bg=BG, fg=(ERR if error else FG), justify=tk.LEFT,
+             wraplength=480, font=("Segoe UI", 9)).pack(anchor="w", padx=16, pady=(12, 10))
+    foot = tk.Frame(content, bg=BG)
+    foot.pack(fill=tk.X, padx=16, pady=(0, 12))
+    if confirm:
+        RoundButton(foot, yes, lambda: state["close"](True), primary=True, bg=BG,
+                    width=max(96, 12 + 7 * len(yes)), height=32).pack(side=tk.RIGHT)
+        RoundButton(foot, no, lambda: state["close"](False), bg=BG,
+                    width=max(88, 12 + 7 * len(no)), height=32).pack(side=tk.RIGHT, padx=(0, 8))
+    else:
+        RoundButton(foot, "OK", lambda: state["close"](True), primary=True, bg=BG,
+                    width=96, height=32).pack(side=tk.RIGHT)
+    _standalone_show(win, root)
+    try:
+        win.grab_set()
+        win.focus_set()
+    except Exception:
+        pass
+    try:
+        root.wait_variable(var)
+    except Exception:
+        pass
+    return bool(state.get("result"))
+
+
+def standalone_ask_string(root, title, prompt, show=None):
+    win, head, content, state = _standalone_card(root, title)
+    var = tk.IntVar(master=win, value=0)
+    state["var"] = var
+    tk.Label(content, text=prompt, bg=BG, fg=FG, justify=tk.LEFT, wraplength=480,
+             font=("Segoe UI", 9)).pack(anchor="w", padx=16, pady=(12, 8))
+    svar = tk.StringVar(master=win, value="")
+    ent = _ui_entry(content, svar, width=40)
+    if show:
+        ent.configure(show=show)
+    ent.pack(fill=tk.X, padx=16, pady=(0, 10), ipady=5)
+    foot = tk.Frame(content, bg=BG)
+    foot.pack(fill=tk.X, padx=16, pady=(0, 12))
+
+    def ok():
+        state["close"](svar.get())
+    RoundButton(foot, "OK", ok, primary=True, bg=BG, width=96, height=32).pack(side=tk.RIGHT)
+    RoundButton(foot, "Cancel", lambda: state["close"](None), bg=BG, width=96,
+                height=32).pack(side=tk.RIGHT, padx=(0, 8))
+    ent.bind("<Return>", lambda e: ok())
+    _standalone_show(win, root)
+    try:
+        win.grab_set()
+        win.after(60, ent.focus_set)
+    except Exception:
+        pass
+    try:
+        root.wait_variable(var)
+    except Exception:
+        pass
+    return state.get("result")
+
+
 def ask_password(root, host, again=False):
     """The MPC's Remote Screen password (Preferences > Enhancements > Remote Screen), or None to cancel."""
-    from tkinter import simpledialog
+    msg = ("%sRemote Screen password of %s\n(on the MPC: Preferences > Enhancements > Remote Screen;"
+           " leave empty if it has none):" % ("The MPC refused the password. " if again else "", host))
+    app = getattr(root, "_mvc_app", None)
+    if app is not None and hasattr(app, "_ui_ask_string"):
+        try:
+            return app._ui_ask_string("Remote Screen password", msg, show="*")
+        except Exception:
+            pass
     try:
-        return simpledialog.askstring(
-            APP_NAME, "%sRemote Screen password of %s\n(on the MPC: Preferences > Enhancements > Remote Screen;"
-            " leave empty if it has none):" % ("The MPC refused the password. " if again else "", host),
-            show="*", parent=root)
+        return standalone_ask_string(root, "Remote Screen password", msg, show="*")
     except Exception:
         return None
 
@@ -619,18 +858,8 @@ def remember_rscreen_password(host, password):
 
 def ask_host(root, current=""):
     """First-run dialog: find MPCs on the network, or type an address; returns host or None."""
-    dlg = tk.Toplevel(root)
-    dlg.title(APP_NAME + " - Connect")
-    dlg.configure(bg=BG)
-    dlg.resizable(False, False)
-    try:
-        dlg.attributes("-topmost", True)
-    except Exception:
-        pass
-    W, H = 540, 530
-    wl, wt, ww, wh = _work_area(dlg)
-    dlg.geometry("%dx%d+%d+%d" % (W, H, wl + max(0, (ww - W) // 2),
-                                   wt + max(0, (wh - H - 34) // 3)))
+    win, _shead, content, state = _standalone_card(root, APP_NAME + " - Connect")
+    dlg = content
     head = tk.Frame(dlg, bg=BG)
     head.pack(fill=tk.X, padx=20, pady=(18, 12))
     tk.Label(head, text="GET STARTED", bg=BG, fg=ACCENT,
@@ -720,8 +949,7 @@ def ask_host(root, current=""):
             pass
 
     def cancel(event=None):
-        state["closed"] = True
-        dlg.destroy()
+        state["close"](None)
 
     def do_scan():
         start_scan()
@@ -731,8 +959,7 @@ def ask_host(root, current=""):
         h = var.get().strip()
         if h:
             result["host"] = h
-            state["closed"] = True
-            dlg.destroy()
+            state["close"](h)
 
     lb.bind("<<ListboxSelect>>", pick)
     lb.bind("<Double-Button-1>", lambda e: (pick(), ok()))
@@ -742,17 +969,16 @@ def ask_host(root, current=""):
     RoundButton(footer, "Connect", ok, primary=True, bg=BG, width=112, height=32).pack(side=tk.RIGHT)
     RoundButton(footer, "Cancel", cancel, bg=BG, width=96, height=32).pack(side=tk.RIGHT, padx=(0, 8))
     ent.bind("<Return>", ok)
-    dlg.bind("<Escape>", cancel)
-    dlg.protocol("WM_DELETE_WINDOW", cancel)
+    win.bind("<Escape>", cancel)
+    _standalone_show(win, root)
     try:
-        dlg.update_idletasks()
-        dlg.grab_set()
+        win.grab_set()
     except Exception:
         pass
     ent.focus_set()
-    dlg.after(120, poll)
-    dlg.after(250, start_scan)
-    root.wait_window(dlg)
+    win.after(120, poll)
+    win.after(250, start_scan)
+    root.wait_window(win)
     return result["host"]
 
 
@@ -4227,6 +4453,88 @@ class RoundCheck(tk.Canvas):
                          fill=("#ffffff" if (self._hover or on) else BTN_FG))
 
 
+class TitleBarButton(tk.Canvas):
+    """Custom minimise / maximise / close button for the in-app title bar."""
+
+    def __init__(self, parent, kind, command=None, bg=TOOLBAR_BG, width=34, height=24):
+        self.kind = kind
+        self.command = command
+        self._hover = False
+        self._pressed = False
+        super().__init__(parent, width=width, height=height, bg=bg, highlightthickness=0,
+                         bd=0, cursor="hand2", takefocus=0)
+        self.bind("<Enter>", self._enter)
+        self.bind("<Leave>", self._leave)
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<ButtonRelease-1>", self._release)
+        self._draw()
+
+    def _enter(self, _e=None):
+        self._hover = True
+        self._draw()
+
+    def _leave(self, _e=None):
+        self._hover = False
+        self._pressed = False
+        self._draw()
+
+    def _press(self, _e=None):
+        self._pressed = True
+        self._draw()
+
+    def _release(self, e=None):
+        was = self._pressed
+        self._pressed = False
+        self._draw()
+        if was and self.command is not None and e is not None:
+            if 0 <= e.x <= int(self["width"]) and 0 <= e.y <= int(self["height"]):
+                try:
+                    self.command()
+                except Exception:
+                    pass
+
+    def set_kind(self, kind):
+        self.kind = kind
+        self._draw()
+
+    def _draw(self):
+        self.delete("all")
+        w, h = int(self["width"]), int(self["height"])
+        if self._hover or self._pressed:
+            fill = "#c42b1c" if self.kind == "close" else "#2b3038"
+            self.create_rectangle(0, 0, w, h, fill=fill, outline="")
+        fg = "#ffffff" if (self._hover or self._pressed) else "#c9ced6"
+        cx, cy = w / 2.0, h / 2.0
+        if self.kind == "minimize":
+            self.create_line(cx - 4, cy + 4, cx + 4, cy + 4, fill=fg, width=1.2)
+        elif self.kind == "maximize":
+            self.create_rectangle(cx - 4, cy - 4, cx + 4, cy + 4, outline=fg, width=1.2)
+        elif self.kind == "restore":
+            self.create_rectangle(cx - 4, cy - 2, cx + 2, cy + 4, outline=fg, width=1.2)
+            self.create_line(cx - 2, cy - 2, cx - 2, cy - 4, cx + 4, cy - 4, cx + 4, cy + 2,
+                             cx + 2, cy + 2, fill=fg, width=1.2)
+        else:  # close
+            self.create_line(cx - 4, cy - 4, cx + 4, cy + 4, fill=fg, width=1.4)
+            self.create_line(cx - 4, cy + 4, cx + 4, cy - 4, fill=fg, width=1.4)
+
+
+class _PanelBody(tk.Frame):
+    """Body of an in-app panel. Supports ``protocol("WM_DELETE_WINDOW", fn)`` so the
+    existing popup code can register its own close/cleanup handler (Back button, Esc,
+    switching panels)."""
+
+    def __init__(self, parent, **kw):
+        super().__init__(parent, **kw)
+        self.close_handler = None
+        self._panel_outer = None
+        self._panel_key = None
+        self._panel_title = None
+
+    def protocol(self, name, fn):
+        if name == "WM_DELETE_WINDOW":
+            self.close_handler = fn
+
+
 class MixerStrip(tk.Canvas):
     """One vertical channel strip of the direct-tap mixer (or the master strip).
 
@@ -5016,8 +5324,27 @@ class App:
         except Exception:
             pass
         root.configure(bg=BG)
+        try:
+            root.overrideredirect(True)     # frameless: in-app title bar and window buttons
+        except Exception:
+            pass
+        self._fullscreen = False
+        self._maximized = False
+        self._pre_max_geom = ""
+        self._fs_geom = ""
+        self._win_hwnd = None
+        self._drag_state = None
+        self._resize_state = None
+        self._panel_active = None
+        self._modal_close = None
+        self._modal = None
+        self._modals = []
+        try:
+            root._mvc_app = self
+        except Exception:
+            pass
         root.geometry(_main_window_geometry(root, getattr(self, "layout_mode", "square") == "wide"))
-        root.minsize(760, 720)
+        root.minsize(760, 700)
         root.resizable(True, True)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.bind("<F11>", lambda e: self.toggle_fullscreen())
@@ -5030,6 +5357,12 @@ class App:
         self._build_toolbar()
         self._build_canvas()
         self._build_statusbar()
+        self._build_window_grips()
+        for _ms in (60, 600, 1800):
+            try:
+                self.root.after(_ms, self._apply_frameless_style)
+            except Exception:
+                pass
         if HAVE_PIL:
             self._panel_base_img = self._render_panel_base()
         self._poll_ui()
@@ -5293,11 +5626,11 @@ class App:
             return
         self._addin_asking = True
         try:
-            yes = messagebox.askyesno(
-                APP_NAME,
+            yes = self._ui_confirm(
                 "The MPC add-in stopped answering (the MPC app may have restarted after a "
                 "driver/mode change).\n\nLoad the add-in again now? This restarts the MPC app and "
-                "drops unsaved project changes \u2014 save your project first.")
+                "drops unsaved project changes \u2014 save your project first.",
+                title="Reload add-in", yes="Reload add-in", no="Not now")
         finally:
             self._addin_asking = False
         if not yes:
@@ -5793,13 +6126,29 @@ class App:
         self.toolbar.pack(fill=tk.X, side=tk.TOP)
         self.tb_main = tk.Frame(self.toolbar, bg=TOOLBAR_BG)
         self.tb_buttons = tk.Frame(self.toolbar, bg=TOOLBAR_BG)
-        tk.Label(self.tb_main, text="%s  v%s" % (APP_NAME.upper(), APP_VERSION), bg=TOOLBAR_BG, fg=ACCENT,
-                 font=("Segoe UI", 11, "bold")).pack(side=tk.LEFT, padx=10, pady=4)
+        self.tb_title = tk.Label(self.tb_main, text="%s  v%s" % (APP_NAME.upper(), APP_VERSION),
+                                 bg=TOOLBAR_BG, fg=ACCENT, font=("Segoe UI", 11, "bold"))
+        self.tb_title.pack(side=tk.LEFT, padx=10, pady=4)
+        # In-app window controls (the native title bar is disabled: overrideredirect window).
+        self._win_close_btn = TitleBarButton(self.tb_main, "close", self.on_close)
+        self._win_max_btn = TitleBarButton(self.tb_main, "maximize", self.toggle_maximize)
+        self._win_min_btn = TitleBarButton(self.tb_main, "minimize", self.minimize_window)
+        self._win_close_btn.pack(side=tk.RIGHT, padx=(0, 3), pady=3)
+        self._win_max_btn.pack(side=tk.RIGHT, padx=1, pady=3)
+        self._win_min_btn.pack(side=tk.RIGHT, padx=1, pady=3)
         self.link_label = tk.Label(self.tb_main, text="\u25cf", bg=TOOLBAR_BG, fg=GREEN, font=("Segoe UI", 12))
-        self.link_label.pack(side=tk.RIGHT, padx=(4, 10))
+        self.link_label.pack(side=tk.RIGHT, padx=(8, 10))
         self.tb_hint = tk.Label(self.tb_main, text="right-click holds \u00b7 F11 fullscreen",
                                 bg=TOOLBAR_BG, fg=DIM, font=("Segoe UI", 8))
         self.tb_hint.pack(side=tk.RIGHT, padx=10)
+        for _wdg in (self.toolbar, self.tb_main, self.tb_title, self.tb_hint):
+            try:
+                _wdg.bind("<ButtonPress-1>", self._window_drag_start, add="+")
+                _wdg.bind("<B1-Motion>", self._window_drag_move, add="+")
+                _wdg.bind("<ButtonRelease-1>", self._window_drag_end, add="+")
+                _wdg.bind("<Double-Button-1>", self._title_double_click, add="+")
+            except Exception:
+                pass
         self.expander_btn = None
         self.big_screen_btn = None
         self._fullscreen_btn = None
@@ -5826,7 +6175,7 @@ class App:
                     self.big_screen_btn = btn
         self.record_btn = None
         if recorder is not None:
-            self.record_btn = ToolbarButton(self.tb_buttons, "Record", self.toggle_record)
+            self.record_btn = ToolbarButton(self.tb_buttons, "Record", self.open_record_panel)
             self.record_btn.pack(side=tk.LEFT, padx=2, pady=4)
         self._sync_expander_button()
         self._sync_expander_label()
@@ -5915,21 +6264,22 @@ class App:
             self._apply_toolbar_layout(compact)
 
     def _apply_toolbar_layout(self, compact):
+        # The top row is the in-app title bar (app name, hint, link dot, window buttons); keep it
+        # full width at every window size so the window buttons stay at the top-right corner.
         try:
             self.tb_main.pack_forget()
             self.tb_buttons.pack_forget()
         except Exception:
             pass
-        if compact:
-            self.tb_main.pack(side=tk.TOP, fill=tk.X)
-            self.tb_buttons.pack(side=tk.TOP, fill=tk.X)
-        else:
-            self.tb_buttons.pack(side=tk.RIGHT)
-            self.tb_main.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.tb_main.pack(side=tk.TOP, fill=tk.X)
+        self.tb_buttons.pack(side=tk.TOP, fill=tk.X)
 
     def _build_canvas(self):
-        self.canvas = tk.Canvas(self.root, bg=BG, highlightthickness=0, bd=0)
+        self.content_host = tk.Frame(self.root, bg=BG)
+        self.content_host.pack(fill=tk.BOTH, expand=True)
+        self.canvas = tk.Canvas(self.content_host, bg=BG, highlightthickness=0, bd=0)
         self.canvas.pack(fill=tk.BOTH, expand=True)
+        self.panel_host = tk.Frame(self.content_host, bg=BG)
         self.canvas.bind("<Configure>", self._on_canvas_configure)
         self.canvas.bind("<ButtonPress-1>", self._canvas_press)
         self.canvas.bind("<B1-Motion>", self._canvas_drag)
@@ -8824,6 +9174,9 @@ class App:
             if not self.big_label.winfo_exists():
                 self.big_label = None
                 return
+            fw, fh = getattr(self, "_big_fit", (0, 0)) or (0, 0)
+            if fw > 1 and fh > 1 and im.size != (fw, fh):
+                im = im.resize((fw, fh), _LANCZOS)
             self.big_photo = ImageTk.PhotoImage(im)
             self.big_label.configure(image=self.big_photo, text="")
         except Exception:
@@ -9406,8 +9759,9 @@ class App:
     def offer_restart(self, message):
         """Ask whether to restart the app now (for settings applied on next launch)."""
         try:
-            yes = messagebox.askyesno(APP_NAME, message + "\n\nRestart MPC Virtual Controller now?",
-                                      parent=getattr(self, "root", None))
+            yes = self._ui_confirm(message + "\n\nRestart MPC Virtual Controller now?",
+                                   title="Restart MPC Virtual Controller",
+                                   yes="Restart now", no="Later")
         except Exception:
             yes = False
         if not yes:
@@ -9455,17 +9809,264 @@ class App:
         if not self._closing:
             self.root.after(16, self._poll_ui)
 
-    # --------------------------------------------------------- fullscreen
-    def toggle_fullscreen(self):
-        self._fullscreen = not self._fullscreen
+    # --------------------------------------------------- window chrome (frameless)
+    def _apply_frameless_style(self, _event=None):
+        """Give the frameless window a taskbar button (WS_EX_APPWINDOW, drop WS_EX_TOOLWINDOW).
+
+        Tk creates an inner TkChild window inside a TkTopLevel wrapper; the wrapper is what
+        EnumWindows/taskbar see. Apply the style to the whole Tk ancestor chain and re-run a
+        few times after mapping in case Tk reparents the window while starting up.
+        """
         try:
-            self.root.attributes("-fullscreen", self._fullscreen)
+            u = ctypes.windll.user32
+            u.GetParent.restype = ctypes.c_void_p
+            u.GetParent.argtypes = [ctypes.c_void_p]
+            u.GetClassNameW.restype = ctypes.c_int
+            u.GetClassNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+            u.GetWindowLongW.restype = ctypes.c_long
+            u.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            u.SetWindowLongW.restype = ctypes.c_long
+            u.SetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_long]
+            cur = self.root.winfo_id()
+            chain = []
+            for _ in range(6):
+                if not cur:
+                    break
+                chain.append(cur)
+                p = u.GetParent(cur)
+                if not p or p == cur:
+                    break
+                buf = ctypes.create_unicode_buffer(64)
+                try:
+                    u.GetClassNameW(p, buf, 64)
+                except Exception:
+                    break
+                if not str(buf.value).startswith("Tk"):
+                    break
+                cur = p
+            for x in chain:
+                ex = u.GetWindowLongW(x, -20) & 0xffffffff
+                new_ex = (ex | 0x00040000) & ~0x00000080
+                if new_ex != ex:
+                    u.SetWindowLongW(x, -20, ctypes.c_long(new_ex))
+            if chain:
+                self._win_hwnd = chain[-1]
         except Exception:
             pass
+
+    def minimize_window(self, _event=None):
+        self._apply_frameless_style()
+        try:
+            if self._win_hwnd:
+                u = ctypes.windll.user32
+                u.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                u.ShowWindow(ctypes.c_void_p(self._win_hwnd), 6)   # SW_MINIMIZE
+                return "break"
+        except Exception:
+            pass
+        try:
+            self.root.iconify()
+        except Exception:
+            pass
+        return "break"
+
+    def _geom_string(self):
+        try:
+            return "%dx%d+%d+%d" % (self.root.winfo_width(), self.root.winfo_height(),
+                                    self.root.winfo_x(), self.root.winfo_y())
+        except Exception:
+            return ""
+
+    def _max_geometry(self):
+        wl, wt, ww, wh = _work_area(self.root)
+        return "%dx%d+%d+%d" % (ww, wh, wl, wt)
+
+    def _set_max_icon(self):
+        btn = getattr(self, "_win_max_btn", None)
+        if btn is not None:
+            try:
+                btn.set_kind("restore" if self._maximized else "maximize")
+            except Exception:
+                pass
+
+    def toggle_maximize(self, _event=None):
         if self._fullscreen:
-            self.set_status("Fullscreen — press F11 or Esc to exit")
+            return "break"
+        if self._maximized:
+            self._maximized = False
+            geom = self._pre_max_geom or _main_window_geometry(
+                self.root, getattr(self, "layout_mode", "square") == "wide")
+            try:
+                self.root.geometry(geom)
+            except Exception:
+                pass
+        else:
+            self._pre_max_geom = self._geom_string()
+            self._maximized = True
+            try:
+                self.root.geometry(self._max_geometry())
+            except Exception:
+                pass
+        self._set_max_icon()
+        return "break"
+
+    def _title_double_click(self, _event=None):
+        return self.toggle_maximize()
+
+    def _window_drag_start(self, event):
+        if self._fullscreen:
+            return
+        if self._maximized:
+            self._maximized = False
+            self._set_max_icon()
+            geom = self._pre_max_geom or _main_window_geometry(
+                self.root, getattr(self, "layout_mode", "square") == "wide")
+            try:
+                self.root.geometry(geom)
+                self.root.update_idletasks()
+            except Exception:
+                pass
+            dx, dy = max(40, self.root.winfo_width() // 2), 14
+            try:
+                self.root.geometry("+%d+%d" % (event.x_root - dx, max(0, event.y_root - dy)))
+            except Exception:
+                pass
+            self._drag_state = (dx, dy)
+            return
+        self._drag_state = (event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y())
+
+    def _window_drag_move(self, event):
+        if self._fullscreen or not self._drag_state or self._resize_state:
+            return
+        dx, dy = self._drag_state
+        try:
+            self.root.geometry("+%d+%d" % (event.x_root - dx, event.y_root - dy))
+        except Exception:
+            pass
+
+    def _window_drag_end(self, _event=None):
+        self._drag_state = None
+
+    def _resize_start(self, which, event):
+        if self._fullscreen:
+            return "break"
+        if self._maximized:
+            self._maximized = False
+            self._set_max_icon()
+        self._resize_state = (which, event.x_root, event.y_root,
+                              self.root.winfo_x(), self.root.winfo_y(),
+                              self.root.winfo_width(), self.root.winfo_height())
+        return "break"
+
+    def _resize_move(self, event):
+        st = self._resize_state
+        if not st:
+            return
+        which, sx, sy, x0, y0, w0, h0 = st
+        dx, dy = event.x_root - sx, event.y_root - sy
+        w, h = w0, h0
+        if "e" in which:
+            w = w0 + dx
+        if "w" in which:
+            w = w0 - dx
+        if "s" in which:
+            h = h0 + dy
+        if "n" in which:
+            h = h0 - dy
+        minw, minh = 760, 700
+        if w < minw:
+            w = minw
+        if h < minh:
+            h = minh
+        x = x0 + (w0 - w) if "w" in which else x0
+        y = y0 + (h0 - h) if "n" in which else y0
+        try:
+            self.root.geometry("%dx%d+%d+%d" % (w, h, x, y))
+        except Exception:
+            pass
+
+    def _resize_end(self, _event=None):
+        self._resize_state = None
+
+    def _build_window_grips(self):
+        """Thin resize grips along the edges/corners of the frameless window."""
+        try:
+            r = self.root
+            specs = [
+                ("n", dict(x=0, y=0, relwidth=1.0, height=4), "sb_v_double_arrow"),
+                ("s", dict(x=0, rely=1.0, y=-4, relwidth=1.0, height=4), "sb_v_double_arrow"),
+                ("w", dict(x=0, y=0, relheight=1.0, width=4), "sb_h_double_arrow"),
+                ("e", dict(relx=1.0, x=-4, y=0, relheight=1.0, width=4), "sb_h_double_arrow"),
+                ("nw", dict(x=0, y=0, width=8, height=8), "size_nw_se"),
+                ("ne", dict(relx=1.0, x=-8, y=0, width=8, height=8), "size_ne_sw"),
+                ("sw", dict(x=0, rely=1.0, y=-8, width=8, height=8), "size_ne_sw"),
+                ("se", dict(relx=1.0, x=-8, rely=1.0, y=-8, width=8, height=8), "size_nw_se"),
+            ]
+            self._grips = []
+            for which, kw, cur in specs:
+                g = tk.Frame(r, bg=BG, highlightthickness=0, bd=0)
+                g.place(**kw)
+                try:
+                    g.configure(cursor=cur)
+                except Exception:
+                    pass
+                g.bind("<ButtonPress-1>", lambda e, w=which: self._resize_start(w, e))
+                g.bind("<B1-Motion>", self._resize_move)
+                g.bind("<ButtonRelease-1>", self._resize_end)
+                self._grips.append(g)
+        except Exception:
+            pass
+
+    # --------------------------------------------------------- fullscreen
+    def toggle_fullscreen(self):
+        if self._fullscreen:
+            self._fullscreen = False
+            try:
+                self.root.attributes("-topmost", False)
+            except Exception:
+                pass
+            geom = self._max_geometry() if self._maximized else (
+                self._fs_geom or _main_window_geometry(
+                    self.root, getattr(self, "layout_mode", "square") == "wide"))
+            try:
+                self.root.geometry(geom)
+            except Exception:
+                pass
+            self.set_status("Fullscreen off")
+            return "break"
+        self._fs_geom = self._geom_string()
+        self._fullscreen = True
+        try:
+            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+            if not self._win_hwnd:
+                self._apply_frameless_style()
+            hwnd = self._win_hwnd
+            if hwnd and os.name == "nt":
+                # Tk's wm geometry ignores the +0+0 part when the size equals the screen; ask
+                # Windows directly to move and size the top-level window to the whole screen.
+                u = ctypes.windll.user32
+                u.SetWindowPos.restype = ctypes.c_int
+                u.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int,
+                                           ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+                u.SetWindowPos(ctypes.c_void_p(hwnd), None, 0, 0, int(sw), int(sh), 0x0004 | 0x0010)
+            else:
+                self.root.geometry("%dx%d+0+0" % (sw, sh))
+            self.root.update_idletasks()
+            self.root.attributes("-topmost", True)
+            self.root.lift()
+        except Exception:
+            pass
+        self.set_status("Fullscreen - press F11 or Esc to exit")
+        return "break"
 
     def _escape(self, event=None):
+        close_modal = getattr(self, "_modal_close", None)
+        if close_modal is not None:
+            try:
+                close_modal()
+            except Exception:
+                pass
+            return "break"
         if self._fullscreen:
             self.toggle_fullscreen()
             return "break"
@@ -9475,6 +10076,9 @@ class App:
                 return "break"
         except Exception:
             pass
+        if getattr(self, "_panel_active", None):
+            self._close_active_panel()
+            return "break"
         if getattr(self, "_popups", None):
             return "break"
         self.on_close()
@@ -9693,58 +10297,574 @@ class App:
                     lambda r, err: None if err is None else self.set_status("Dial failed: %s" % err, error=True))
 
     # ------------------------------------------------------------ popups
-    def _toplevel(self, key, title, geometry):
+    # --------------------------------------------------- in-app dialogs (modal cards)
+    def _open_modal(self, title, width=None, height=None, on_cancel=None, var=None):
+        """Open an in-app modal card over the content area (stackable). Returns its state."""
+        stack = getattr(self, "_modals", None)
+        if stack is None:
+            stack = []
+            self._modals = stack
+        host = getattr(self, "content_host", None) or getattr(self, "root", None)
+        layer = tk.Frame(host, bg=BG)
+        try:
+            layer.place(x=0, y=0, relwidth=1.0, relheight=1.0)
+        except Exception:
+            try:
+                layer.pack(fill=tk.BOTH, expand=True)
+            except Exception:
+                pass
+        try:
+            layer.lift()
+        except Exception:
+            pass
+        card = tk.Frame(layer, bg=CARD_BG, highlightbackground=CARD_EDGE, highlightthickness=1, bd=0)
+        fixed = width is not None or height is not None
+        if width is not None:
+            card.configure(width=int(width))
+        if height is not None:
+            card.configure(height=int(height))
+        if fixed:
+            card.pack_propagate(False)
+        card.place(relx=0.5, rely=0.5, anchor="center")
+        state = {"layer": layer, "card": card, "done": False, "result": None, "var": var,
+                 "title": title, "fixed": fixed}
+        head = tk.Frame(card, bg=CARD_BG)
+        head.pack(fill=tk.X, padx=16, pady=(12, 2))
+        tk.Label(head, text=title, bg=CARD_BG, fg=FG, font=("Segoe UI", 12, "bold")).pack(side=tk.LEFT)
+
+        def cancel():
+            cb = on_cancel
+            if cb is not None:
+                try:
+                    cb()
+                except Exception:
+                    pass
+            close(None)
+        xbtn = TitleBarButton(head, "close", cancel, bg=CARD_BG)
+        xbtn.pack(side=tk.RIGHT)
+        body = tk.Frame(card, bg=CARD_BG)
+        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=(2, 8))
+        state["body"] = body
+        state["head"] = head
+
+        def close(result=None):
+            if state["done"]:
+                return "break"
+            state["done"] = True
+            state["result"] = result
+            try:
+                layer.destroy()
+            except Exception:
+                pass
+            try:
+                stack.remove(state)
+            except Exception:
+                pass
+            top = stack[-1] if stack else None
+            self._modal = top
+            self._modal_close = top["cancel"] if top is not None else None
+            v = state.get("var")
+            if v is not None:
+                try:
+                    v.set(1)
+                except Exception:
+                    pass
+            return "break"
+        state["close"] = close
+        state["cancel"] = cancel
+        stack.append(state)
+        self._modal = state
+        self._modal_close = cancel
+        if fixed:
+            try:
+                self.root.after(10, lambda st=state: self._fit_modal(st))
+            except Exception:
+                pass
+        return state
+
+    def _fit_modal(self, state):
+        try:
+            layer = state["layer"]
+            card = state["card"]
+            lw, lh = layer.winfo_width(), layer.winfo_height()
+            if lw > 80 and lh > 80:
+                cw = min(int(card.winfo_reqwidth()), max(320, lw - 28))
+                ch = min(int(card.winfo_reqheight()), max(200, lh - 28))
+                if cw > 50 and ch > 50:
+                    card.configure(width=cw, height=ch)
+        except Exception:
+            pass
+
+    def _ui_confirm(self, message, title="Confirm", yes="Yes", no="No"):
+        """Synchronous in-app Yes/No dialog; returns True/False."""
+        var = tk.IntVar(master=self.root, value=0)
+        st = self._open_modal(title, var=var)
+        body = st["body"]
+        tk.Label(body, text=message, bg=CARD_BG, fg=FG, justify=tk.LEFT, wraplength=430,
+                 font=("Segoe UI", 9)).pack(anchor="w", padx=2, pady=(4, 8))
+        foot = tk.Frame(st["card"], bg=CARD_BG)
+        foot.pack(fill=tk.X, padx=16, pady=(4, 14))
+        RoundButton(foot, yes, lambda: st["close"](True), primary=True, bg=CARD_BG,
+                    width=max(96, 12 + 7 * len(yes)), height=32).pack(side=tk.RIGHT)
+        RoundButton(foot, no, lambda: st["close"](False), bg=CARD_BG,
+                    width=max(88, 12 + 7 * len(no)), height=32).pack(side=tk.RIGHT, padx=(0, 8))
+        try:
+            self.root.wait_variable(var)
+        except Exception:
+            pass
+        return bool(st.get("result"))
+
+    def _ui_notice(self, message, title=APP_NAME, error=False):
+        var = tk.IntVar(master=self.root, value=0)
+        st = self._open_modal(title, var=var)
+        body = st["body"]
+        tk.Label(body, text=message, bg=CARD_BG, fg=(ERR if error else FG), justify=tk.LEFT,
+                 wraplength=440, font=("Segoe UI", 9)).pack(anchor="w", padx=2, pady=(4, 8))
+        foot = tk.Frame(st["card"], bg=CARD_BG)
+        foot.pack(fill=tk.X, padx=16, pady=(4, 14))
+        RoundButton(foot, "OK", lambda: st["close"](True), primary=True, bg=CARD_BG,
+                    width=96, height=32).pack(side=tk.RIGHT)
+        try:
+            self.root.wait_variable(var)
+        except Exception:
+            pass
+        return True
+
+    def _ui_error(self, message, title=APP_NAME):
+        return self._ui_notice(message, title=title, error=True)
+
+    def _ui_info(self, message, title=APP_NAME):
+        return self._ui_notice(message, title=title, error=False)
+
+    def _ui_ask_string(self, title, prompt, initial="", show=None):
+        var = tk.IntVar(master=self.root, value=0)
+        st = self._open_modal(title, var=var)
+        body = st["body"]
+        tk.Label(body, text=prompt, bg=CARD_BG, fg=FG, justify=tk.LEFT, wraplength=440,
+                 font=("Segoe UI", 9)).pack(anchor="w", pady=(4, 8))
+        svar = tk.StringVar(master=self.root, value=initial)
+        ent = _ui_entry(body, svar, width=40)
+        if show:
+            ent.configure(show=show)
+        ent.pack(fill=tk.X, pady=(0, 8), ipady=5)
+        foot = tk.Frame(st["card"], bg=CARD_BG)
+        foot.pack(fill=tk.X, padx=16, pady=(4, 14))
+
+        def ok():
+            st["close"](svar.get())
+        RoundButton(foot, "OK", ok, primary=True, bg=CARD_BG, width=96, height=32).pack(side=tk.RIGHT)
+        RoundButton(foot, "Cancel", lambda: st["close"](None), bg=CARD_BG, width=96,
+                    height=32).pack(side=tk.RIGHT, padx=(0, 8))
+        ent.bind("<Return>", lambda e: ok())
+        try:
+            self.root.after(60, lambda: ent.focus_set())
+        except Exception:
+            pass
+        try:
+            self.root.wait_variable(var)
+        except Exception:
+            pass
+        return st.get("result")
+
+    def _ui_file_dialog(self, title, mode="open", initialdir=None, initialfile="",
+                        defaultextension="", filetypes=None):
+        """In-app file browser (open / save / folder). Returns the chosen path or ''."""
+        if mode not in ("open", "save", "folder"):
+            mode = "open"
+        pats = _file_glob_patterns(filetypes)
+        cur = initialdir or ""
+        if not cur or not os.path.isdir(cur):
+            cur = os.path.expanduser("~")
+        cur = os.path.abspath(cur)
+        hw, hh = 820, 540
+        try:
+            host = getattr(self, "content_host", None) or self.root
+            lw, lh = int(host.winfo_width()), int(host.winfo_height())
+            if lw > 100 and lh > 100:
+                hw = max(340, min(860, lw - 28))
+                hh = max(300, min(580, lh - 28))
+        except Exception:
+            pass
+        var = tk.IntVar(master=self.root, value=0)
+        st = self._open_modal(title, width=hw, height=hh, var=var)
+        body = st["body"]
+        path_var = tk.StringVar(master=self.root, value=cur)
+        err_var = tk.StringVar(master=self.root, value="")
+        state = {"dir": cur, "entries": []}
+        show_all = tk.BooleanVar(master=self.root, value=not bool(pats))
+
+        top = tk.Frame(body, bg=CARD_BG)
+        top.pack(fill=tk.X, pady=(2, 6))
+        RoundButton(top, "Up", lambda: navigate(os.path.dirname(state["dir"]) or state["dir"]),
+                    bg=CARD_BG, width=56, height=28).pack(side=tk.LEFT)
+        RoundButton(top, "Home", lambda: navigate(os.path.expanduser("~")),
+                    bg=CARD_BG, width=68, height=28).pack(side=tk.LEFT, padx=(4, 6))
+        pent = _ui_entry(top, path_var, width=40, font=("Segoe UI", 9))
+        pent.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3)
+        RoundButton(top, "Go", lambda: navigate(path_var.get()),
+                    bg=CARD_BG, width=52, height=28).pack(side=tk.LEFT, padx=(4, 0))
+
+        mid = tk.Frame(body, bg=CARD_BG)
+        mid.pack(fill=tk.BOTH, expand=True)
+        left = tk.Frame(mid, bg=CARD_BG)
+        left.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
+        tk.Label(left, text="PLACES", bg=CARD_BG, fg=ACCENT,
+                 font=("Segoe UI", 7, "bold")).pack(anchor="w", pady=(0, 2))
+        places = _file_places()
+        plb = tk.Listbox(left, width=18, height=8, bg=FIELD_BG, fg=FG, selectbackground=ACCENT,
+                         selectforeground="#ffffff", relief=tk.FLAT, font=("Segoe UI", 9),
+                         highlightthickness=1, highlightbackground=FIELD_EDGE, activestyle="none",
+                         exportselection=False, bd=0)
+        plb.pack(fill=tk.Y, expand=True)
+        for _lbl, _pth in places:
+            plb.insert(tk.END, _lbl)
+        right = tk.Frame(mid, bg=CARD_BG)
+        right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        lhead = tk.Frame(right, bg=CARD_BG)
+        lhead.pack(fill=tk.X)
+        tk.Label(lhead, text="FOLDERS / FILES", bg=CARD_BG, fg=ACCENT,
+                 font=("Segoe UI", 7, "bold")).pack(side=tk.LEFT)
+        count_var = tk.StringVar(master=self.root, value="")
+        tk.Label(lhead, textvariable=count_var, bg=CARD_BG, fg=MUTED,
+                 font=("Segoe UI", 7)).pack(side=tk.RIGHT)
+        lwrap = tk.Frame(right, bg=CARD_BG)
+        lwrap.pack(fill=tk.BOTH, expand=True, pady=(2, 0))
+        flb = tk.Listbox(lwrap, bg=FIELD_BG, fg=FG, selectbackground=ACCENT, selectforeground="#ffffff",
+                         relief=tk.FLAT, font=("Segoe UI", 9), highlightthickness=1,
+                         highlightbackground=FIELD_EDGE, activestyle="none", exportselection=False, bd=0)
+        fvs = DarkScrollbar(lwrap, command=flb.yview, width=14, bg=FIELD_BG)
+        flb.configure(yscrollcommand=fvs.set)
+        flb.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        fvs.pack(side=tk.RIGHT, fill=tk.Y, padx=(4, 0))
+
+        frow = tk.Frame(body, bg=CARD_BG)
+        frow.pack(fill=tk.X, pady=(6, 2))
+        nent = None
+        if mode in ("open", "save"):
+            if pats:
+                RoundCheck(frow, "Show all files (%s)" % (filetypes[0][0] if filetypes else "all"),
+                           show_all, lambda: refresh(), bg=CARD_BG, font_size=8).pack(side=tk.LEFT)
+            tk.Label(frow, text="File name", bg=CARD_BG, fg=DIM,
+                     font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=((10 if pats else 0), 6))
+            name_var = tk.StringVar(master=self.root, value=os.path.basename(initialfile or ""))
+            nent = _ui_entry(frow, name_var, width=34, font=("Segoe UI", 9))
+            nent.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3)
+        else:
+            name_var = tk.StringVar(master=self.root, value="")
+            tk.Label(frow, text="Open a folder from the list, then click Select folder.",
+                     bg=CARD_BG, fg=DIM, font=("Segoe UI", 8)).pack(side=tk.LEFT)
+        err_lbl = tk.Label(body, textvariable=err_var, bg=CARD_BG, fg=ERR, anchor="w",
+                           font=("Segoe UI", 8))
+        err_lbl.pack(fill=tk.X, pady=(2, 0))
+
+        def set_err(msg):
+            err_var.set(msg or "")
+
+        def refresh():
+            cur_dir = state["dir"]
+            dirs, files, err = _file_list(cur_dir, None if show_all.get() else pats,
+                                          include_files=(mode != "folder"))
+            flb.delete(0, tk.END)
+            state["entries"] = []
+            try:
+                parent = os.path.dirname(cur_dir)
+                if parent and parent != cur_dir:
+                    flb.insert(tk.END, "..")
+                    state["entries"].append(("..", parent, True))
+            except Exception:
+                pass
+            for nm in dirs:
+                flb.insert(tk.END, nm + os.sep)
+                state["entries"].append((nm, os.path.join(cur_dir, nm), True))
+            for nm in files:
+                flb.insert(tk.END, nm)
+                state["entries"].append((nm, os.path.join(cur_dir, nm), False))
+            count_var.set("%d folder%s, %d file%s" % (
+                len(dirs), "" if len(dirs) == 1 else "s", len(files), "" if len(files) == 1 else "s"))
+            path_var.set(cur_dir)
+            if err:
+                set_err(err)
+
+        def navigate(path):
+            path = (path or "").strip().strip('"')
+            if not path:
+                return
+            if not os.path.isabs(path):
+                path = os.path.join(state["dir"], path)
+            path = os.path.abspath(path)
+            if os.path.isfile(path):
+                name_var.set(os.path.basename(path))
+                state["dir"] = os.path.dirname(path)
+                set_err("")
+                refresh()
+                return
+            if not os.path.isdir(path):
+                set_err("Folder not found: %s" % path)
+                return
+            state["dir"] = path
+            set_err("")
+            refresh()
+
+        def place_click(_e=None):
+            sel = plb.curselection()
+            if sel and sel[0] < len(places):
+                navigate(places[sel[0]][1])
+
+        def file_click(_e=None):
+            sel = flb.curselection()
+            if not sel or sel[0] >= len(state["entries"]):
+                return
+            nm, full, isdir = state["entries"][sel[0]]
+            if not isdir and nent is not None:
+                name_var.set(nm)
+            set_err("")
+
+        def file_double(_e=None):
+            sel = flb.curselection()
+            if not sel or sel[0] >= len(state["entries"]):
+                return
+            nm, full, isdir = state["entries"][sel[0]]
+            if isdir:
+                navigate(full)
+            else:
+                name_var.set(nm)
+                accept()
+
+        def accept(_e=None):
+            if mode == "folder":
+                st["close"](state["dir"])
+                return
+            name = name_var.get().strip().strip('"')
+            if not name:
+                set_err("Type or select a file name.")
+                return
+            full = name if os.path.isabs(name) else os.path.join(state["dir"], name)
+            full = os.path.abspath(full)
+            if os.path.isdir(full):
+                navigate(full)
+                return
+            if mode == "open":
+                if not os.path.exists(full):
+                    set_err("File not found: %s" % full)
+                    return
+                st["close"](full)
+                return
+            if defaultextension and not os.path.splitext(os.path.basename(full))[1]:
+                full += defaultextension
+            if os.path.exists(full):
+                if not self._ui_confirm("The file already exists. Replace it?\n\n%s" % full,
+                                        title="Confirm Save As", yes="Replace", no="Cancel"):
+                    return
+            st["close"](full)
+
+        plb.bind("<<ListboxSelect>>", place_click)
+        flb.bind("<<ListboxSelect>>", file_click)
+        flb.bind("<Double-Button-1>", file_double)
+        pent.bind("<Return>", lambda e: navigate(path_var.get()))
+        if nent is not None:
+            nent.bind("<Return>", lambda e: accept())
+        foot = tk.Frame(st["card"], bg=CARD_BG)
+        foot.pack(fill=tk.X, padx=16, pady=(4, 12))
+        ok_label = {"open": "Open", "save": "Save", "folder": "Select folder"}[mode]
+        RoundButton(foot, ok_label, accept, primary=True, bg=CARD_BG, width=116,
+                    height=32).pack(side=tk.RIGHT)
+        RoundButton(foot, "Cancel", lambda: st["close"](""), bg=CARD_BG, width=92,
+                    height=32).pack(side=tk.RIGHT, padx=(0, 8))
+        refresh()
+        try:
+            self.root.after(80, lambda: (nent or flb).focus_set())
+        except Exception:
+            pass
+        try:
+            self.root.wait_variable(var)
+        except Exception:
+            pass
+        res = st.get("result")
+        return res if isinstance(res, str) else ""
+
+    def _ui_pick_open(self, title, initialdir=None, filetypes=None):
+        return self._ui_file_dialog(title, mode="open", initialdir=initialdir, filetypes=filetypes)
+
+    def _ui_pick_save(self, title, initialdir=None, initialfile="", defaultextension="", filetypes=None):
+        return self._ui_file_dialog(title, mode="save", initialdir=initialdir, initialfile=initialfile,
+                                    defaultextension=defaultextension, filetypes=filetypes)
+
+    def _ui_pick_folder(self, title="Select folder", initialdir=None):
+        return self._ui_file_dialog(title, mode="folder", initialdir=initialdir)
+
+    def _ui_color_dialog(self, initial="#ffffff", title="Pick colour"):
+        palette = [
+            "#ffffff", "#d8d8d8", "#a9b0ba", "#5d6675", "#2b3038", "#0a0a0c", "#000000", "#c42b1c",
+            "#ff5a4d", "#ff8c1a", "#ffb000", "#ffd166", "#fff275", "#c6e34e", "#7dff6a", "#2fd8ff",
+            "#4da3ff", "#7c6cff", "#c06cff", "#ff6cc4", "#e13232", "#a61d1d", "#8a5a00", "#5a3b00",
+            "#2b5d2b", "#1d3f5a", "#2b2f5d", "#4a2b5d", "#5d2b45", "#6b6b6b", "#b8b8b8", "#f2f2f2",
+        ]
+        var = tk.IntVar(master=self.root, value=0)
+        st = self._open_modal(title, var=var)
+        body = st["body"]
+        chosen = {"color": _trail_color(initial, "#ffffff")}
+        preview = tk.Frame(body, bg=chosen["color"], width=64, height=22, highlightthickness=1,
+                           highlightbackground=CARD_EDGE)
+        preview.pack(anchor="w", pady=(2, 6))
+        grid = tk.Frame(body, bg=CARD_BG)
+        grid.pack(anchor="w")
+        hex_var = tk.StringVar(master=self.root, value=chosen["color"])
+
+        def pick(c):
+            chosen["color"] = c
+            try:
+                preview.configure(bg=c)
+                hex_var.set(c)
+            except Exception:
+                pass
+        for i, c in enumerate(palette):
+            sw = tk.Frame(grid, bg=c, width=24, height=20, highlightthickness=1,
+                          highlightbackground=CARD_EDGE, cursor="hand2")
+            sw.grid(row=i // 8, column=i % 8, padx=2, pady=2)
+            sw.bind("<Button-1>", lambda e, cc=c: pick(cc))
+        row = tk.Frame(body, bg=CARD_BG)
+        row.pack(fill=tk.X, pady=(8, 4))
+        tk.Label(row, text="Hex", bg=CARD_BG, fg=DIM, font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=(0, 6))
+        ent = _ui_entry(row, hex_var, width=12, font=("Consolas", 10))
+        ent.pack(side=tk.LEFT, ipady=3)
+
+        def typed(*_a):
+            c = _trail_color(hex_var.get(), chosen["color"])
+            chosen["color"] = c
+            try:
+                preview.configure(bg=c)
+            except Exception:
+                pass
+        hex_var.trace_add("write", typed)
+        foot = tk.Frame(st["card"], bg=CARD_BG)
+        foot.pack(fill=tk.X, padx=16, pady=(4, 14))
+        RoundButton(foot, "OK", lambda: st["close"](chosen["color"]), primary=True, bg=CARD_BG,
+                    width=96, height=32).pack(side=tk.RIGHT)
+        RoundButton(foot, "Cancel", lambda: st["close"](None), bg=CARD_BG, width=96,
+                    height=32).pack(side=tk.RIGHT, padx=(0, 8))
+        try:
+            self.root.wait_variable(var)
+        except Exception:
+            pass
+        return st.get("result")
+
+    def _toplevel(self, key, title, geometry=None):
+        """In-app panel (the toolbar stays visible, one panel at a time).
+
+        Returns (body, new). ``body`` is a Frame filling the content area below the panel header
+        (Back button + title); existing dialog code builds its widgets into ``body``. Only one
+        panel is open at a time: opening another panel closes the previous one (running its
+        registered WM_DELETE_WINDOW cleanup handler, if any).
+        """
         w = self._popups.get(key)
         if w is not None:
             try:
                 if w.winfo_exists():
-                    w.deiconify()
-                    w.lift()
-                    w.focus_set()
                     return w, False
             except Exception:
                 self._popups.pop(key, None)
-        w = tk.Toplevel(self.root)
-        w.title(title)
+        # one panel at a time: close any other open panel cleanly first
+        for other in list(self._popups.keys()):
+            if other != key:
+                self._panel_active = other
+                self._close_active_panel()
+        host = getattr(self, "panel_host", None)
+        if host is None:
+            # Fallback for tests / very early calls: behave like a plain frame in the root
+            body = _PanelBody(self.root, bg=BG)
+            body.pack(fill=tk.BOTH, expand=True)
+            self._popups[key] = body
+            self._panel_active = key
+            return body, True
         try:
-            w.iconbitmap(default=ICON_PATH)
+            if host.winfo_manager():
+                # stale layer without a registered panel: clear it
+                for ch in list(host.winfo_children()):
+                    try:
+                        ch.destroy()
+                    except Exception:
+                        pass
         except Exception:
             pass
-        w.configure(bg=BG)
+        outer = tk.Frame(host, bg=BG)
+        outer.pack(fill=tk.BOTH, expand=True)
+        head = tk.Frame(outer, bg=TOOLBAR_BG)
+        head.pack(fill=tk.X, side=tk.TOP)
+        tk.Frame(outer, bg=CARD_EDGE, height=1).pack(fill=tk.X, side=tk.TOP)
+        back = RoundButton(head, "\u2190 Back", lambda k=key: self._back_to_main(k),
+                           accent=True, bg=TOOLBAR_BG, width=88, height=26, font_size=9)
+        back.pack(side=tk.LEFT, padx=(10, 10), pady=6)
+        tk.Label(head, text=title, bg=TOOLBAR_BG, fg=FG,
+                 font=("Segoe UI", 10, "bold")).pack(side=tk.LEFT)
+        body = _PanelBody(outer, bg=BG)
+        body.pack(fill=tk.BOTH, expand=True)
+        body._panel_outer = outer
+        body._panel_key = key
+        body._panel_title = title
+        self._popups[key] = body
+        self._panel_active = key
         try:
-            w.transient(self.root)
+            host.place(relx=0, rely=0, relwidth=1.0, relheight=1.0)
+            host.lift()
         except Exception:
             pass
-        try:
-            size = geometry.split("+", 1)[0]
-            pw, ph = (int(v) for v in size.lower().split("x"))
-            rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
-            rw, rh = self.root.winfo_width(), self.root.winfo_height()
-            wl, wt, ww, wh = _work_area(self.root)
-            pw = min(pw, ww - 16)
-            ph = min(ph, wh - 50)
-            x = max(wl + 8, min(wl + ww - pw - 8, rx + (rw - pw) // 2))
-            y = max(wt + 8, min(wt + wh - ph - 42, ry + (rh - ph) // 2))
-            w.geometry("%dx%d+%d+%d" % (pw, ph, x, y))
-        except Exception:
-            w.geometry(geometry)
-        w.protocol("WM_DELETE_WINDOW", lambda k=key, ww=w: self._close_popup(k, ww))
-        self._popups[key] = w
-        try:
-            w.after(20, w.focus_force)
-        except Exception:
-            pass
-        return w, True
+        return body, True
 
-    def _close_popup(self, key, w):
-        self._popups.pop(key, None)
+    def _close_popup(self, key, w=None):
+        cur = self._popups.pop(key, None)
         if key == "bigscreen":
             self.big_label = None
             self.big_photo = None
-        try:
-            w.destroy()
-        except Exception:
-            pass
+        if cur is not None:
+            if getattr(self, "_panel_active", None) == key:
+                self._panel_active = None
+            outer = getattr(cur, "_panel_outer", None)
+            try:
+                if outer is not None and outer.winfo_exists():
+                    outer.destroy()
+                else:
+                    cur.destroy()
+            except Exception:
+                pass
+        if not self._popups:
+            if getattr(self, "_panel_active", None) == key:
+                self._panel_active = None
+            host = getattr(self, "panel_host", None)
+            if host is not None:
+                try:
+                    host.place_forget()
+                except Exception:
+                    pass
+
+    def _close_active_panel(self):
+        """Close the open panel using its registered cleanup handler when it has one."""
+        key = getattr(self, "_panel_active", None)
+        if not key:
+            # fall back to whatever is in _popups
+            keys = list(getattr(self, "_popups", {}) or {})
+            if not keys:
+                return "break"
+            key = keys[-1]
+        body = self._popups.get(key)
+        if body is None:
+            self._panel_active = None
+            return "break"
+        handler = getattr(body, "close_handler", None)
+        if handler is not None:
+            try:
+                handler()
+            except Exception:
+                pass
+        if self._popups.get(key) is body:
+            self._close_popup(key, body)
+        return "break"
+
+    def _back_to_main(self, key=None):
+        if key is not None and getattr(self, "_panel_active", None) not in (None, key):
+            return "break"
+        if getattr(self, "_panel_active", None) == key or key is None:
+            return self._close_active_panel()
+        return "break"
 
     def _plain_button(self, parent, name, label=None):
         text = label or self.meta.get("buttons", {}).get(name, _pretty(name))
@@ -10729,7 +11849,8 @@ class App:
             if not current_macro():
                 return
             name = self.macros[self.macro_selected].get("name", "")
-            if not messagebox.askyesno(APP_NAME, "Delete macro '%s'?" % name, parent=w):
+            if not self._ui_confirm("Delete macro '%s'?" % name, title="Delete macro",
+                                    yes="Delete", no="Cancel"):
                 return
             if self._macro_recording is not None:
                 self._macro_stop_recording(save=True)
@@ -10862,22 +11983,15 @@ class App:
                 return
             step = steps[step_index]
             typ = step.get("type", "")
-            ed = tk.Toplevel(w)
-            ed.title("Edit macro step")
-            ed.configure(bg=BG)
-            ed.resizable(False, False)
-            try:
-                ed.transient(w)
-                ed.grab_set()
-            except Exception:
-                pass
-            head = tk.Frame(ed, bg=BG)
-            head.pack(fill=tk.X, padx=18, pady=(14, 8))
-            tk.Label(head, text="STEP %d" % (step_index + 1), bg=BG, fg=ACCENT,
+            mst = self._open_modal("Edit macro step")
+            ed = mst["body"]
+            head = tk.Frame(ed, bg=CARD_BG)
+            head.pack(fill=tk.X, pady=(2, 8))
+            tk.Label(head, text="STEP %d" % (step_index + 1), bg=CARD_BG, fg=ACCENT,
                      font=("Segoe UI", 8, "bold")).pack(anchor="w")
-            tk.Label(head, text=self._format_macro_step(step, step_index), bg=BG, fg=FG,
+            tk.Label(head, text=self._format_macro_step(step, step_index), bg=CARD_BG, fg=FG,
                      font=("Segoe UI", 11, "bold")).pack(anchor="w", pady=(2, 0))
-            card, ebody = _ui_card(ed, "Values", {"fill": "x", "padx": 18, "pady": (0, 10)})
+            card, ebody = _ui_card(ed, "Values", {"fill": "x", "pady": (0, 10)})
             vars_ = {}
             entries = []
 
@@ -10908,14 +12022,14 @@ class App:
             if typ in ("button", "button_down", "button_up", "turn"):
                 tk.Label(ebody, text="Names come from buttons.conf, e.g. PAD-1, ERASE, QLINK1.",
                          bg=CARD_BG, fg=MUTED, font=("Segoe UI", 8)).pack(anchor="w", pady=(4, 0))
-            bf = tk.Frame(ed, bg=BG)
-            bf.pack(fill=tk.X, padx=18, pady=(0, 14))
+            bf = tk.Frame(ed, bg=CARD_BG)
+            bf.pack(fill=tk.X, pady=(0, 2))
 
             def save_step():
                 try:
                     delay = int(float(vars_["delay"].get().strip() or "0"))
                 except Exception:
-                    messagebox.showerror(APP_NAME, "Delay must be a whole number of milliseconds.", parent=ed)
+                    self._ui_error("Delay must be a whole number of milliseconds.", title="Edit macro step")
                     return
                 ns = dict(step)
                 ns["delay"] = max(0, min(60000, delay))
@@ -10940,32 +12054,24 @@ class App:
                         ns["x"] = max(0, min(1279, int(float(vars_["x"].get().strip() or "0"))))
                         ns["y"] = max(0, min(799, int(float(vars_["y"].get().strip() or "0"))))
                 except Exception:
-                    messagebox.showerror(APP_NAME, "Check the step values (numbers / profile name).", parent=ed)
+                    self._ui_error("Check the step values (numbers / profile name).", title="Edit macro step")
                     return
                 steps[step_index] = ns
                 save_macros(self.macros)
-                ed.destroy()
+                mst["close"](True)
                 refresh_steps(select_idx=step_index)
                 update_controls()
 
-            RoundButton(bf, "Save", save_step, primary=True, bg=BG, width=100, height=32).pack(side=tk.RIGHT)
-            RoundButton(bf, "Cancel", ed.destroy, bg=BG, width=92, height=32).pack(side=tk.RIGHT, padx=(0, 8))
-            ed.bind("<Return>", lambda e: save_step())
-
-            def cancel_editor(event=None):
-                ed.destroy()
-                return "break"
-            ed.bind("<Escape>", cancel_editor)
-            try:
-                ed.update_idletasks()
-                ew, eh = max(360, ed.winfo_reqwidth()), ed.winfo_reqheight()
-                ex = w.winfo_rootx() + max(0, (w.winfo_width() - ew) // 2)
-                ey = w.winfo_rooty() + max(0, (w.winfo_height() - eh) // 3)
-                ed.geometry("%dx%d+%d+%d" % (ew, eh, ex, ey))
-            except Exception:
-                pass
+            RoundButton(bf, "Save", save_step, primary=True, bg=CARD_BG, width=100, height=32).pack(side=tk.RIGHT)
+            RoundButton(bf, "Cancel", lambda: mst["close"](None), bg=CARD_BG, width=92,
+                        height=32).pack(side=tk.RIGHT, padx=(0, 8))
+            for e in entries:
+                e.bind("<Return>", lambda ev: save_step())
             if entries:
-                entries[0].focus_set()
+                try:
+                    self.root.after(70, lambda: entries[0].focus_set())
+                except Exception:
+                    pass
 
         def edit_selected():
             idx = selected_step()
@@ -11021,17 +12127,42 @@ class App:
         w, new = self._toplevel("bigscreen", "MPC Live Screen (1280x800)", "1280x800")
         if not new:
             return
+        self._big_fit = (0, 0)
         self.big_label = tk.Label(w, bg="#000000", fg="#888888", text="Waiting for MPC screen...",
                                   font=("Segoe UI", 12), bd=0, highlightthickness=0)
-        self.big_label.pack(fill=tk.BOTH, expand=True)
+        self.big_label.pack(expand=True)
         self.big_label.bind("<ButtonPress-1>", self._big_down)
         self.big_label.bind("<B1-Motion>", self._big_move)
         self.big_label.bind("<ButtonRelease-1>", self._big_up)
         self.big_label.bind("<Button-3>", self._big_right)
         w.bind("<Button-3>", self._big_right)
+        try:
+            w.bind("<Configure>", lambda e: self._fit_big_screen(e.width, e.height), add="+")
+        except Exception:
+            pass
         self.big_label.configure(cursor="hand2")
         if HAVE_PIL and self._last_frame_pil is not None:
             self._update_big_screen(self._last_frame_pil)
+
+    def _fit_big_screen(self, w, h):
+        """Fit the 1280x800 Big screen centred in the panel, keeping its aspect ratio."""
+        try:
+            aw, ah = max(64, int(w) - 8), max(40, int(h) - 8)
+            scale = min(aw / 1280.0, ah / 800.0)
+            fw, fh = max(1, int(1280 * scale)), max(1, int(800 * scale))
+        except Exception:
+            return
+        if getattr(self, "_big_fit", None) != (fw, fh):
+            self._big_fit = (fw, fh)
+            try:
+                self.big_label.configure(width=fw, height=fh)
+            except Exception:
+                pass
+            if getattr(self, "_last_frame_pil", None) is not None:
+                try:
+                    self._update_big_screen(self._last_frame_pil)
+                except Exception:
+                    pass
 
     def open_obs(self):
         if self._obs_server is None:
@@ -11043,7 +12174,7 @@ class App:
                 except OSError:
                     server = None
             if server is None:
-                messagebox.showerror(APP_NAME, "Could not start the local OBS output server.", parent=self.root)
+                self._ui_error("Could not start the local OBS output server.", title="OBS output")
                 return
             self._obs_server = server
             actual = server.server_address[1]
@@ -11718,12 +12849,9 @@ class App:
 
             def in_browse():
                 nonlocal in_file_cur
-                try:
-                    path = filedialog.askopenfilename(parent=body.winfo_toplevel(),
-                                                      title="Choose a 16-bit WAV file for MPC input 7/8",
-                                                      filetypes=[("WAV audio", "*.wav"), ("All files", "*.*")])
-                except Exception:
-                    path = ""
+                path = self._ui_pick_open("Choose a 16-bit WAV file for MPC input 7/8",
+                                          initialdir=(os.path.dirname(in_file_cur) if in_file_cur else None),
+                                          filetypes=[("WAV audio", "*.wav"), ("All files", "*.*")])
                 if not path:
                     return
                 in_file_cur = path
@@ -11749,10 +12877,10 @@ class App:
                     if self.record_btn is not None:
                         pass
                     return
-                path = filedialog.asksaveasfilename(parent=body.winfo_toplevel(),
-                                                    title="Record what is sent to the MPC inputs",
-                                                    defaultextension=".wav",
-                                                    filetypes=[("WAV audio", "*.wav")])
+                path = self._ui_pick_save("Record what is sent to the MPC inputs",
+                                          initialdir=(os.path.dirname(in_file_cur) if in_file_cur else None),
+                                          initialfile="mpc_inputs.wav", defaultextension=".wav",
+                                          filetypes=[("WAV audio", "*.wav")])
                 if path:
                     ins.start_record(path)
 
@@ -12016,10 +13144,9 @@ class App:
             save_trail_colors()
 
         def pick_trail_color(key, label):
-            res = colorchooser.askcolor(color=self.trail_colors[key],
-                                        title="Trail colour - " + label, parent=w)
-            if res and res[1]:
-                set_trail_color(key, res[1].lower())
+            color = self._ui_color_dialog(self.trail_colors[key], title="Trail colour - " + label)
+            if color:
+                set_trail_color(key, color.lower())
 
         def apply_palette(palette):
             for k in ("screen", "controls", "hardware"):
@@ -12062,20 +13189,20 @@ class App:
             try:
                 audio_delay = int(round(float(audio_delay_var.get().strip() or "0")))
             except ValueError:
-                messagebox.showerror(APP_NAME, "Audio delay must be a number of milliseconds (0-%d)."
-                                     % AUDIO_DELAY_MAX_MS, parent=w)
+                self._ui_error("Audio delay must be a number of milliseconds (0-%d)."
+                               % AUDIO_DELAY_MAX_MS, title="Settings")
                 return
             if audio_delay < 0 or audio_delay > AUDIO_DELAY_MAX_MS:
-                messagebox.showerror(APP_NAME, "Audio delay must be between 0 and %d ms." % AUDIO_DELAY_MAX_MS,
-                                     parent=w)
+                self._ui_error("Audio delay must be between 0 and %d ms." % AUDIO_DELAY_MAX_MS,
+                               title="Settings")
                 return
             try:
                 fps_cap = int(round(float(screen_fps_var.get().strip() or "0")))
             except ValueError:
-                messagebox.showerror(APP_NAME, "Screen fps cap must be a whole number (0-60).", parent=w)
+                self._ui_error("Screen fps cap must be a whole number (0-60).", title="Settings")
                 return
             if fps_cap < 0 or fps_cap > 60:
-                messagebox.showerror(APP_NAME, "Screen fps cap must be between 0 and 60.", parent=w)
+                self._ui_error("Screen fps cap must be between 0 and 60.", title="Settings")
                 return
             self.set_screen_fps(fps_cap)
             self.audio_delay_ms = audio_delay
@@ -12271,12 +13398,12 @@ class App:
         if not missing:
             return
         title = MODELS.get(self.model, self.model)
-        if not messagebox.askyesno(
-                APP_NAME,
+        if not self._ui_confirm(
                 "The MPC Remote add-in on %s doesn't have the %s button profile yet (%d of its controls are "
                 "missing, e.g. %s).\n\nUpload it now? This replaces /data/mpc-addins/remote/buttons.conf on the "
                 "MPC (over SSH). You can also do it later from Diagnostics." % (
-                    self.conn.host, title, len(missing), ", ".join(missing[:3])), parent=self.root):
+                    self.conn.host, title, len(missing), ", ".join(missing[:3])),
+                title="Upload button profile", yes="Upload now", no="Not now"):
             self.set_status("%s profile not uploaded: some buttons won't work (Diagnostics > Upload profile)" % title)
             return
         self.set_status("Uploading the %s profile..." % title)
@@ -12395,6 +13522,213 @@ class App:
                 parent = ctypes.windll.user32.GetParent(h)
                 self._top_hwnd = parent or h
             return capture_window_client(self._top_hwnd)
+
+    def _record_dir(self):
+        try:
+            d = str(load_config().get("record_dir") or "").strip()
+            if d:
+                os.makedirs(d, exist_ok=True)
+                return d
+        except Exception:
+            pass
+        try:
+            return recorder.videos_dir() if recorder is not None else os.path.expanduser("~")
+        except Exception:
+            return os.path.expanduser("~")
+
+    def _record_start(self):
+        """Start an MP4 recording of the window; returns (ok, error)."""
+        if self.recorder is not None:
+            return True, ""
+        if recorder is None:
+            return False, "Recording needs the bundled recorder module."
+        if os.name != "nt":
+            return False, "Recording captures the window and needs Windows."
+        out_dir = self._record_dir()
+        rec = recorder.Recorder(self._grab_window, self.audio, name="MPC", out_dir=out_dir,
+                                delay_ms=getattr(self, "audio_delay_ms", 0))
+        try:
+            rec.start()
+        except Exception as e:
+            return False, str(e)
+        self.recorder = rec
+        self._record_started_at = time.monotonic()
+        if self.record_btn is not None:
+            try:
+                self.record_btn.set_latched(True)
+            except Exception:
+                pass
+        self.set_status("Recording the window %s to %s" % (
+            "with audio" if self.audio is not None else "without audio", rec.path))
+        return True, ""
+
+    def _record_stop(self, done_cb=None):
+        """Stop recording and save in the background; done_cb(path, err) runs on the UI thread."""
+        rec, self.recorder = self.recorder, None
+        if rec is None:
+            if done_cb is not None:
+                try:
+                    done_cb(None, None)
+                except Exception:
+                    pass
+            return
+        if self.record_btn is not None:
+            try:
+                self.record_btn.set_latched(False)
+            except Exception:
+                pass
+        self.set_status("Saving the recording...")
+
+        def _done(path, err):
+            def fin():
+                self.set_status(("Saved %s" % path) if err is None else ("Recording failed: %s" % err),
+                                error=err is not None)
+                if done_cb is not None:
+                    try:
+                        done_cb(path, err)
+                    except Exception:
+                        pass
+            self.post(fin)
+        rec.finish(_done)
+
+    def open_record_panel(self):
+        w, new = self._toplevel("record", "Record", "760x540")
+        if not new:
+            return
+        self._dialog_header(w, "Window capture", "Record",
+                            "Records this window to an MP4 with the current MPC audio. Needs ffmpeg on the "
+                            "PATH (the file is muxed when you stop).")
+        folder_holder = {"dir": self._record_dir()}
+        card, body = _ui_card(w, "Recording", {"fill": "x", "padx": 18, "pady": (0, 10)})
+        srow = tk.Frame(body, bg=CARD_BG)
+        srow.pack(fill=tk.X, pady=(0, 6))
+        dot = tk.Canvas(srow, width=14, height=14, bg=CARD_BG, highlightthickness=0, bd=0)
+        dot.pack(side=tk.LEFT, padx=(0, 6))
+        status_var = tk.StringVar(master=self.root, value="Idle")
+        tk.Label(srow, textvariable=status_var, bg=CARD_BG, fg=FG,
+                 font=("Segoe UI", 10, "bold")).pack(side=tk.LEFT)
+        path_var = tk.StringVar(master=self.root, value="")
+        path_lbl = tk.Label(body, textvariable=path_var, bg=CARD_BG, fg=DIM, anchor="w",
+                            justify=tk.LEFT, wraplength=820, font=("Segoe UI", 8))
+        path_lbl.pack(fill=tk.X, pady=(0, 8))
+
+        frow = tk.Frame(body, bg=CARD_BG)
+        frow.pack(fill=tk.X, pady=(0, 8))
+        tk.Label(frow, text="Folder", bg=CARD_BG, fg=DIM, font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=(0, 8))
+        folder_var = tk.StringVar(master=self.root, value=folder_holder["dir"])
+        tk.Label(frow, textvariable=folder_var, bg=FIELD_BG, fg=FG, anchor="w",
+                 font=("Segoe UI", 9), padx=8, pady=4, highlightthickness=1,
+                 highlightbackground=FIELD_EDGE).pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        def change_folder():
+            if self.recorder is not None:
+                return
+            chosen = self._ui_pick_folder("Choose recording folder", initialdir=folder_holder["dir"])
+            if chosen and os.path.isdir(chosen):
+                folder_holder["dir"] = chosen
+                folder_var.set(chosen)
+                try:
+                    c = load_config()
+                    c["record_dir"] = chosen
+                    save_config(c)
+                except Exception:
+                    pass
+        RoundButton(frow, "Change\u2026", change_folder, bg=CARD_BG, width=96,
+                    height=28).pack(side=tk.LEFT, padx=(6, 0))
+
+        bf = tk.Frame(body, bg=CARD_BG)
+        bf.pack(fill=tk.X, pady=(6, 0))
+        btn_holder = {"btn": None, "saving": False}
+
+        def start_rec():
+            ok, err = self._record_start()
+            if not ok:
+                self._ui_error(err or "Could not start recording.", title="Record")
+            tick()
+
+        def stop_rec():
+            if self.recorder is None:
+                return
+            btn_holder["saving"] = True
+            try:
+                btn_holder["btn"].set_enabled(False)
+            except Exception:
+                pass
+            status_var.set("Saving the recording...")
+            path_var.set("Finishing the MP4 (ffmpeg) - this can take a few seconds.")
+
+            def done(path, err):
+                btn_holder["saving"] = False
+                if err is None:
+                    status_var.set("Saved")
+                    path_var.set(path or "")
+                else:
+                    status_var.set("Recording failed")
+                    path_var.set(str(err))
+                tick()
+            self._record_stop(done)
+
+        def on_btn():
+            if btn_holder["saving"]:
+                return
+            if self.recorder is not None:
+                stop_rec()
+            else:
+                start_rec()
+
+        btn = RoundButton(bf, "Start recording", on_btn, primary=True, bg=CARD_BG,
+                          width=170, height=34)
+        btn.pack(side=tk.LEFT)
+        btn_holder["btn"] = btn
+
+        def draw_dot(color):
+            try:
+                dot.delete("all")
+                dot.create_oval(2, 2, 12, 12, fill=color, outline="")
+            except Exception:
+                pass
+
+        def tick():
+            try:
+                if not w.winfo_exists():
+                    return
+            except Exception:
+                return
+            try:
+                if btn_holder["saving"]:
+                    btn.set_enabled(False)
+                elif self.recorder is not None:
+                    btn.set_enabled(True)
+                    btn.set_text("Stop & save")
+                    el = max(0, int(time.monotonic() - getattr(self, "_record_started_at",
+                                                               time.monotonic())))
+                    status_var.set("Recording  %02d:%02d" % (el // 60, el % 60))
+                    path_var.set(getattr(self.recorder, "path", ""))
+                    draw_dot(ERR)
+                else:
+                    btn.set_enabled(True)
+                    btn.set_text("Start recording")
+                    if status_var.get().startswith("Recording"):
+                        status_var.set("Idle")
+                    draw_dot("#4a5260")
+            except Exception:
+                pass
+            try:
+                self.root.after(500, tick)
+            except Exception:
+                pass
+        tick()
+
+        tk.Label(body, text="Audio comes from the active MPC audio source (linkaudio-recorder / Remote Screen). "
+                            "A/V delay uses Settings > Audio > Audio delay to match video (ms). The recording "
+                            "captures the whole window, including this panel. Closing the panel or the app while "
+                            "recording finishes and saves the file.",
+                 bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=820,
+                 font=("Segoe UI", 8)).pack(anchor="w", pady=(10, 0))
+        note = tk.Frame(w, bg=BG)
+        note.pack(fill=tk.X, padx=18, pady=(0, 14))
+        tk.Label(note, text="Output folder and file name: MPC YYYY-MM-DD HH.MM.SS.mp4", bg=BG, fg=MUTED,
+                 font=("Segoe UI", 8)).pack(side=tk.LEFT)
 
     def toggle_record(self):
         if self.recorder is None:
@@ -12533,34 +13867,27 @@ def connect_mpc(root, conn):
     try:
         return conn.connect()
     except AddinNeedsRestart as e:
-        if not messagebox.askyesno(APP_NAME, str(e)):
+        if not standalone_message(root, APP_NAME, str(e), confirm=True,
+                                  yes="Restart MPC app", no="Cancel"):
             return None
-        note = tk.Toplevel(root)
-        note.title(APP_NAME)
-        note.configure(bg=BG)
-        note.resizable(False, False)
-        try:
-            note.attributes("-topmost", True)
-        except Exception:
-            pass
-        box = tk.Frame(note, bg=CARD_BG, highlightbackground=CARD_EDGE, highlightthickness=1)
-        box.pack(padx=16, pady=16)
-        tk.Label(box, text="LOADING ADD-INS", bg=CARD_BG, fg=ACCENT,
+        win, head, content, state = _standalone_card(root, APP_NAME)
+        tk.Label(content, text="LOADING ADD-INS", bg=BG, fg=ACCENT,
                  font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=18, pady=(14, 0))
-        tk.Label(box, text="Connecting to the MPC...", bg=CARD_BG, fg=FG,
+        tk.Label(content, text="Connecting to the MPC...", bg=BG, fg=FG,
                  font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=18, pady=(2, 0))
-        tk.Label(box, text="The MPC app is restarting; this can take up to a minute.",
-                 bg=CARD_BG, fg=DIM, font=("Segoe UI", 9)).pack(anchor="w", padx=18, pady=(4, 14))
+        tk.Label(content, text="The MPC app is restarting; this can take up to a minute.",
+                 bg=BG, fg=DIM, font=("Segoe UI", 9)).pack(anchor="w", padx=18, pady=(4, 14))
+        _standalone_show(win, root)
         try:
-            note.update_idletasks()
-            note.update()
+            win.update_idletasks()
+            win.update()
         except Exception:
             pass
         try:
             return conn.connect(force_addin=True)
         finally:
             try:
-                note.destroy()
+                state["close"](None)
             except Exception:
                 pass
 
@@ -12594,6 +13921,10 @@ def main(argv=None):
     host = args.host or os.environ.get("MPC_HOST") or cfg.get("host")
     root = tk.Tk()
     root.withdraw()
+    try:
+        root.overrideredirect(True)         # custom in-app title bar instead of the OS one
+    except Exception:
+        pass
     if not host:
         host = ask_host(root, "")
         if not host:
@@ -12621,11 +13952,11 @@ def main(argv=None):
         knobs = conn.list_knobs()
     except Exception as e:
         try:
-            messagebox.showerror(APP_NAME,
-                                 "Could not connect to %s:\n\n%s\n\n"
-                                 "Check that the MPC is on, SSH is enabled, and mpc-addin-remote is loaded.\n"
-                                 "(You can change the address by editing config.json next to the application "
-                                 "or passing --host.)" % (host, e))
+            standalone_message(root, APP_NAME,
+                               "Could not connect to %s:\n\n%s\n\n"
+                               "Check that the MPC is on, SSH is enabled, and mpc-addin-remote is loaded.\n"
+                               "(You can change the address by editing config.json next to the application "
+                               "or passing --host.)" % (host, e), error=True)
         except Exception:
             pass
         conn.close()
@@ -12646,8 +13977,10 @@ def main(argv=None):
             rs_password = ask_password(root, host)
             if rs_password is None:
                 screen_source = "addin"
-            elif messagebox.askyesno(APP_NAME, "Remember this Remote Screen password on this computer?\n\n"
-                                     "It is stored as plain text in config.json next to the app.", default="no"):
+            elif standalone_message(root, APP_NAME,
+                                    "Remember this Remote Screen password on this computer?\n\n"
+                                    "It is stored as plain text in config.json next to the app.",
+                                    confirm=True, yes="Remember", no="Don't remember"):
                 saved[host] = rs_password
                 cfg["rscreen_passwords"] = saved
                 save_config(cfg)

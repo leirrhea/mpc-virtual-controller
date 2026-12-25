@@ -41,9 +41,16 @@ Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader 
 ## Features
 
 - Live 1280x800 MPC screen stream embedded in the window, click/drag = touch.
-  `Big screen` opens a native 1280x800 live window; right-clicking the remote screen
-  opens it too, and right-clicking inside the Big screen closes it. `Full screen`/F11
-  toggles fullscreen (Esc exits).
+  `Big screen` opens the live screen inside the app as a panel (fitted to 16:10);
+  right-clicking the remote screen opens it too, and right-clicking inside the Big screen
+  (or `← Back` / Esc) returns to the main screen. `Full screen`/F11 toggles fullscreen
+  (Esc exits). The app window is frameless with in-app title-bar controls (minimise,
+  maximise/restore, close), drag-to-move and resize grips on all edges/corners.
+- **Everything inside one window:** Settings, Mixer, Big screen, All buttons, Q-Link modes,
+  Macros, Favorites, OBS output, Diagnostics and Record open as in-app panels below the
+  always-visible toolbar, one at a time, with a `← Back` header; confirmations, errors, the
+  macro step editor, the colour picker and the file/folder pickers are in-app modal cards
+  (no native OS dialogs or popup windows).
 - Measured MPC One+ panel layout: screen, 4x4 pads, Q-Link knob column, Q-LINK
   button + 4 bank LEDs, pad-bank A/B/C/D (+ E/F/G/H), left column (FULL LEVEL ..
   NOTE REPEAT), MAIN/BROWSE/TRACK MIX/TRACK MUTE/NEXT SEQ, MENU/SHIFT, TAP TEMPO
@@ -215,11 +222,11 @@ Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader 
   add-in's effective cap when its `/info` reports `max_fps` and warns when it is
   below 30. See [Raising the add-in stream cap](#raising-the-add-in-stream-cap) for
   the one-time MPC config edit and what happens after an add-in update.
-- **Redesigned windows:** Settings, OBS output, Diagnostics, the MPC address
-  chooser, All buttons and Q-Link modes share card sections, rounded buttons with
-  hover/pressed states, custom checkboxes and dark scrollbars. Settings scrolls when
-  needed. Windows open centred in the desktop work area so the bottom status bar
-  stays above the Windows taskbar.
+- **Redesigned panels:** Settings, OBS output, Diagnostics, the MPC address chooser,
+  All buttons and Q-Link modes share card sections, rounded buttons with hover/pressed
+  states, custom checkboxes and dark scrollbars. Settings scrolls when needed. They open
+  inside the main window (toolbar stays visible, `← Back` header, Esc backs out) and fit
+  the current window size.
 - Settings (host address, skin, click trail options), Diagnostics (health report,
   button capture, profile upload), full button list and Q-Link modes windows.
 - Standalone Windows exe (bundles Python/Tkinter/Pillow); no console window.
@@ -261,8 +268,9 @@ jacob-sabella/mpc-addin-remote#12. See [docs/LIVE3_FORCE.md](docs/LIVE3_FORCE.md
 audio from the MPC's own official screen sharing (MPC OS 3.10.1+, Preferences > Enhancements > Remote
 Screen and Share Audio; no community firmware needed): a direct, unencrypted TCP connection to port 7447,
 outside the SSH tunnel; saving its password is opt-in (plain text in `config.json`). Works with any panel
-(MPC One, Live III, Force). The toolbar's **Record** button writes an MP4 of the window with the current
-audio (needs ffmpeg). Verified on an MPC One+ (MPC OS 3.11.0.12): screen, lossless audio, touch and
+(MPC One, Live III, Force). The toolbar's **Record** button opens an in-app **Record** panel: pick the
+output folder (saved as `record_dir`), start/stop the MP4 recording of the window (needs ffmpeg) and see
+the elapsed time and output path. Verified on an MPC One+ (MPC OS 3.11.0.12): screen, lossless audio, touch and
 MP4 recording. Picture and audio come over the same Remote Screen connection; for the add-in stream
 and Link Audio (or when a recording is still out of sync) use **Audio delay to match video (ms)** in
 Settings > Audio (`audio_delay_ms`), which delays desktop playback and the recorded audio track.
@@ -306,7 +314,8 @@ See [docs/REMOTE_SCREEN.md](docs/REMOTE_SCREEN.md).
    Out 1/2..31/32: fader, balance, mute/solo, master), `Macros`, `All buttons`,
    `Big screen` (hidden while Fast screen is enabled), `Expand: Off` / `Expand: On`
    (lit when the wide layout is active; hidden on the MPC Live III and Force panels,
-   which have a single size), `Full screen`, `OBS`.
+   which have a single size), `Full screen`, `OBS`, `Record`. Panels open inside the
+   main window; `← Back` (or Esc) returns to the main screen.
 
 State files created next to the exe (delete to reset): `config.json`,
 `qlink_bank.txt`, `pad_colors.json`, `button_leds.json`, `macros.json`, `captures/`.
@@ -342,7 +351,7 @@ bank LEDs, button LED CCs), pad-brightness scaling, LED colour mapping, the butt
 profile map, both layout geometries, the cached state loader and config round-trip,
 plus the new MPC discovery, add-in loader, OBS HTTP output helpers and hardware
 button-listener parsing, USB hardware-control decoding, Link Audio channel selection, wave-stream parsing, desktop audio player lifecycle, trail animation/alignment, incremental pad updates, macro recording/editing/playback, pad brightness scaling, fast-screen mode, screen-cap Diagnostics warning, live screen-loop mode switching/reconnect, Link Audio relay auto-reconnect, waveOut/ASIO device selection, expander button state/visibility and Fast-screen toolbar visibility, audio backlog trimming, Live III/Force
-device layouts/profiles/light maps, direct-mode connection liveness, Remote Screen screen sharing/audio and MP4 recording, the on-screen stream status notices, the audio/video sync delay, the Force data-wheel touch mapping, and the virtual Q-Link panel + A/B crossfader card / on-screen widget detection/mapping/CC bridge, double-click reset, crossfader screen read-back, the saved Remote Screen source preference, the restart-relaunch helper, the Big screen right-click close, and the side-panel Q-Link twist hit-test/CC send/per-slot state updates, the USB audio source / MPC inputs USB / screen fps cap / Virtual ASIO feed settings, and the USB capture bridge / tap feed toggles. 158 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
+device layouts/profiles/light maps, direct-mode connection liveness, Remote Screen screen sharing/audio and MP4 recording, the on-screen stream status notices, the audio/video sync delay, the Force data-wheel touch mapping, and the virtual Q-Link panel + A/B crossfader card / on-screen widget detection/mapping/CC bridge, double-click reset, crossfader screen read-back, the saved Remote Screen source preference, the restart-relaunch helper, the Big screen right-click close, and the side-panel Q-Link twist hit-test/CC send/per-slot state updates, the USB audio source / MPC inputs USB / screen fps cap / Virtual ASIO feed settings, the USB capture bridge / tap feed toggles, the in-app file-browser helpers and the no-native-dialogs guard. 167 tests, all passing. The armv7 `usbmon_reader` helper was additionally tested on
 the MPC One+ against live usbmon traffic; the add-in check returned `running` on
 the MPC, the OBS output stream was fetched live, and discovery was verified with a
 mock network (the build VM is behind NAT, not on the MPC's LAN).

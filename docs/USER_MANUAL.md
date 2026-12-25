@@ -59,16 +59,27 @@ Files written next to the exe (delete to reset): `config.json`, `qlink_bank.txt`
 ## 3. Main window tour
 
 - **Toolbar (top):** `OBS`, `Full screen` (also F11, Esc exits), `Expand: Off/On` (wide
-  layout, MPC One only), `Big screen` (1280×800 live window; hidden while Fast screen is
+  layout, MPC One only), `Big screen` (live 1280x800 screen, hidden while Fast screen is
   on), `All buttons`, `Macros`, `Favorites`, `Mixer`, `Q-Link modes`, `Settings`,
-  `Diagnostics`, `Record`.
+  `Diagnostics`, `Record`. Clicking a toolbar button opens that panel **inside the app
+  window**, below the toolbar; the toolbar stays visible, one panel is open at a time, and
+  the panel header has a `← Back` button (Esc also goes back) to return to the main
+  screen.
+- **Window frame:** the app window has no OS title bar. Its top row is the in-app title
+  bar (app name, link dot, `_` minimise, `□` maximise/restore, `✕` close); drag it to move
+  the window, double-click it to maximise/restore, and drag the window edges/corners to
+  resize. The button is also on the Windows taskbar. `Full screen`/F11 fills the screen.
+- **Dialogs:** confirmations, errors, the macro step editor, the colour picker and the
+  file/folder pickers (Browse, Record what is sent, folder choices) are drawn inside the
+  app, not as native Windows dialogs; the first-run connect dialog and password prompt use
+  the same frameless style.
 - **Panel (centre):** the MPC hardware layout. Click a button to press it; click-and-hold
   (or right-click to latch) where a hold is needed. Drag Q-Link knobs up/down and the data
   dial left/right/up/down; a click without drag is a press. Pads show live RGB colours from
   the MPC, and pad/button LEDs mirror the hardware.
 - **Live screen:** the MPC touchscreen. Click/drag on it to touch/drag on the MPC. Right-click
-  the remote screen to open the Big screen window; right-click inside Big screen closes it.
-  `Full screen`/F11 toggles fullscreen.
+  the remote screen to open the Big screen panel; right-click inside it (or `← Back` / Esc)
+  returns to the main screen. `Full screen`/F11 toggles fullscreen.
 - **Side column:** `FAVORITES` (quick-action tiles, empty on first run) and `Q-LINK` (current
   bank or all 16 Q-Links, when enabled in Settings), plus the optional Project A/B crossfader.
 - **Status bar (bottom):** connection state on the left (e.g. `Connected to 192.168.1.72 ·
@@ -228,7 +239,13 @@ set all three at once. Colours save to `config.json`.
 
 ---
 
-## 5. Toolbar windows
+## 5. In-app panels (toolbar windows)
+
+Every toolbar window opens as a panel inside the main window, covering the content area
+below the toolbar. The toolbar stays visible, one panel is open at a time (clicking another
+toolbar button switches panels and runs the old panel's cleanup), and the header shows a
+`← Back` button plus the panel title; Esc also goes back.
+
 
 - **All buttons** — searchable list of every button in the hardware profile. Left-click
   sends a press; right-click holds/latches until released.
@@ -259,10 +276,13 @@ set all three at once. Colours save to `config.json`.
 - **Q-Link modes** - one-click buttons for the panel's Q-Link mode buttons (Screen, Program,
   Project, Pad Scene, Pad Param) and Q-LINK bank; the 4 LEDs above the panel's Q-LINK button
   show the current bank.
-- **Big screen** — standalone 1280×800 live screen window (right-click the remote screen to
-  open; right-click inside to close). Hidden while Fast screen is enabled.
-- **Record** — records an MP4 of the app window with the current audio (requires `ffmpeg` on
-  PATH). The audio delay setting is applied so sound stays in sync.
+- **Big screen** — the live 1280x800 screen fitted to the panel (right-click the remote screen
+  to open; right-click inside it or `← Back` closes it). Hidden while Fast screen is enabled.
+- **Record** — opens the in-app Record panel: recording status with elapsed time, output
+  folder (**Change…** opens the in-app folder picker; saved as `record_dir`), **Start
+  recording** / **Stop & save**, and the saved path. Records an MP4 of the app window with
+  the current audio (requires `ffmpeg` on PATH); the audio delay setting is applied so
+  sound stays in sync. Closing the panel does not stop a recording in progress.
 - **OBS** — starts a local browser-source page (`http://localhost:6721/obs` full controller
   view; `?view=screen` clean 1280×800 MPC screen only). The page's **Sound** section can carry
   MPC audio to the browser; tick "Control audio via OBS" on the Browser source for that. If
@@ -352,6 +372,7 @@ Notes:
 | `audio_delay_ms` | A/V delay in ms (0–2000) |
 | `tap_pair` | direct tap output pair: `all` = Mixer (all outputs), or a pair id `0`..`15` (Out 1/2..31/32 raw) |
 | `mixer` | Mixer state: `{"master": 1.0, "channels": [{"gain", "pan", "mute", "solo"} × 16]}` (gain 0..2, pan -1..+1) |
+| `record_dir` | output folder for **Record** recordings (default `Videos\MPC Virtual Controller`) |
 | `asio_share` / `usb_capture_publish` | MPC Virtual ASIO feed, exclusive: `asio_share: true` = SSH/LAN engine tap (all 32 ch, default when `usb_capture_publish` is false); `usb_capture_publish: true` = USB capture (MPC Out 1/2 with the standard gadget, all 32 ch with the 32-channel USB audio add-in); both false = Off. USB wins if both are true at startup. Set in Settings → MPC Virtual ASIO feed |
 | `input_desktop_on` | send desktop loopback to the MPC |
 | `input_device_on` / `input_device_index` / `input_device_name` | send a Windows input device |
