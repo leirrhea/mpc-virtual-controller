@@ -2863,8 +2863,38 @@ def mix_tap_outputs(samples, nch, nframes, gains):
     """Mix the 16 stereo pairs in an int16 array (nch interleaved channels) to stereo.
 
     gains: iterable of (pair_index, gainL_q15, gainR_q15), 32768 = unity. Returns an
-    array('h') of 2*nframes samples, clipped to int16. Pure stdlib, no numpy dependency.
+    array('h') of 2*nframes samples, clipped to int16. Uses numpy when available (the
+    all-16-pairs USB mix took ~35 % of a core in pure Python per-sample loops), with a
+    pure-stdlib fallback.
     """
+    if _np is not None and nframes > 0:
+        try:
+            arr = _np.frombuffer(samples, dtype="<i2")
+            if arr.size >= nframes * nch:
+                arr = arr[:nframes * nch].reshape(nframes, nch).astype(_np.int64)
+                L = _np.zeros(nframes, dtype=_np.int64)
+                R = _np.zeros(nframes, dtype=_np.int64)
+                for (k, gl, gr) in gains:
+                    base = 2 * k
+                    if base >= nch:
+                        continue
+                    if gl == 32768:
+                        L += arr[:, base]
+                    elif gl:
+                        L += (arr[:, base] * int(gl) + 16384) >> 15
+                    if base + 1 < nch:
+                        if gr == 32768:
+                            R += arr[:, base + 1]
+                        elif gr:
+                            R += (arr[:, base + 1] * int(gr) + 16384) >> 15
+                out = _np.empty((nframes, 2), dtype=_np.int16)
+                out[:, 0] = _np.clip(L, -32768, 32767)
+                out[:, 1] = _np.clip(R, -32768, 32767)
+                res = array.array("h")
+                res.frombytes(out.tobytes())
+                return res
+        except Exception:
+            pass
     acc = [0] * (nframes * 2)
     for (k, gl, gr) in gains:
         base = 2 * k
@@ -6735,7 +6765,12 @@ class App:
         if getattr(self, "device_layout", None):
             self._layout_device_leds(sc)
             return
+        # Transport LEDs sit above the REC / OVER DUB / PLAY buttons (red, red, green); they
+        # use CC values 73/80/82 directly, so skip the generic cap overlay for those buttons.
+        transport_names = {"RECORD", "OVERDUB", "PLAY"}
         for name, val in self.button_leds.items():
+            if name in transport_names:
+                continue
             rgb = led_colour(val, name)
             rect = self.button_rects.get(name)
             if rgb is None or not rect:
@@ -6753,6 +6788,7 @@ class App:
                 self.canvas.create_image(cx, cy, anchor="center", image=photo, tags=("btleds",))
             except Exception:
                 return
+        self._draw_transport_leds(sc)
         try:
             self.canvas.tag_raise("screen")
             self.canvas.tag_raise("latched")
@@ -6762,6 +6798,64 @@ class App:
             self.canvas.tag_raise("screen_notice")
         except Exception:
             pass
+
+    TRANSPORT_LEDS = (
+        ("RECORD", (255, 62, 48), "red"),      # LED above REC
+        ("OVERDUB", (255, 62, 48), "red"),     # LED above OVER DUB
+        ("PLAY", (64, 228, 96), "green"),      # LED above PLAY
+    )
+
+    def _draw_transport_leds(self, sc):
+        """Draw the three MPC One transport LEDs (red above REC and OVER DUB, green above PLAY).
+
+        The MPC reports their state as button LED CCs 73 (RECORD), 80 (OVERDUB), 82 (PLAY):
+        0 = off, 1/2 = dim, 3/4 = bright (REC/OVER DUB also blink while armed/recording, and
+        the CC stream updates the same way).
+        """
+        if getattr(self, "model", "one") != "one" or getattr(self, "device_layout", None):
+            return
+        bg = (14, 13, 13)
+
+        def hexc(rgb):
+            return "#%02x%02x%02x" % tuple(max(0, min(255, int(round(v)))) for v in rgb)
+
+        def blend(rgb, a):
+            return hexc(tuple(rgb[i] * a + bg[i] * (1.0 - a) for i in range(3)))
+        for name, rgb, _label in self.TRANSPORT_LEDS:
+            rect = self.button_rects.get(name)
+            if not rect:
+                continue
+            x, y, w, h = rect
+            # The hardware transport LEDs sit above the black housing that holds the five transport
+            # buttons (and their labels), not inside it.
+            hr = getattr(self, "housing_rect", None)
+            led_y = (hr[1] - 6.0) if hr else (y - 27.0)
+            cx, cy = self._px(x + w / 2.0, led_y)
+            r = max(2.0, 3.2 * sc)
+            try:
+                val = int(self.button_leds.get(name, 0) or 0)
+            except Exception:
+                val = 0
+            level = 1.0 if val >= 3 else (0.55 if val in (1, 2) else 0.0)
+            if level <= 0.0:
+                # unlit lens (still visible, like the hardware)
+                self.canvas.create_oval(cx - r, cy - r, cx + r, cy + r, fill="#231c19",
+                                        outline="#453832", width=max(1.0, 0.8 * sc), tags=("btleds",))
+                self.canvas.create_oval(cx - r * 0.45, cy - r * 0.55, cx + r * 0.05, cy - r * 0.05,
+                                        fill="#2e2521", outline="", tags=("btleds",))
+                continue
+            core = tuple(rgb[i] * (0.72 + 0.28 * level) for i in range(3))
+            # glow halo (small blended discs, Tk canvas has no alpha)
+            for rad, a in ((2.05, 0.10), (1.6, 0.20), (1.2, 0.36)):
+                rr = r * rad
+                self.canvas.create_oval(cx - rr, cy - rr, cx + rr, cy + rr,
+                                        fill=blend(core, a * level), outline="", tags=("btleds",))
+            self.canvas.create_oval(cx - r, cy - r, cx + r, cy + r, fill=hexc(core),
+                                    outline=hexc(tuple(min(255, c * 1.15 + 30) for c in core)),
+                                    width=max(1.0, 0.7 * sc), tags=("btleds",))
+            self.canvas.create_oval(cx - r * 0.45, cy - r * 0.55, cx + r * 0.05, cy - r * 0.05,
+                                    fill=hexc(tuple(255 - (255 - c) * 0.35 for c in core)),
+                                    outline="", tags=("btleds",))
 
     LIT = {"REC": (255, 60, 50), "OVERDUB": (255, 60, 50), "STOP": (255, 150, 30), "PLAY": (70, 230, 90),
            "PLAY-START": (70, 230, 90)}

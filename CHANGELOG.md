@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **MPC One transport LEDs in the UI:** the three hardware transport LEDs are now drawn above the
+  transport-button housing: red above **REC**, red above **OVER DUB**, green above **PLAY**. They
+  follow the MPC's button-LED CCs 73/80/82 (off = dark lens, dim, bright; REC/OVER DUB blink while
+  armed/recording just like the hardware). The generic white button-cap overlay no longer covers
+  those three caps.
+- **Faster USB mixer:** `mix_tap_outputs` now uses numpy when available (all 16 pair faders at once
+  took ~35 % of a core in pure Python; now ~2 %), with the pure-stdlib fallback kept.
 - **USB audio quality fixes (32-channel capture path):** the 32-channel USB capture was dropping
   large parts of the stream when the MPC project was playing. Profile: `UsbCaptureBridge` converted
   WASAPI float32 samples to int16 in a pure-Python per-sample loop (~43 % of a core for the two
