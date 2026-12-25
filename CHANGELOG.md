@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **32-channel USB capture (dual-function MPC USB Audio add-in):** `UsbCaptureBridge` now opens
+  both capture endpoints of the 32-channel USB gadget (`MPC USB Audio` = engine Out 1/2..15/16
+  and `MPC USB Audio 2` = Out 17/18..31/32, 16 ch each) and merges them into 32 interleaved
+  int16 channels for `Local\MPCVC-Tap` (the MPC Virtual ASIO driver now receives all 16 stereo
+  engine output pairs over USB) and for the Mixer's USB-source meters (all 16 strips). If the
+  second endpoint cannot be opened the primary keeps running; standard 2/4-channel gadgets
+  still work (Out 1/2 only). A stalled/disconnected capture endpoint (MPC restart, USB
+  re-enumeration) now makes the bridge reopen the endpoints instead of waiting forever.
+  `WaveOutSink` now prefers the primary `MPC USB Audio` render endpoint over `MPC USB Audio 2`,
+  so desktop audio sent over USB lands on MPC inputs 1/2. UI labels updated: "USB audio
+  capture (MPC outputs over USB)".
 - **Direct-tap mixer (16 output pairs):** new **Mixer** toolbar window (`mixer` in config.json)
   mixes the MPC engine's 16 stereo output pairs (Out 1/2..31/32) from the direct tap with a
   per-pair fader (0-200%, double-click = 100%), balance (-100..+100, double-click = centre),
@@ -21,9 +32,10 @@
   pair` or `no data` when the direct tap is not running. Peaks are collected in
   `MpcTapAudio._emit` only while the Mixer window is open (`metering` flag, `_update_meters`,
   `meters()`), so there is no cost when it is closed. The meters also follow the active USB
-  audio source (`UsbCaptureBridge.meters()`): the stereo USB capture peak is shown on the
-  Out 1/2 strip and the master strip with a `USB audio capture (stereo): peak … dBFS` status
-  line (USB carries only Out 1/2 + In 1/2), so the bars work in USB mode too. Mixer footer
+  audio source (`UsbCaptureBridge.meters()`): with the 32-channel USB gadget all 16 strips
+  show the raw pair levels and the status line reads e.g. `USB audio live (32 ch): mix
+  -12.0 dBFS · loudest Out 1/2 -0.5 dBFS`; with a standard 2/4-channel MPC USB Audio only the Out 1/2
+  strip and master strip show it. Mixer footer
   is packed before the strips card and the window is 630 px tall so Reset mixer / Close are
   no longer cropped.
 

@@ -139,7 +139,10 @@ Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader 
   channels of the selected driver; ASIO setup errors appear in the Audio card and
   the status bar. The **MPC audio source** dropdown also offers **USB audio (MPC USB Audio
   capture)** (`"audio_source": "usb"`), which plays MPC Out 1/2 from the MPC USB Audio
-  capture device instead of the SSH tap or Link Audio, and Settings > MPC inputs has
+  capture device instead of the SSH tap or Link Audio (with the 32-channel USB audio add-in
+  two capture endpoints exist, `MPC USB Audio` + `MPC USB Audio 2`; the app merges them
+  into all 32 engine output channels for the MPC Virtual ASIO ring and the Mixer's USB
+  meters), and Settings > MPC inputs has
   **Send Desktop audio over USB (MPC USB Audio → MPC inputs 1/2)** (`"input_usb_device":
   "MPC USB Audio"`, no Wi-Fi/SSH audio; the Windows default output stays the normal
   speakers). The bottom status bar shows

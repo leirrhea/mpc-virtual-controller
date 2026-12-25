@@ -2678,7 +2678,7 @@ def meter_fraction(peak, floor_db=-60.0):
 ASIO_FEED_LABELS = {
     "off": "Off",
     "tap": "SSH/LAN engine tap (all 32 channels)",
-    "usb": "USB audio capture (MPC Out 1/2)",
+    "usb": "USB audio capture (MPC outputs over USB)",
 }
 
 # Shared memory ring read by the virtual ASIO driver (tools/virtual_asio/mpc_virtual_asio.cpp).
@@ -2777,13 +2777,14 @@ class TapSharedPublisher:
 
 
 class UsbCaptureBridge:
-    """Publish the MPC USB Audio capture (MPC Out 1/2 over USB) into Local\\\\MPCVC-Tap.
+    """Publish the MPC USB Audio capture (engine output pairs over USB) into Local\\MPCVC-Tap.
 
-    The MPC USB Audio gadget's capture endpoint (4 ch WASAPI shared, float 44.1 kHz) is
-    to_host=out1,out2,in1,in2: channels 0/1 are the MPC's Out 1/2. They are written into
-    the 32-channel engine-tap ring (channels 0/1; the other 30 stay zero) so the
-    MPC Virtual ASIO driver and MixPlexus receive MPC audio over USB instead of the
-    Wi-Fi/SSH engine tap. The other 30 engine outputs are not available over USB.
+    With the 32-channel USB gadget two capture endpoints exist: "MPC USB Audio" (engine
+    Out 1/2..15/16, 16 ch) and "MPC USB Audio 2" (Out 17/18..31/32, 16 ch). Both are opened
+    (WASAPI shared, float 44.1 kHz) and merged into 32 interleaved int16 channels for the
+    MPC Virtual ASIO ring and the Mixer meters; channels 0/1 (Out 1/2) feed the stereo
+    DesktopAudioPlayer. Older single-endpoint gadgets (2/4/16 ch) still work (a 4-channel
+    gadget carries out1,out2,in1,in2: only its first two channels are used).
     """
 
     def __init__(self):
@@ -2802,20 +2803,21 @@ class UsbCaptureBridge:
         self._subs = set()                      # queues of LA PCM records for DesktopAudioPlayer
         self.metering = False                   # set by the Mixer window for signal bars
         self.meter_peak = 0.0
+        self.meter_peaks = [0.0] * MIXER_PAIRS
         self.meter_time = 0.0
 
     def meters(self):
-        """(per_pair_peaks[16], mixed_peak, live) for the Mixer window when USB audio plays.
-
-        The USB capture is stereo (MPC Out 1/2), so only pair 0 carries signal.
-        """
+        """(per_pair_peaks[16], mix_peak, live) for the Mixer window when USB audio plays."""
         age = time.monotonic() - self.meter_time if self.meter_time else 999.0
         if age > 0.6:
             return [0.0] * MIXER_PAIRS, 0.0, False
-        pk = float(self.meter_peak or 0.0)
-        peaks = [0.0] * MIXER_PAIRS
-        peaks[0] = pk
-        return peaks, pk, True
+        peaks = list(getattr(self, "meter_peaks", None) or [])
+        if len(peaks) < MIXER_PAIRS:
+            peaks += [0.0] * (MIXER_PAIRS - len(peaks))
+        if not any(peaks) and self.meter_peak:
+            peaks[0] = float(self.meter_peak)
+        mixpk = max(peaks) if peaks else 0.0
+        return peaks, mixpk, True
 
     def subscribe(self):
         q = queue.Queue(maxsize=256)
@@ -2829,7 +2831,7 @@ class UsbCaptureBridge:
             self._subs.discard(q)
 
     def enable_share(self):
-        """Publish the USB capture (MPC Out 1/2) into Local\\MPCVC-Tap for MPC Virtual ASIO."""
+        """Publish the USB capture (MPC outputs) into Local\\MPCVC-Tap for MPC Virtual ASIO."""
         self.share = True
         self.start()
 
@@ -2873,18 +2875,24 @@ class UsbCaptureBridge:
         return {"running": self.running, "error": self.error, "blocks": self.blocks,
                 "peak": round(self.peak, 4), "channels": self.channels, "rate": self.rate,
                 "device": self.device, "via": "usb",
-                "source": "MPC USB Audio capture (MPC Out 1/2 over USB)",
+                "source": "MPC USB Audio capture (MPC outputs over USB)",
                 "nch": 2, "peers": 1 if self.running else 0,
                 "remote_error": self.error}
 
     @staticmethod
-    def _find_endpoint():
+    def _find_endpoints():
+        """Active capture endpoints of the MPC USB Audio gadget, primary first.
+
+        Returns dicts {devid, name, desc, role}: role 0 = "MPC USB Audio" (Out 1/2..15/16),
+        role 1 = "MPC USB Audio 2" (Out 17/18..31/32, optional second USB function).
+        """
         import winreg
         root = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture"
         try:
             k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, root)
         except Exception:
-            return None
+            return []
+        prim, sec = [], []
         for i in range(winreg.QueryInfoKey(k)[0]):
             g = winreg.EnumKey(k, i)
             try:
@@ -2894,11 +2902,21 @@ class UsbCaptureBridge:
                 with winreg.OpenKey(k, g + r"\Properties") as pk:
                     desc = winreg.QueryValueEx(pk, "{b3f8fa53-0004-438e-9003-51a46e139bfc},6")[0]
                     name = winreg.QueryValueEx(pk, "{a45c254e-df1c-4efd-8020-67d146a850e0},2")[0]
-                if "MPC USB Audio" in desc:
-                    return "{0.0.1.00000000}.%s" % g, name, desc
+                if "MPC USB Audio" not in desc:
+                    continue
+                ep = {"devid": "{0.0.1.00000000}.%s" % g, "name": name, "desc": desc}
+                if "MPC USB Audio 2" in desc:
+                    sec.append(dict(ep, role=1))
+                else:
+                    prim.append(dict(ep, role=0))
             except Exception:
                 continue
-        return None
+        out = []
+        if prim:
+            out.append(prim[0])
+        if sec:
+            out.append(sec[0])
+        return out
 
     def _run(self):
         while not self._stop.is_set():
@@ -2913,12 +2931,10 @@ class UsbCaptureBridge:
 
     def _capture_loop(self):
         """Returns True when stopped normally (or device missing is a retry: returns False)."""
-        found = self._find_endpoint()
-        if not found:
+        eps = self._find_endpoints()
+        if not eps:
             self.error = "MPC USB Audio capture endpoint not found"
             return False
-        devid, name, desc = found
-        self.device = "%s (%s)" % (name, desc)
         import mvc_inputs as mi_
         ole32 = ctypes.windll.ole32
         ole32.CoInitializeEx(None, 0)
@@ -2928,187 +2944,257 @@ class UsbCaptureBridge:
         if hr != 0 or not enum.value:
             self.error = "CoCreateInstance failed 0x%08x" % (hr & 0xffffffff)
             return False
-        dev = ctypes.c_void_p()
-        hr = mi_._com_call(enum, 5, ctypes.c_long, [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_void_p)],
-                           devid, ctypes.byref(dev))
-        if hr != 0 or not dev.value:
-            self.error = "GetDevice failed 0x%08x" % (hr & 0xffffffff)
-            return False
-        client = ctypes.c_void_p()
-        iid = mi_._guid(mi_._IID_IAUDIO_CLIENT)
-        hr = mi_._com_call(dev, 3, ctypes.c_long,
-                           [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
-                           ctypes.byref(iid), 23, None, ctypes.byref(client))
-        if hr != 0 or not client.value:
-            self.error = "Activate(IAudioClient) failed 0x%08x" % (hr & 0xffffffff)
-            return False
-        pfmt = ctypes.c_void_p()
-        hr = mi_._com_call(client, 8, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(pfmt))
-        if hr != 0 or not pfmt.value:
-            self.error = "GetMixFormat failed 0x%08x" % (hr & 0xffffffff)
-            return False
-        wf = ctypes.cast(pfmt, ctypes.POINTER(mi_._WAVEFORMATEX)).contents
-        tag, nch, rate, bps = wf.wFormatTag, wf.nChannels, wf.nSamplesPerSec, wf.wBitsPerSample
-        is_float = (tag == 3)
-        if tag == 0xFFFE:
-            sub = ctypes.string_at(ctypes.cast(pfmt, ctypes.c_void_p).value + 24, 16)
-            is_float = (bytes(sub) == bytes(mi_._guid(mi_._SUBTYPE_FLOAT)))
-        self.channels, self.rate = int(nch), int(rate)
-        # Shared-mode capture, event-driven: the thread blocks in WaitForSingleObject
-        # until the engine has a packet instead of re-polling every 2 ms (fewer GIL
-        # wakeups, lower latency). Falls back to polling if the event path fails.
         k32 = ctypes.windll.kernel32
         k32.CreateEventW.restype = wintypes.HANDLE
         k32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
-        k32.WaitForSingleObject.restype = wintypes.DWORD
-        k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        k32.WaitForMultipleObjects.restype = wintypes.DWORD
+        k32.WaitForMultipleObjects.argtypes = [wintypes.DWORD, ctypes.c_void_p, wintypes.BOOL, wintypes.DWORD]
         k32.CloseHandle.restype = wintypes.BOOL
         k32.CloseHandle.argtypes = [wintypes.HANDLE]
-        ev = k32.CreateEventW(None, False, False, None)
-        use_events = False
-        if ev:
-            hr = mi_._com_call(client, 3, ctypes.c_long,
-                               [ctypes.c_int, ctypes.c_uint32, ctypes.c_longlong, ctypes.c_longlong,
-                                ctypes.c_void_p, ctypes.c_void_p], 0, 0x00040000, 0, 0, pfmt, None)
-            if hr == 0:
-                hr = mi_._com_call(client, 13, ctypes.c_long, [wintypes.HANDLE], ev)
-                use_events = (hr == 0)
-        if not use_events:
-            hr = mi_._com_call(client, 3, ctypes.c_long,
-                               [ctypes.c_int, ctypes.c_uint32, ctypes.c_longlong, ctypes.c_longlong,
-                                ctypes.c_void_p, ctypes.c_void_p], 0, 0, 10000000, 0, pfmt, None)
-            if hr != 0:
+
+        def open_one(ep):
+            dev = ctypes.c_void_p()
+            hr = mi_._com_call(enum, 5, ctypes.c_long, [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_void_p)],
+                               ep["devid"], ctypes.byref(dev))
+            if hr != 0 or not dev.value:
+                raise RuntimeError("GetDevice failed 0x%08x" % (hr & 0xffffffff))
+            client = ctypes.c_void_p()
+            iid = mi_._guid(mi_._IID_IAUDIO_CLIENT)
+            hr = mi_._com_call(dev, 3, ctypes.c_long,
+                               [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                               ctypes.byref(iid), 23, None, ctypes.byref(client))
+            if hr != 0 or not client.value:
+                raise RuntimeError("Activate(IAudioClient) failed 0x%08x" % (hr & 0xffffffff))
+            pfmt = ctypes.c_void_p()
+            hr = mi_._com_call(client, 8, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(pfmt))
+            if hr != 0 or not pfmt.value:
+                raise RuntimeError("GetMixFormat failed 0x%08x" % (hr & 0xffffffff))
+            wf = ctypes.cast(pfmt, ctypes.POINTER(mi_._WAVEFORMATEX)).contents
+            tag, nch, rate, bps = wf.wFormatTag, wf.nChannels, wf.nSamplesPerSec, wf.wBitsPerSample
+            is_float = (tag == 3)
+            if tag == 0xFFFE:
+                sub = ctypes.string_at(ctypes.cast(pfmt, ctypes.c_void_p).value + 24, 16)
+                is_float = (bytes(sub) == bytes(mi_._guid(mi_._SUBTYPE_FLOAT)))
+            ev = k32.CreateEventW(None, False, False, None)
+            use_events = False
+            if ev:
+                hr = mi_._com_call(client, 3, ctypes.c_long,
+                                   [ctypes.c_int, ctypes.c_uint32, ctypes.c_longlong, ctypes.c_longlong,
+                                    ctypes.c_void_p, ctypes.c_void_p], 0, 0x00040000, 0, 0, pfmt, None)
+                if hr == 0:
+                    hr = mi_._com_call(client, 13, ctypes.c_long, [wintypes.HANDLE], ev)
+                    use_events = (hr == 0)
+            if not use_events:
+                hr = mi_._com_call(client, 3, ctypes.c_long,
+                                   [ctypes.c_int, ctypes.c_uint32, ctypes.c_longlong, ctypes.c_longlong,
+                                    ctypes.c_void_p, ctypes.c_void_p], 0, 0, 10000000, 0, pfmt, None)
+                if hr != 0:
+                    if ev:
+                        k32.CloseHandle(ev)
+                    raise RuntimeError("IAudioClient.Initialize(capture) failed 0x%08x" % (hr & 0xffffffff))
+            cap = ctypes.c_void_p()
+            iid = mi_._guid(mi_._IID_IAUDIO_CAPTURE)
+            hr = mi_._com_call(client, 14, ctypes.c_long, [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                               ctypes.byref(iid), ctypes.byref(cap))
+            if hr != 0 or not cap.value:
                 if ev:
                     k32.CloseHandle(ev)
-                self.error = "IAudioClient.Initialize(capture) failed 0x%08x" % (hr & 0xffffffff)
-                return False
-        cap = ctypes.c_void_p()
-        iid = mi_._guid(mi_._IID_IAUDIO_CAPTURE)
-        hr = mi_._com_call(client, 14, ctypes.c_long, [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
-                           ctypes.byref(iid), ctypes.byref(cap))
-        if hr != 0 or not cap.value:
-            if ev:
-                k32.CloseHandle(ev)
-            self.error = "GetService(IAudioCaptureClient) failed 0x%08x" % (hr & 0xffffffff)
-            return False
-        mi_._com_call(client, 10, ctypes.c_long, [])          # Start
-        self.running = True
-        self.error = ""
-        pend = array.array("h")                              # stereo int16 left/right frames
-        try:
-            while not self._stop.is_set():
-                got = 0
-                if use_events:
-                    k32.WaitForSingleObject(ev, 20)
-                for _ in range(50):
-                    pn = wintypes.UINT(0)
-                    mi_._com_call(cap, 5, ctypes.c_long, [ctypes.POINTER(wintypes.UINT)], ctypes.byref(pn))
-                    if pn.value == 0:
-                        break
-                    data = ctypes.c_void_p()
-                    nf = wintypes.UINT(0)
-                    flags = wintypes.DWORD(0)
-                    dpos = ctypes.c_ulonglong(0)
-                    qpc = ctypes.c_ulonglong(0)
-                    hr = mi_._com_call(cap, 3, ctypes.c_long,
-                                       [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.UINT),
-                                        ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(ctypes.c_ulonglong),
-                                        ctypes.POINTER(ctypes.c_ulonglong)],
-                                       ctypes.byref(data), ctypes.byref(nf), ctypes.byref(flags),
-                                       ctypes.byref(dpos), ctypes.byref(qpc))
-                    if hr != 0:
-                        break
-                    if nf.value:
-                        if flags.value & 0x2 or not data.value:
-                            pend.extend(b"\x00" * (nf.value * 4))
-                        else:
-                            bps_b = bps // 8
-                            raw = ctypes.string_at(data.value, nf.value * nch * bps_b)
-                            try:
-                                # Convert only ch0/ch1 with C-level array slicing: the old
-                                # per-sample Python loop over all nch channels held the GIL
-                                # on every ~10 ms device packet (stalling sender/player).
-                                if is_float and bps_b == 4:
-                                    a = array.array("f")
-                                    a.frombytes(raw)
-                                    lf = a[0::nch]
-                                    rf = a[1::nch] if nch > 1 else lf
-                                    try:
-                                        lh = array.array("h", [32767 if v > 1.0 else (-32768 if v < -1.0 else int(v * 32767.0)) for v in lf])
-                                        rh = lh if rf is lf else array.array("h", [32767 if v > 1.0 else (-32768 if v < -1.0 else int(v * 32767.0)) for v in rf])
-                                    except (ValueError, OverflowError):     # NaN etc.
-                                        def f2h(v):
-                                            if v != v:
-                                                return 0
-                                            return 32767 if v > 1.0 else (-32768 if v < -1.0 else int(v * 32767.0))
-                                        lh = array.array("h", [f2h(v) for v in lf])
-                                        rh = lh if rf is lf else array.array("h", [f2h(v) for v in rf])
-                                elif bps_b == 2:
-                                    a = array.array("h")
-                                    a.frombytes(raw)
-                                    if nch == 2:
-                                        pend.extend(a)
-                                        lh = rh = None
-                                    else:
-                                        lh = a[0::nch]
-                                        rh = a[1::nch] if nch > 1 else lh
-                                elif bps_b == 4:
-                                    a = array.array("i")
-                                    a.frombytes(raw)
-                                    lh = array.array("h", [v >> 16 for v in a[0::nch]])
-                                    rh = lh if nch < 2 else array.array("h", [v >> 16 for v in a[1::nch]])
-                                else:
-                                    lh = rh = None
-                                if lh is not None:
-                                    h = array.array("h", bytes(len(lh) * 4))
-                                    h[0::2] = lh
-                                    h[1::2] = rh
-                                    pend.extend(h)
-                            except Exception:
-                                pass
-                        got += nf.value
-                    mi_._com_call(cap, 4, ctypes.c_long, [wintypes.UINT], nf.value)
-                while len(pend) >= 256:                    # one 128-frame engine block
-                    blk = pend[:256]
-                    del pend[:256]
-                    out = array.array("h", bytes(128 * 32 * 2))
-                    out[0::32] = blk[0::2]
-                    out[1::32] = blk[1::2]
-                    self.peak = max(max(blk), -min(blk)) / 32768.0
-                    if self.metering:
-                        self.meter_peak = self.peak
-                        self.meter_time = time.monotonic()
-                    if self.share:
-                        try:
-                            self.publisher.publish(32, 128, rate, out.tobytes())
-                        except Exception as e:
-                            self.error = str(e)
-                    self.blocks += 1
-                    with self._lock:
-                        subs = list(self._subs)
-                    if subs:
-                        rec = struct.pack("<2sBBHHII", b"LA", 2, 0, 128, 0, int(rate or 44100), 0) + blk.tobytes()
-                        for q in subs:
-                            try:
-                                q.put_nowait(rec)
-                            except queue.Full:
-                                try:
-                                    q.get_nowait()
-                                    q.put_nowait(rec)
-                                except Exception:
-                                    pass
-                if not use_events:
-                    time.sleep(0.002 if got else 0.004)
-        finally:
+                raise RuntimeError("GetService(IAudioCaptureClient) failed 0x%08x" % (hr & 0xffffffff))
+            mi_._com_call(client, 10, ctypes.c_long, [])          # Start
+            return {"ep": ep, "dev": dev, "client": client, "cap": cap, "ev": ev,
+                    "use_events": use_events, "nch": int(nch), "rate": int(rate),
+                    "bps": int(bps), "is_float": is_float, "pend": array.array("h")}
+
+        def conv_packet(c, raw):
+            nch = c["nch"]
+            bps_b = c["bps"] // 8
             try:
-                mi_._com_call(client, 11, ctypes.c_long, [])   # Stop
+                if c["is_float"] and bps_b == 4:
+                    a = array.array("f")
+                    a.frombytes(raw)
+                    try:
+                        h = array.array("h", [32767 if v > 1.0 else (-32768 if v < -1.0 else int(v * 32767.0))
+                                              for v in a])
+                    except (ValueError, OverflowError):
+                        def f2h(v):
+                            if v != v:
+                                return 0
+                            return 32767 if v > 1.0 else (-32768 if v < -1.0 else int(v * 32767.0))
+                        h = array.array("h", [f2h(v) for v in a])
+                    c["pend"].extend(h)
+                elif bps_b == 2:
+                    a = array.array("h")
+                    a.frombytes(raw)
+                    c["pend"].extend(a)
+                elif bps_b == 4:
+                    a = array.array("i")
+                    a.frombytes(raw)
+                    c["pend"].extend(array.array("h", [v >> 16 for v in a]))
             except Exception:
                 pass
-            if ev:
+
+        clients = []
+        try:
+            for ep in eps:
                 try:
-                    k32.CloseHandle(ev)
+                    clients.append(open_one(ep))
+                except Exception as e:
+                    if ep.get("role") == 0:
+                        raise
+                    self.error = str(e)     # second function unavailable: carry on with primary
+            if not clients:
+                raise RuntimeError(self.error or "no capture endpoint")
+            prim = clients[0]
+            sec = clients[1] if len(clients) > 1 else None
+            pn0, sn0 = prim["nch"], (sec["nch"] if sec else 0)
+            p_map = 2 if pn0 < 16 else 16
+            s_map = min(sn0, 16) if sec else 0
+            self.rate = prim["rate"]
+            self.channels = p_map + s_map
+            self.device = prim["ep"]["name"] + ((" + " + sec["ep"]["name"]) if sec else "")
+            self.running = True
+            self.error = ""
+            ev_list = [c["ev"] for c in clients if c["use_events"] and c["ev"]]
+            n_ev = len(ev_list)
+            handles = (wintypes.HANDLE * max(1, n_ev))(*ev_list) if n_ev else None
+            idle_ms = 0
+            try:
+                while not self._stop.is_set():
+                    got = 0
+                    if n_ev:
+                        k32.WaitForMultipleObjects(n_ev, handles, False, 20)
+                    for c in clients:
+                        cap = c["cap"]
+                        nch = c["nch"]
+                        bps_b = c["bps"] // 8
+                        for _ in range(50):
+                            pn = wintypes.UINT(0)
+                            mi_._com_call(cap, 5, ctypes.c_long, [ctypes.POINTER(wintypes.UINT)], ctypes.byref(pn))
+                            if pn.value == 0:
+                                break
+                            data = ctypes.c_void_p()
+                            nf = wintypes.UINT(0)
+                            flags = wintypes.DWORD(0)
+                            dpos = ctypes.c_ulonglong(0)
+                            qpc = ctypes.c_ulonglong(0)
+                            hr = mi_._com_call(cap, 3, ctypes.c_long,
+                                               [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.UINT),
+                                                ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(ctypes.c_ulonglong),
+                                                ctypes.POINTER(ctypes.c_ulonglong)],
+                                               ctypes.byref(data), ctypes.byref(nf), ctypes.byref(flags),
+                                               ctypes.byref(dpos), ctypes.byref(qpc))
+                            if hr != 0:
+                                break
+                            if nf.value:
+                                if flags.value & 0x2 or not data.value:
+                                    c["pend"].extend(array.array("h", bytes(nf.value * nch * 2)))
+                                else:
+                                    conv_packet(c, ctypes.string_at(data.value, nf.value * nch * bps_b))
+                                got += nf.value
+                            mi_._com_call(cap, 4, ctypes.c_long, [wintypes.UINT], nf.value)
+                    if got:
+                        idle_ms = 0
+                    else:
+                        idle_ms += 20 if n_ev else 4
+                        if idle_ms > 1500:
+                            # Endpoint unplugged / stream invalidated: return False so _run reopens
+                            # the (possibly new) MPC USB Audio endpoints.
+                            self.error = "MPC USB Audio capture stalled; reopening"
+                            return False
+                    if sec is not None:
+                        f0 = len(prim["pend"]) // pn0
+                        f1 = len(sec["pend"]) // sn0
+                        if f0 - f1 > 4096:
+                            del prim["pend"][:(f0 - f1 - 1024) * pn0]
+                        elif f1 - f0 > 4096:
+                            del sec["pend"][:(f1 - f0 - 1024) * sn0]
+                    for _ in range(16):
+                        if len(prim["pend"]) // pn0 < 128:
+                            break
+                        if sec is not None and len(sec["pend"]) // sn0 < 128:
+                            break
+                        n0 = 128 * pn0
+                        p0 = prim["pend"][:n0]
+                        del prim["pend"][:n0]
+                        p1 = None
+                        if sec is not None:
+                            n1 = 128 * sn0
+                            p1 = sec["pend"][:n1]
+                            del sec["pend"][:n1]
+                        blk = array.array("h", bytes(128 * 4))
+                        if pn0 >= 2:
+                            lch = p0[0::pn0]
+                            rch = p0[1::pn0]
+                        else:
+                            lch = rch = p0
+                        blk[0::2] = lch
+                        blk[1::2] = rch
+                        out = array.array("h", bytes(128 * 32 * 2))
+                        if p_map == 16 and pn0 == 16:
+                            for ch in range(16):
+                                out[ch::32] = p0[ch::16]
+                        else:
+                            out[0::32] = lch
+                            out[1::32] = rch
+                        if sec is not None and s_map == 16 and sn0 == 16:
+                            for ch in range(16):
+                                out[16 + ch::32] = p1[ch::16]
+                        self.peak = max(max(blk), -min(blk)) / 32768.0
+                        if self.metering:
+                            peaks = [0.0] * MIXER_PAIRS
+                            for k in range(MIXER_PAIRS):
+                                ac = out[2 * k::32]
+                                bc = out[2 * k + 1::32]
+                                pk = max(max(ac), -min(ac), max(bc), -min(bc))
+                                peaks[k] = min(1.0, pk / 32768.0)
+                            self.meter_peaks = peaks
+                            self.meter_peak = max(peaks) if peaks else 0.0
+                            self.meter_time = time.monotonic()
+                        if self.share:
+                            try:
+                                self.publisher.publish(32, 128, prim["rate"], out.tobytes())
+                            except Exception as e:
+                                self.error = str(e)
+                        self.blocks += 1
+                        with self._lock:
+                            subs = list(self._subs)
+                        if subs:
+                            rec = struct.pack("<2sBBHHII", b"LA", 2, 0, 128, 0,
+                                              int(prim["rate"] or 44100), 0) + blk.tobytes()
+                            for q in subs:
+                                try:
+                                    q.put_nowait(rec)
+                                except queue.Full:
+                                    try:
+                                        q.get_nowait()
+                                        q.put_nowait(rec)
+                                    except Exception:
+                                        pass
+                    if not n_ev:
+                        time.sleep(0.002 if got else 0.004)
+            finally:
+                for c in clients:
+                    try:
+                        mi_._com_call(c["client"], 11, ctypes.c_long, [])   # Stop
+                    except Exception:
+                        pass
+                    if c.get("ev"):
+                        try:
+                            k32.CloseHandle(c["ev"])
+                        except Exception:
+                            pass
+        except Exception:
+            for c in clients:
+                try:
+                    mi_._com_call(c["client"], 11, ctypes.c_long, [])
                 except Exception:
                     pass
+                if c.get("ev"):
+                    try:
+                        k32.CloseHandle(c["ev"])
+                    except Exception:
+                        pass
+            raise
         return True
 
 
@@ -10096,13 +10182,20 @@ class App:
             strips[MIXER_PAIRS].update_meter(mixpk, now)
             if mode == "usb":
                 if live:
-                    loud = max(peaks[0] if peaks else 0.0, mixpk)
+                    top = max(range(MIXER_PAIRS), key=lambda k: peaks[k])
+                    loud = max(peaks[top] if peaks else 0.0, mixpk)
                     if loud > 0.0006:
-                        meter_var.set("USB audio capture (stereo): peak %+.1f dBFS  ·  meter shows Out 1/2 "
-                                      "(USB carries only Out 1/2 + In 1/2)" % (20 * math.log10(loud)))
+                        ch_usb = int(getattr(ua_, "channels", 0) or 0) or 2
+                        if peaks and peaks[top] > 0.0006:
+                            top_txt = "Out %d/%d %.1f dBFS" % (2 * top + 1, 2 * top + 2,
+                                                               20 * math.log10(peaks[top]))
+                        else:
+                            top_txt = "no pair signal"
+                        meter_var.set("USB audio live (%d ch): mix %+.1f dBFS  \u00b7  loudest %s"
+                                      % (ch_usb, 20 * math.log10(mixpk) if mixpk > 0.0006 else -120.0, top_txt))
                         meter_label.configure(fg=GREEN)
                     else:
-                        meter_var.set("USB audio capture (stereo): no signal")
+                        meter_var.set("USB audio capture: no signal")
                         meter_label.configure(fg=MUTED)
                 else:
                     meter_var.set("USB audio capture: no data yet - check MPC USB Audio capture / Output device")
@@ -11078,7 +11171,8 @@ class App:
             if st.get("playing"):
                 rate = st.get("rate") or rs.get("rate") or 0
                 out_name = audio_device_label(getattr(self, "audio_device", ""))
-                return "Playing MPC USB audio capture (MPC Out 1/2 over USB, %d Hz) on %s." % (rate, out_name)
+                nch = rs.get("channels") or 2
+                return "Playing MPC USB audio capture (MPC outputs over USB, %d ch, %d Hz) on %s." % (nch, rate, out_name)
             if rs.get("error"):
                 return "MPC USB Audio capture: %s" % str(rs["error"]).rstrip(".") + "."
             return "Waiting for the MPC USB Audio capture..."
@@ -11299,7 +11393,8 @@ class App:
         tk.Label(body, text="MPC audio source", bg=CARD_BG, fg=FG,
                  font=("Segoe UI", 9)).pack(anchor="w", pady=(10, 0))
         _audio_option(body, src_var, src_labels, src_selected).pack(fill=tk.X, pady=(6, 4))
-        tk.Label(body, text="USB audio reads MPC Out 1/2 from the MPC USB Audio capture device (no Wi-Fi audio). "
+        tk.Label(body, text="USB audio reads the MPC USB Audio capture device (Out 1/2; with the 32-channel USB "
+                            "audio add-in also Out 3/4..31/32 from its second endpoint), no Wi-Fi audio. "
                             "Direct tap and Link Audio use SSH or the LAN; Auto picks the direct tap when available.",
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                  font=("Segoe UI", 8)).pack(anchor="w")
@@ -11316,7 +11411,7 @@ class App:
                 fv.set(ASIO_FEED_LABELS.get(getattr(self, "asio_feed", "off"), ASIO_FEED_LABELS["off"]))
             audio_status_var.set(self._audio_status_text())
 
-        RoundCheck(body, "Publish USB capture to MPC Virtual ASIO (MPC Out 1/2)", usb_pub_var,
+        RoundCheck(body, "Publish USB capture to MPC Virtual ASIO (MPC outputs over USB)", usb_pub_var,
                    usb_pub_changed, bg=CARD_BG).pack(anchor="w", pady=(6, 0))
         tk.Label(body, text="Feeds the MPC Virtual ASIO driver's ring from the USB capture; picking it replaces "
                             "the SSH/LAN engine tap (also in the MPC Virtual ASIO driver card).",
@@ -11525,9 +11620,9 @@ class App:
                  font=("Segoe UI", 9)).pack(anchor="w", pady=(10, 0))
         _audio_option(body, feed_var, list(ASIO_FEED_LABELS.values()), feed_selected).pack(fill=tk.X, pady=(6, 4))
         tk.Label(body, text="Where the shared ring (Local\\MPCVC-Tap) gets the audio: the SSH/LAN engine tap "
-                            "(all 32 output pairs; needs the Wi-Fi/SSH add-in), USB audio capture (MPC Out 1/2 "
-                            "only; no Wi-Fi audio) or Off. Saved as asio_share / usb_capture_publish and "
-                            "applied immediately.",
+                            "(all 32 output pairs; needs the Wi-Fi/SSH add-in), USB audio capture (MPC outputs "
+                            "over USB: Out 1/2, all 32 channels with the 32-channel USB audio add-in; no Wi-Fi "
+                            "audio) or Off. Saved as asio_share / usb_capture_publish and applied immediately.",
                  bg=CARD_BG, fg=MUTED, justify=tk.LEFT, wraplength=560,
                  font=("Segoe UI", 8)).pack(anchor="w")
 

@@ -107,14 +107,19 @@ audio delay and the screen fps cap. **Close** dismisses without applying those t
     mute/solo and master in the **Mixer** window; choosing one `Out n/n+1` pair plays it raw.
   - **Link Audio (MPC Main, LAN)** — the MPC's Link Audio multicast stream on the LAN (the app
     bundles `linkaudio-rx`; requires **MPC LINK AUDIO** on the MPC).
-  - **USB audio (MPC USB Audio capture)** — MPC Out 1/2 read from the MPC USB Audio capture
-    device over USB; no Wi-Fi audio involved (`audio_source: "usb"`).
+  - **USB audio (MPC USB Audio capture)** — MPC audio read from the MPC USB Audio capture
+    device over USB; no Wi-Fi audio involved (`audio_source: "usb"`). With the standard
+    gadget this is MPC Out 1/2; with the 32-channel USB audio add-in (two capture
+    endpoints, `MPC USB Audio` + `MPC USB Audio 2`, 16 channels each) the app merges both
+    into 32 channels (Out 1/2..31/32) for the MPC Virtual ASIO ring and the Mixer meters,
+    while desktop playback still plays Out 1/2.
   - **Remote Screen audio (screen sharing)** — only shown when Remote Screen is in use; audio
     arrives on the Remote Screen connection (TCP port 7447, needs Share Audio on the MPC).
-- **Publish USB capture to MPC Virtual ASIO (MPC Out 1/2)** (`usb_capture_publish`) — feeds
-  the MPC Virtual ASIO driver's ring from the USB capture. Picking it replaces the SSH/LAN
-  engine tap (it is the same setting as **MPC Virtual ASIO feed → USB audio capture** in the
-  card below); unticking switches the feed to Off.
+- **Publish USB capture to MPC Virtual ASIO (MPC outputs over USB)** (`usb_capture_publish`)
+  — feeds the MPC Virtual ASIO driver's ring from the USB capture (Out 1/2 with the standard
+  gadget, all 32 engine output channels with the 32-channel USB audio add-in). Picking it
+  replaces the SSH/LAN engine tap (it is the same setting as **MPC Virtual ASIO feed → USB
+  audio capture** in the card below); unticking switches the feed to Off.
 - **Output device** — plays the selected source on this PC (`audio_device`): `Windows default
   output`, any `waveOut: ...` device, or an installed ASIO driver `ASIO: ...`. A missing
   waveOut device falls back to the Windows default; ASIO errors are shown under the dropdown.
@@ -136,10 +141,11 @@ audio delay and the screen fps cap. **Close** dismisses without applying those t
   - **Off** — nothing is published (`asio_share: false`, `usb_capture_publish: false`).
   - **SSH/LAN engine tap (all 32 channels)** — the MPC-side engine tap over SSH/Wi-Fi
     (`asio_share: true`, `usb_capture_publish: false`); all 16 stereo output pairs.
-  - **USB audio capture (MPC Out 1/2)** — the MPC USB Audio capture device over USB
-    (`asio_share: false`, `usb_capture_publish: true`); MPC Out 1/2 only, no Wi-Fi audio.
-  The Audio card's **Publish USB capture to MPC Virtual ASIO (MPC Out 1/2)** checkbox is the
-  same `usb_capture_publish` setting and stays in sync with this selector. If both old keys
+  - **USB audio capture (MPC outputs over USB)** — the MPC USB Audio capture device over USB
+    (`asio_share: false`, `usb_capture_publish: true`); MPC Out 1/2 with a standard gadget,
+    all 16 stereo pairs (32 channels) with the 32-channel USB audio add-in, no Wi-Fi audio.
+  The Audio card's **Publish USB capture to MPC Virtual ASIO (MPC outputs over USB)** checkbox
+  is the same `usb_capture_publish` setting and stays in sync with this selector. If both old keys
   are found true at startup, USB publishing wins so the two publishers never share the ring.
 
 ### 4.4 MPC inputs (computer → MPC)
@@ -240,9 +246,11 @@ set all three at once. Colours save to `config.json`.
   before the fader (so they move even when a channel is muted or its fader is down); the
   master bar shows the mixed stereo output; a status line above the strips names the live
   mix peak and loudest pair (or says no signal / no data when the direct tap is not running).
-  With **USB audio** as the active MPC audio source the status line shows the stereo USB
-  capture peak (`USB audio capture (stereo): peak … dBFS`) and the Out 1/2 strip and master
-  strip show it (USB carries only Out 1/2 + In 1/2). Changes apply live when MPC audio
+  With **USB audio** as the active MPC audio source the status line names the USB channel
+  count, mix peak and loudest pair (`USB audio live (32 ch): mix -12.0 dBFS · loudest
+  Out 1/2 -0.5 dBFS`); all 16 strips show their raw pair levels when the 32-channel USB
+  gadget is present, and with the standard 2/4-channel MPC USB Audio only the Out 1/2 strip
+  and master strip show signal (`USB audio live (2 ch): ...`). Changes apply live when MPC audio
   source plays the direct tap and MPC output pair = Mixer (all outputs); saved as `mixer` in
   `config.json`. Default: Out 1/2 at 100%, everything else at 0. Soloed channels play alone
   (mute overrides solo on that channel); the stereo mix clips at full scale. The MPC Virtual
@@ -308,10 +316,12 @@ Signal flow:
 1. Windows default playback (e.g. Edge/desktop audio) → app's WASAPI loopback.
 2. App `MpcInputSender` → waveOut **MPC USB Audio** playback endpoint → MPC inputs 1/2
    (set the MPC audio track's monitor/input accordingly; the transport can stay stopped).
-3. MPC main out → **MPC USB Audio** capture endpoint (channels 1/2 = MPC Out 1/2).
-4. App `UsbCaptureBridge` → desktop player → **Output device** (`asio:...` via `asio_out.exe`
-   or a waveOut device) and, with `usb_capture_publish`, to `Local\MPCVC-Tap` for the MPC
-   Virtual ASIO driver.
+3. MPC engine outputs → **MPC USB Audio** capture endpoint (standard gadget: channels 1/2 =
+   MPC Out 1/2; 32-channel USB audio add-in: `MPC USB Audio` = Out 1/2..15/16 plus
+   `MPC USB Audio 2` = Out 17/18..31/32).
+4. App `UsbCaptureBridge` (merging both endpoints into 32 channels) → desktop player →
+   **Output device** (`asio:...` via `asio_out.exe` or a waveOut device) and, with
+   `usb_capture_publish`, to `Local\MPCVC-Tap` for the MPC Virtual ASIO driver.
 
 Notes:
 
@@ -319,7 +329,10 @@ Notes:
   only care about audio latency, or use **Auto**).
 - `screen_fps: 12` cuts MPC CPU load (screen PNG capture/encode is the heaviest MPC task).
 - If Windows does not show **MPC USB Audio** after an MPC reboot, reconnect/re-add the USB
-  device; the app retries opening the endpoints automatically.
+  device; the app retries opening the endpoints automatically and reopens them when the
+  capture stream stalls (MPC restart, USB re-enumeration). With the 32-channel add-in,
+  Windows must enumerate both `MPC USB Audio` and `MPC USB Audio 2`; the add-in uses a
+  distinct USB serial (`usb32p2`) so Windows does not reuse stale endpoint formats.
 - On an MPC with the USB audio add-in, the gadget can use larger USB buffers if needed
   (`usbaudio.conf` on the MPC); the app needs no change for that.
 
@@ -339,7 +352,7 @@ Notes:
 | `audio_delay_ms` | A/V delay in ms (0–2000) |
 | `tap_pair` | direct tap output pair: `all` = Mixer (all outputs), or a pair id `0`..`15` (Out 1/2..31/32 raw) |
 | `mixer` | Mixer state: `{"master": 1.0, "channels": [{"gain", "pan", "mute", "solo"} × 16]}` (gain 0..2, pan -1..+1) |
-| `asio_share` / `usb_capture_publish` | MPC Virtual ASIO feed, exclusive: `asio_share: true` = SSH/LAN engine tap (all 32 ch, default when `usb_capture_publish` is false); `usb_capture_publish: true` = USB capture (MPC Out 1/2); both false = Off. USB wins if both are true at startup. Set in Settings → MPC Virtual ASIO feed |
+| `asio_share` / `usb_capture_publish` | MPC Virtual ASIO feed, exclusive: `asio_share: true` = SSH/LAN engine tap (all 32 ch, default when `usb_capture_publish` is false); `usb_capture_publish: true` = USB capture (MPC Out 1/2 with the standard gadget, all 32 ch with the 32-channel USB audio add-in); both false = Off. USB wins if both are true at startup. Set in Settings → MPC Virtual ASIO feed |
 | `input_desktop_on` | send desktop loopback to the MPC |
 | `input_device_on` / `input_device_index` / `input_device_name` | send a Windows input device |
 | `input_file_on` / `input_file` | send a looping WAV file |
@@ -375,8 +388,8 @@ Notes:
   the MPC's inputs 1/2 are otherwise the hardware capture.
 - **No MPC audio in a DAW** — register **MPC Virtual ASIO** (Settings → MPC Virtual ASIO
   driver), pick "MPC Virtual ASIO" as the ASIO driver in the DAW, keep the app running, and
-  enable `usb_capture_publish` (for USB, MPC Out 1/2) or `asio_share` (SSH/LAN tap, all
-  channels).
+  enable `usb_capture_publish` (for USB: MPC Out 1/2, or all 32 channels with the
+  32-channel USB audio add-in) or `asio_share` (SSH/LAN tap, all channels).
 - **Screen stream warning / lower fps than requested** — the MPC add-in clamps requests to its
   `max_fps` setting (default 10; set `max_fps=30` in `mpc_remote_addin.conf` on the MPC and
   restart the MPC to unlock higher rates). `screen_fps` can only lower the requested rate.

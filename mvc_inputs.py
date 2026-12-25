@@ -933,12 +933,21 @@ class WaveOutSink:
         w = self._winmm()
         idx = None
         hint = self.name_hint.lower()
+        cands = []
         for i in range(int(w.waveOutGetNumDevs())):
             c = _WAVEOUTCAPSW()
             if w.waveOutGetDevCapsW(i, ctypes.byref(c), ctypes.sizeof(c)) == 0:
-                if hint in c.szPname.lower():
-                    idx, self.device = i, c.szPname
-                    break
+                nm = c.szPname.lower()
+                if hint in nm:
+                    cands.append((i, c.szPname, nm))
+        # The 32-channel prototype has a second UAC2 function ("MPC USB Audio 2"); prefer the
+        # primary endpoint (Out 1/2..15/16, the one mapped to MPC inputs 1/2).
+        for i, name, nm in cands:
+            if "audio 2" not in nm and " 2)" not in nm:
+                idx, self.device = i, name
+                break
+        if idx is None and cands:
+            idx, self.device = cands[0][0], cands[0][1]
         if idx is None:
             self.error = "device %r not found" % self.name_hint
             return False
