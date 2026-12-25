@@ -65,6 +65,17 @@ Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader 
   glossy lit caps with a glow; values: 0 off, 1 first colour dim, 2 second colour
   dim, 3 first colour full (white), 4 second colour full (red); pad-bank A/B/C/D
   show red with the active bank brighter.
+- **Standalone MPC USB ASIO driver (no controller app / stream needed):**
+  `tools/usb_asio/mpc_usb_asio.dll` is a self-contained 64-bit ASIO driver ("MPC USB ASIO")
+  that opens the MPC USB audio add-in's two 16-channel capture endpoints and 6-channel
+  playback endpoint directly through WASAPI: 32 ASIO inputs (Out 1/2..31/32) and 6 ASIO
+  outputs into MPC inputs 3/4, 5/6, 7/8. `tools/usb_audio/` packages the 32-channel
+  `libmpc_usb32.so` add-in (MIT fork of jacob-sabella/mpc-addin-usb-audio) with
+  `install_usb_audio.ps1` / `uninstall_usb_audio.ps1` (persistent systemd drop-in under
+  `/etc` or its writable overlay upper layer), and `tools/usb_asio/register_usb_asio.cmd`
+  registers the driver. A ready-to-copy package (Windows driver + MPC add-in) is built as
+  `MPC-USB-ASIO-Driver` in the workspace; use it in MixPlexus or any 64-bit ASIO DAW without
+  running this app or an SSH stream.
 - **Virtual MPC inputs (computer → MPC):** Settings > Audio > "MPC inputs" sends three
   independently enable-able sources into MPC Input 3/4 (Windows input device), Input 5/6
   (Desktop audio, WASAPI loopback of the Windows default playback device) and Input 7/8

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **Standalone MPC USB ASIO driver + packagable MPC USB audio add-in (no app/stream):**
+  `tools/usb_asio/mpc_usb_asio.cpp` builds a self-contained 64-bit ASIO driver ("MPC USB
+  ASIO", CLSID `{B7E4C2A1-9D63-4F1B-8A55-2C7E6F0D9A31}`) that opens the two 16-channel MPC
+  USB Audio capture endpoints directly via WASAPI (32 ASIO inputs = Out 1/2..31/32) and a
+  6-channel WASAPI render stream (6 ASIO outputs -> MPC inputs 3/4, 5/6, 7/8), with its own
+  clock pacing, ~186 ms cushion and endpoint retry. No `Local\MPCVC-Tap`, app or SSH is
+  needed. `tools/usb_asio/` also has `register_usb_asio.cmd`/`unregister_usb_asio.cmd`
+  (HKLM + HKCU, copies DLL to `%LOCALAPPDATA%\MPC USB ASIO`) and `asio_usb_test.exe`
+  (`asio_usb_test <clsid> <secs> [out.wav] [out_amp]`, plays 330/550/770 Hz into the three
+  input pairs and records 32 ch). `tools/usb_audio/` packages the 32-channel add-in (MIT fork
+  of jacob-sabella/mpc-addin-usb-audio) with `install_usb_audio.ps1` (SSH/SFTP staging +
+  persistent systemd drop-in in `/etc` or the writable upper layer of MPC OS's stacked
+  read-only `/etc` overlay, `drop_caches`, boot reload unit already present) and
+  `uninstall_usb_audio.ps1`. Verified on the MPC: all 32 channels capture a 1 kHz test tone
+  at 0.25 peak (memory-checked injection works too), the 6 outputs land on MPC inputs
+  3/4, 5/6, 7/8 at 0.15 peak with the expected 330/550/770 Hz tones, and the installer
+  placed the persistent drop-in (`systemctl cat acvs` shows `91-mpc-usb-audio.conf`). Ready
+  package + zip assembled in the workspace (`MPC-USB-ASIO-Driver`, 1.0.0) for MixPlexus /
+  any ASIO DAW without the controller app.
 - **USB capture watchdog (automatic recovery):** the MPC→PC USB Audio capture stream could
   wedge on the Windows side (the app stayed on `audio: waiting for USB capture` and the
   endpoints delivered no frames, e.g. after the 03:11 UTC stall until the USB device was

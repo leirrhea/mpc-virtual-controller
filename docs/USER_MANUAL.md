@@ -159,6 +159,13 @@ audio delay and the screen fps cap. **Close** dismisses without applying those t
   is the same `usb_capture_publish` setting and stays in sync with this selector. If both old keys
   are found true at startup, USB publishing wins so the two publishers never share the ring.
 
+**Standalone use (no app/stream):** `tools/usb_asio/mpc_usb_asio.dll` (**MPC USB ASIO**)
+opens the MPC USB audio add-in's endpoints directly: 32 ASIO inputs (Out 1/2..31/32) and 6
+ASIO outputs into MPC inputs 3/4, 5/6, 7/8 at 44.1 kHz. Pair it with the 32-channel add-in
+package in `tools/usb_audio/` (`install_usb_audio.ps1 -MpcHost <mpc-ip> -Restart`; register
+with `tools/usb_asio/register_usb_asio.cmd` as administrator). Any 64-bit ASIO DAW or
+MixPlexus can then use the MPC without this app, SSH or the virtual-ASIO stream.
+
 ### 4.4 MPC inputs (computer → MPC)
 
 Sends audio from the PC into the MPC's inputs. Three independent sources:
