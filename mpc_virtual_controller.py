@@ -10010,13 +10010,108 @@ class App:
                 if not str(buf.value).startswith("Tk"):
                     break
                 cur = p
+            changed = False
             for x in chain:
                 ex = u.GetWindowLongW(x, -20) & 0xffffffff
                 new_ex = (ex | 0x00040000) & ~0x00000080
                 if new_ex != ex:
                     u.SetWindowLongW(x, -20, ctypes.c_long(new_ex))
+                    changed = True
             if chain:
                 self._win_hwnd = chain[-1]
+            if changed and getattr(self, "_window_shown", False) and self._win_hwnd:
+                # WS_EX_APPWINDOW was added after the window was already mapped: Explorer only
+                # creates the taskbar button on a show, so hide/show the top-level once.
+                try:
+                    u.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                    u.ShowWindow(ctypes.c_void_p(self._win_hwnd), 0)   # SW_HIDE
+                    u.ShowWindow(ctypes.c_void_p(self._win_hwnd), 5)   # SW_SHOW
+                except Exception:
+                    pass
+            return changed
+        except Exception:
+            return False
+
+    def _show_main_window(self):
+        """Map the frameless window with WS_EX_APPWINDOW already set, then bring it to the front.
+
+        Applying the taskbar style after the window is shown made Explorer create the taskbar
+        button only later (when the app was focused), and the overrideredirect window could open
+        behind the current foreground window.
+        """
+        try:
+            self._apply_frameless_style()          # while still withdrawn (usually a no-op mask)
+        except Exception:
+            pass
+        try:
+            self.root.deiconify()
+            self.root.update_idletasks()
+        except Exception:
+            pass
+        self._window_shown = True
+        try:
+            self._apply_frameless_style()
+        except Exception:
+            pass
+        self._bring_to_foreground()
+        try:
+            self.root.after(120, self._bring_to_foreground)
+            self.root.after(500, self._bring_to_foreground)
+        except Exception:
+            pass
+
+    def _bring_to_foreground(self):
+        self._apply_frameless_style()
+        hwnd = self._win_hwnd
+        try:
+            self.root.deiconify()
+            self.root.lift()
+        except Exception:
+            pass
+        if not hwnd:
+            return
+        try:
+            u = ctypes.windll.user32
+            k = ctypes.windll.kernel32
+            u.GetForegroundWindow.restype = ctypes.c_void_p
+            u.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            u.GetWindowThreadProcessId.restype = ctypes.c_ulong
+            u.AttachThreadInput.argtypes = [ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int]
+            u.BringWindowToTop.argtypes = [ctypes.c_void_p]
+            u.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+            u.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            k.GetCurrentThreadId.restype = ctypes.c_ulong
+            u.ShowWindow(ctypes.c_void_p(hwnd), 9)           # SW_RESTORE (also shows it)
+            fg = u.GetForegroundWindow()
+            me = k.GetCurrentThreadId()
+            fg_tid = u.GetWindowThreadProcessId(ctypes.c_void_p(fg), None) if fg else 0
+            attached = False
+            if fg_tid and fg_tid != me:
+                attached = bool(u.AttachThreadInput(me, fg_tid, 1))
+            u.BringWindowToTop(ctypes.c_void_p(hwnd))
+            u.SetForegroundWindow(ctypes.c_void_p(hwnd))
+            if attached:
+                u.AttachThreadInput(me, fg_tid, 0)
+        except Exception:
+            pass
+        try:
+            self.root.focus_force()
+        except Exception:
+            pass
+        # brief topmost pulse (cleared again) guarantees the window comes to the front even if
+        # Windows refused SetForegroundWindow because another app had foreground rights
+        try:
+            if not getattr(self, "_fullscreen", False):
+                self.root.attributes("-topmost", True)
+                self.root.lift()
+
+                def drop():
+                    if not getattr(self, "_fullscreen", False):
+                        try:
+                            self.root.attributes("-topmost", False)
+                        except Exception:
+                            pass
+                self.root.after(180, drop)
         except Exception:
             pass
 
@@ -14132,7 +14227,6 @@ def main(argv=None):
             pass
         print("connect failed: %s" % e, file=sys.stderr)
         return 1
-    root.deiconify()
     screen_source = resolve_screen_source(args.screen, cfg)
     rs_password = ""
     if screen_source == "akai" and rscreen is not None:
@@ -14152,6 +14246,7 @@ def main(argv=None):
                 save_config(cfg)
     app = App(root, conn, info, buttons, knobs, meta, model=model, screen_source=screen_source,
               rscreen_password=rs_password or "")
+    app._show_main_window()
     if args.obs:
         root.after(250, app.open_obs)
     try:

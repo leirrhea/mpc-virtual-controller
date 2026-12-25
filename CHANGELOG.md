@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Startup foreground/taskbar fix:** the frameless window could open behind the current window and
+  its taskbar button only appeared after the app was focused, because `WS_EX_APPWINDOW` was applied
+  after the window had already been shown. The Tk root now stays hidden until the UI is built,
+  `WS_EX_APPWINDOW` is set on the Tk wrapper chain before the first map (a hide/show refresh handles
+  the case where it is fixed later), and the app brings itself to the foreground at startup
+  (`AttachThreadInput`/`SetForegroundWindow` plus a brief topmost pulse). The main window now opens
+  in front with its taskbar button immediately.
 - **MPC One transport LEDs in the UI:** the three hardware transport LEDs are now drawn above the
   transport-button housing: red above **REC**, red above **OVER DUB**, green above **PLAY**. They
   follow the MPC's button-LED CCs 73/80/82 (off = dark lens, dim, bright; REC/OVER DUB blink while
