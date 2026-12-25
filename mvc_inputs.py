@@ -1296,8 +1296,17 @@ class MpcInputSender:
         acc = bytearray()
         sink = None
         prefill = True
+        desk_retry = 0.0
         mmcss = mmcss_enter("Pro Audio")
         while not stop.is_set():
+            with self._lock:
+                en0 = dict(self._enabled)
+            if en0.get("desktop") and not self.desktop.running and time.monotonic() >= desk_retry:
+                # WASAPI loopback can fail to start if the app launches while audio endpoints are
+                # changing (e.g. the MPC USB gadget re-enumerating); retry so the source recovers
+                # without restarting the app.
+                self.desktop.start()
+                desk_retry = time.monotonic() + 2.0
             if sink is None:
                 sink = WaveOutSink(self.usb_device)
                 if not sink.open():
