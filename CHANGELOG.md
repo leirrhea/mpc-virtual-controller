@@ -19,8 +19,8 @@
   at 0.25 peak (memory-checked injection works too), the 6 outputs land on MPC inputs
   3/4, 5/6, 7/8 at 0.15 peak with the expected 330/550/770 Hz tones, and the installer
   placed the persistent drop-in (`systemctl cat acvs` shows `91-mpc-usb-audio.conf`). Ready
-  package + zip assembled in the workspace (`MPC-USB-ASIO-Driver`, 1.0.0) for MixPlexus /
-  any ASIO DAW without the controller app.
+  package + zip assembled in the workspace (`MPC-USB-ASIO-Driver`, 1.0.0) for any 64-bit ASIO
+  DAW without the controller app.
 - **USB capture watchdog (automatic recovery):** the MPC→PC USB Audio capture stream could
   wedge on the Windows side (the app stayed on `audio: waiting for USB capture` and the
   endpoints delivered no frames, e.g. after the 03:11 UTC stall until the USB device was
@@ -246,7 +246,7 @@ underruns during the capture.
   `to_host=out1,out2,in1,in2`), packs 128-frame stereo blocks and (a) feeds
   `DesktopAudioPlayer` as LA records when `audio_source: "usb"` (so the app plays the
   MPC's USB capture to the selected output, e.g. `asio:UMC ASIO Driver`, without
-  MixPlexus or the Wi-Fi tap) and (b) with `usb_capture_publish: true` publishes to
+  a DAW host or the Wi-Fi tap) and (b) with `usb_capture_publish: true` publishes to
   `Local\MPCVC-Tap` so the MPC Virtual ASIO driver still gets MPC audio over USB. The
   audio-status tooltip/badge know the `usb` source. Verified live: `usbaudio.log`
   `from computer`/`to computer` both ~44.1 kframes/s, 2 kHz in→out gain 0.994 (unity),

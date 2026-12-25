@@ -1,7 +1,7 @@
 # MPC USB ASIO (standalone 64-bit ASIO driver)
 
 `mpc_usb_asio.dll` is a self-contained ASIO driver for the MPC's 32-channel USB audio add-in
-(`tools/usb_audio`). It opens the Windows USB Audio 2.0 endpoints directly through WASAPI; it
+(`MPC/`). It opens the Windows USB Audio 2.0 endpoints directly through WASAPI; it
 does **not** need the MPC Virtual Controller app, SSH, or the `Local\MPCVC-Tap` stream.
 
 - **32 ASIO inputs (44.1 kHz, float32):** `Out 1/2 L/R` .. `Out 31/32 L/R`, from the two
@@ -31,13 +31,13 @@ HKCU\SOFTWARE\ASIO\MPC USB ASIO + HKCU\SOFTWARE\Classes\CLSID\...
 
 ## Use
 
-1. Install the MPC USB audio add-in (`tools/usb_audio`) and let the MPC boot with it; Windows
+1. Install the MPC USB audio add-in (`MPC/`) and let the MPC boot with it; Windows
    shows `MPC USB Audio` (6 ch render) and two 16-ch capture endpoints.
 2. In a DAW choose **MPC USB ASIO**, 44.1 kHz; inputs 1..32 are MPC Out 1/2..31/32, outputs
    1..6 are MPC In 3/4, 5/6, 7/8.
-3. In **MixPlexus** add it as an ASIO device (32 inputs / 6 outputs); map inputs to logical
-   channels or route returns to the MPC inputs. It can be an ASIO slave; if used as master it
-   follows its own 44.1 kHz wall clock.
+3. Add it as an ASIO device (32 inputs / 6 outputs); map inputs to mixer channels or route
+   returns to the MPC inputs. It can be an ASIO slave; if used as master it follows its own
+   44.1 kHz wall clock.
 
 ## Build / test
 
@@ -46,8 +46,8 @@ HKCU\SOFTWARE\ASIO\MPC USB ASIO + HKCU\SOFTWARE\Classes\CLSID\...
 Test against real hardware (from PowerShell, HKCU registration is enough for the probe):
 
 ```powershell
-tools\usb_asio\register_usb_asio.cmd        # or register manually in HKCU for non-admin
-tools\usb_asio\asio_usb_test.exe "{B7E4C2A1-9D63-4F1B-8A55-2C7E6F0D9A31}" 3 out.wav 0.15
+register_usb_asio.cmd        # or register manually in HKCU for non-admin
+asio_usb_test.exe "{B7E4C2A1-9D63-4F1B-8A55-2C7E6F0D9A31}" 3 out.wav 0.15
 ```
 
 `asio_usb_test.exe <clsid> <seconds> [out.wav|-] [out_amp]` records the 32 inputs and, when

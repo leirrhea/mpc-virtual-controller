@@ -16,9 +16,9 @@ This variant is a fork of [jacob-sabella/mpc-addin-usb-audio](https://github.com
   injection is off (`input_mode=off`) so inputs 1/2 stay the hardware inputs.
 - USB serial `usb32p3` (forces Windows to re-enumerate changed endpoint formats).
 
-The matching standalone Windows ASIO driver (`tools/usb_asio`, "MPC USB ASIO") opens both
-capture endpoints and the 6-channel playback endpoint directly, so a DAW or MixPlexus can use
-the MPC without the MPC Virtual Controller app or any SSH stream.
+The matching standalone Windows ASIO driver (`Windows/`, "MPC USB ASIO") opens both
+capture endpoints and the 6-channel playback endpoint directly, so any 64-bit ASIO DAW can use
+the MPC without a controller app or any SSH stream.
 
 ## Install on the MPC
 
@@ -62,12 +62,12 @@ Build for armv7 with zig (glibc <= 2.31 symbols):
 ZIG=/path/to/zig ./build_armv7.sh      # -> build/libmpc_usb32.so
 ```
 
-On this repo's Windows VM, zig is at `C:\tools\zig\zig-x86_64-windows-0.17.1\zig.exe`;
+With zig on Windows (`C:\tools\zig\zig-x86_64-windows-0.17.1\zig.exe`):
 PowerShell:
 
 ```powershell
 $env:ZIG = "C:\tools\zig\zig-x86_64-windows-0.17.1\zig.exe"
-& "C:\tools\w64devkit\w64devkit\bin\bash.exe" tools/usb_audio/build_armv7.sh
+& "C:\tools\w64devkit\w64devkit\bin\bash.exe" MPC/build_armv7.sh
 ```
 
 ## Configuration (`usbaudio.conf`)

@@ -1,7 +1,7 @@
 @echo off
 rem Register "MPC USB ASIO" (standalone: 32 inputs = MPC Out 1/2..31/32, 6 outputs = MPC In 3/4..7/8).
 rem Needs the MPC USB audio add-in (tools\usb_audio) running on the MPC; no controller app required.
-rem Run as administrator so DAWs that only scan HKLM\SOFTWARE\ASIO (REAPER, MixPlexus, ...) see it.
+rem Run as administrator so DAWs that only scan HKLM\SOFTWARE\ASIO (e.g. REAPER) see it.
 setlocal
 net session >nul 2>&1
 if errorlevel 1 (
@@ -20,7 +20,7 @@ copy /Y "%SRC%" "%DIR%\mpc_usb_asio.dll" >nul
 set "DLL=%DIR%\mpc_usb_asio.dll"
 set "CLSID={B7E4C2A1-9D63-4F1B-8A55-2C7E6F0D9A31}"
 set "DESC=MPC USB ASIO (MPC USB Audio 32 in / 6 out)"
-rem Machine-wide entries (DAWs like REAPER / MixPlexus scan HKLM\SOFTWARE\ASIO)
+rem Machine-wide entries (DAWs like REAPER scan HKLM\SOFTWARE\ASIO)
 reg add "HKLM\SOFTWARE\ASIO\MPC USB ASIO" /v CLSID /t REG_SZ /d "%CLSID%" /f >nul
 reg add "HKLM\SOFTWARE\ASIO\MPC USB ASIO" /v Description /t REG_SZ /d "%DESC%" /f >nul
 reg add "HKLM\SOFTWARE\Classes\CLSID\%CLSID%\InprocServer32" /ve /t REG_SZ /d "%DLL%" /f >nul
@@ -31,5 +31,5 @@ reg add "HKCU\SOFTWARE\ASIO\MPC USB ASIO" /v Description /t REG_SZ /d "%DESC%" /
 reg add "HKCU\SOFTWARE\Classes\CLSID\%CLSID%\InprocServer32" /ve /t REG_SZ /d "%DLL%" /f >nul
 reg add "HKCU\SOFTWARE\Classes\CLSID\%CLSID%\InprocServer32" /v ThreadingModel /t REG_SZ /d Apartment /f >nul
 echo Registered MPC USB ASIO: %DLL%
-echo Open your DAW / MixPlexus, choose "MPC USB ASIO" (44.1 kHz), inputs 1..32 = MPC Out 1/2..31/32,
+echo Open your DAW, choose "MPC USB ASIO" (44.1 kHz), inputs 1..32 = MPC Out 1/2..31/32,
 echo outputs 1..6 = MPC In 3/4, 5/6, 7/8.

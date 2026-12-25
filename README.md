@@ -74,7 +74,7 @@ Collapsed (square) layout with the Q-Link side panel and Project A/B crossfader 
   `install_usb_audio.ps1` / `uninstall_usb_audio.ps1` (persistent systemd drop-in under
   `/etc` or its writable overlay upper layer), and `tools/usb_asio/register_usb_asio.cmd`
   registers the driver. A ready-to-copy package (Windows driver + MPC add-in) is built as
-  `MPC-USB-ASIO-Driver` in the workspace; use it in MixPlexus or any 64-bit ASIO DAW without
+  `MPC-USB-ASIO-Driver` in the workspace; use it in any 64-bit ASIO DAW without
   running this app or an SSH stream.
 - **Virtual MPC inputs (computer → MPC):** Settings > Audio > "MPC inputs" sends three
   independently enable-able sources into MPC Input 3/4 (Windows input device), Input 5/6

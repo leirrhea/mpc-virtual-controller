@@ -164,7 +164,7 @@ opens the MPC USB audio add-in's endpoints directly: 32 ASIO inputs (Out 1/2..31
 ASIO outputs into MPC inputs 3/4, 5/6, 7/8 at 44.1 kHz. Pair it with the 32-channel add-in
 package in `tools/usb_audio/` (`install_usb_audio.ps1 -MpcHost <mpc-ip> -Restart`; register
 with `tools/usb_asio/register_usb_asio.cmd` as administrator). Any 64-bit ASIO DAW or
-MixPlexus can then use the MPC without this app, SSH or the virtual-ASIO stream.
+Any 64-bit ASIO DAW can then use the MPC without this app, SSH or the virtual-ASIO stream.
 
 ### 4.4 MPC inputs (computer → MPC)
 

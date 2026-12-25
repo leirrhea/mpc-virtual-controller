@@ -179,7 +179,7 @@ class MpcAsio : public IASIO {
         const auto starveLimit = microseconds(250000);
         // 0.5 s cushion in the 2 s ring: the app publishes the 32-ch tap from Python and
         // its pauses reach ~100 ms (measured 135 gaps > 20 ms, max 99 ms in 8 s); the old
-        // 93 ms cushion starved and made MixPlexus miss blocks (readFails). Bursts above
+        // 93 ms cushion starved and made the host miss blocks (readFails). Bursts above
         // 1.2 s are trimmed back to the target.
         cushionTarget = 22050u;
         cushionMax = 52920u;
@@ -205,7 +205,7 @@ class MpcAsio : public IASIO {
                 } else {
                     // Sleep most of the remaining time, then yield-spin the last ~1 ms:
                     // Sleep() rounds up to the 1 ms timer, which made the callbacks ~1-2 %
-                    // slower than the UMC master clock (readFails/underruns in MixPlexus).
+                    // slower than the UMC master clock (readFails/underruns in the host).
                     auto rem = duration_cast<microseconds>(nextWall - now);
                     if (rem > microseconds(1200))
                         std::this_thread::sleep_for(rem - microseconds(1000));
