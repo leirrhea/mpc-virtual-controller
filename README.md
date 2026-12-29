@@ -1,5 +1,15 @@
 # MPC Virtual Controller
 
+[![Latest release](https://img.shields.io/github/v/release/leirrhea/mpc-virtual-controller?label=release&color=FF7A1A&style=for-the-badge&sort=semver)](https://github.com/leirrhea/mpc-virtual-controller/releases/latest)
+[![Platforms](https://img.shields.io/badge/Windows%20x64%20%C2%B7%20MPC%20One%20%2F%20One%2B%20%C2%B7%20MPC%20OS%203.x-2C2C32?style=for-the-badge)](#requirements)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2C2C32?style=for-the-badge)](LICENSE)
+
+[**⬇&nbsp;Download**](https://github.com/leirrhea/mpc-virtual-controller/releases/latest) &nbsp;·&nbsp;
+[**📖&nbsp;User manual**](docs/USER_MANUAL.md) &nbsp;·&nbsp;
+[**🖼&nbsp;Screenshots**](#screenshots) &nbsp;·&nbsp;
+[**🎬&nbsp;Teaser**](media/teaser.mp4) &nbsp;·&nbsp;
+[**🧪&nbsp;Tests**](#tests)
+
 A Windows desktop remote for Akai MPC One / MPC One+ (and other MPC OS 3.x units
 using a compatible button profile): it embeds the MPC's live touchscreen, lets you
 click the hardware buttons and drag the Q-Link knobs / data dial, and mirrors pads
